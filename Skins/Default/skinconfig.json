@@ -1,0 +1,65 @@
+{
+  "Info": { "name": "Default", "rx": 1280, "ry": 720 },
+  "Settings": {
+    "color": {
+      "label": { "ja": "色", "en": "Color" },
+      "description": { "ja": "背景・ミニ太鼓・魂ゲージ・結果画面の色", "en": "Color of the backgrounds, the mini drum, the soul gauge and the result screen" },
+      "choices": { "1p": { "ja": "1P (赤)", "en": "1P (red)" }, "2p": { "ja": "2P (青)", "en": "2P (blue)" } },
+      "default": "1p"
+    }
+  },
+  "Sound": {
+    "DON": { "filepath": "Sound/don.wav", "buffernum": 2 },
+    "KA": { "filepath": "Sound/ka.wav", "buffernum": 2 },
+    "BALLOON": { "filepath": "Sound/balloon.wav", "buffernum": 2 }
+  },
+  "Title": {
+    "elems": [
+      "Elements/title.lua"
+    ]
+  },
+  "SongSelect": {
+    "elems": [
+      "Elements/songselect_background.lua",
+      "Elements/song_boxes.lua",
+      "Elements/course_list.lua"
+    ]
+  },
+  "Loading": {
+    "elems": [
+      "Elements/loading.lua"
+    ]
+  },
+  "Playing": {
+    "elems": [
+      "Elements/background.lua",
+      "Elements/lane.lua",
+      "Elements/lane_flash.lua",
+      "Elements/senotes.lua",
+      "Elements/minitaiko.lua",
+      "Elements/score.lua",
+      "Elements/combo.lua",
+      "Elements/soul.lua",
+      "Elements/judge_frame.lua",
+      "Elements/gogo_fire.lua",
+      "Elements/hit_back.lua",
+      "Elements/notes.lua",
+      "Elements/balloon_count.lua",
+      "Elements/flying_notes.lua",
+      "Elements/soul_explosion.lua",
+      "Elements/hit_front.lua",
+      "Elements/gogo_splash.lua",
+      "Elements/titles.lua",
+      "Elements/combo_balloon.lua",
+      "Elements/roll_balloon.lua"
+    ],
+    "Lane": { "x": 802.5, "y": 255, "width": 955, "height": 130, "judge": 75 },
+    "Note": { "width": 128, "height": 128 },
+    "Barline": { "width": 2, "height": 130, "branchwidth": 4 }
+  },
+  "Result": {
+    "elems": [
+      "Elements/result.lua"
+    ]
+  }
+}

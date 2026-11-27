@@ -1,0 +1,433 @@
+﻿#include "App/SceneDirector.h"
+#include "Chart/ChartSource.h"
+#include "Render/LabelText.h"
+#include "Util/Encoding.h"
+#include "Util/Text.h"
+
+namespace tmg {
+
+namespace {
+
+std::int64_t NextDrawTick(std::int64_t now, std::int64_t previous, std::int64_t vblank,
+	std::int64_t period, double drawRate) {
+	// VSync の推定値が少し動いた場合にも、同じ画面更新で 2 回描かない。
+	const auto after = (std::max)(now, previous + period / 2);
+	const auto phase = vblank + (std::int64_t)std::llround(drawRate * period);
+	const auto elapsed = (after - phase) % period;
+	return after + (elapsed < 0 ? -elapsed : period - elapsed);
+}
+
+// 時刻はすべて ns (sys::NowNs。std::chrono::steady_clock)
+std::int64_t NextFastDrawTick(std::int64_t now, std::int64_t previous, double drawRate) {
+	const int refresh = sys::RefreshRate();
+	auto period = (std::max)(std::int64_t{1}, std::int64_t{1000000000} / (refresh > 0 ? refresh : 60));
+	std::int64_t vblank = 0; // 垂直同期の時刻を取れない画面では、表示のリフレッシュレートだけで描く時刻を決める
+	// Windows: DWM の垂直同期の時刻 (Windows 以外は取れない)
+	std::int64_t measuredVBlank = 0, measuredPeriod = 0;
+	if (sys::LastVBlank(measuredVBlank, measuredPeriod) && std::abs(measuredPeriod - period) <= period / 100) {
+		period = measuredPeriod;
+		vblank = measuredVBlank;
+	}
+	return NextDrawTick(now, previous, vblank, period, drawRate);
+}
+
+} // namespace
+
+// ============================================================
+// SceneDirector
+// ============================================================
+
+SceneDirector::SceneDirector(GameContext& ctx)
+	: ctx_(ctx),
+	console_(ctx),
+	title_(ctx),
+	songSelect_(ctx),
+	chartLoad_(ctx),
+	playing_(ctx),
+	result_(ctx),
+	config_(ctx) {
+}
+
+Scene& SceneDirector::SceneOf(SceneId id) {
+	switch (id) {
+	case SceneId::Title:      return title_;
+	case SceneId::SongSelect: return songSelect_;
+	case SceneId::ChartLoad:  return chartLoad_;
+	case SceneId::Playing:    return playing_;
+	case SceneId::Result:     return result_;
+	case SceneId::Config:     return config_;
+	default:                  return title_;
+	}
+}
+
+void SceneDirector::Run() {
+	gfx::SetFilter(gfx::Filter::Bilinear);
+	ctx_.logicTicks.Start();
+	if (const char* path = std::getenv("TMG_FRAME_LOG")) { frameLog_.reset(std::fopen(path, "w")); }
+
+	std::int64_t nextDraw = 0;
+	// ウィンドウをタイトルバーでつかんで動かしている間も、ゲームを止めない (その間は PumpEvents から戻らないので、その中で進める)
+	sys::SetModalFrame([this] {
+		if (ctx_.scene.Is(SceneId::End)) { return; }
+		Proc();
+		DrawFrame();
+	});
+	class ModalFrameScope {
+	public:
+		~ModalFrameScope() { sys::SetModalFrame(nullptr); } // (例外で抜けたときも、この画面の処理を残さない)
+	} modalFrameScope;
+
+	for (;;) {
+		if (!sys::PumpEvents(true)) {
+			// ウィンドウを閉じる操作: 譜面エディターに保存していない変更があれば、終わる前に確かめる。
+			// (閉じる操作は先に取り消しておく: 覚えたままだと、確かめるダイアログがすぐ閉じてしまう。やめたら、そのまま続ける)
+			sys::ClearQuitRequest();
+			if (ctx_.editor.ConfirmQuit()) { break; }
+			ctx_.input.BlockNewPresses();
+			continue;
+		}
+		if (ctx_.scene.Is(SceneId::End)) { break; }
+
+		Proc();
+
+		// FastInput のときは、画面更新の合間もこのスレッドで入力と判定を処理する。
+		const std::int64_t scheduled = nextDraw;
+		if (ctx_.config.UsesFastInputPacing()) {
+			const std::int64_t now = sys::NowNs();
+			if (now < nextDraw) { continue; }
+			nextDraw = NextFastDrawTick(now, nextDraw, ctx_.config.FastDrawRate);
+		}
+		else {
+			nextDraw = 0; // VSync を待つ設定なら、待機は gfx::Present に任せる。
+		}
+		if (ctx_.config.FrameCountTimer) {
+			// (FrameCountTimer は VSync を待って測った時刻で数えるので、演奏の前から測り始めておく。最初に呼んだときに始まる)
+			std::int64_t vblank = 0, period = 0;
+			sys::MeasuredVBlank(vblank, period);
+		}
+		const std::int64_t start = frameLog_ ? sys::NowNs() : 0;
+		DrawFrame();
+		if (frameLog_) { LogFrame(scheduled, start); }
+	}
+
+	ctx_.scene.ForceChangeTo(SceneId::End);
+}
+
+// ============================================================
+// ゲーム処理
+// ============================================================
+
+void SceneDirector::Proc() {
+	ctx_.input.Poll();
+	ctx_.mouse.Poll();
+	// 設定 SongFolders を変えた: 曲の一覧を読み直す (読み込み中・演奏中は、選曲画面などに戻ってから。設定画面にいる間は、閉じてから)。
+	// 画面を切り替えている途中なら、切り替えの黒い間に読み直す (UpdateTransition。フェードインの動きが消えないように)
+	if (ctx_.songsReloadRequested && !ctx_.scene.IsTransitioning() && SongsReloadAllowedIn(ctx_.scene.Current())) {
+		ctx_.songsReloadRequested = false;
+		ReloadSongs();
+	}
+	// 設定 SkinFolderName・スキンの設定を変えた: スキンを読み直す (譜面の読み込み中は、読み終わってから。読み込みのスレッドがスキンの寸法を読んでいる。
+	// 設定画面で ←→ を押し続けて数を変えている間も、離してから 1 回だけ)
+	const bool changingByKeys = ctx_.scene.Is(SceneId::Config) && (ctx_.input.IsDown(Key::Left) || ctx_.input.IsDown(Key::Right));
+	if (ctx_.skinReloadRequested && !ctx_.scene.IsTransitioning() && !ctx_.scene.Is(SceneId::ChartLoad) && !changingByKeys) {
+		ctx_.skinReloadRequested = false;
+		ReloadSkin();
+	}
+
+	// 画面がすべてのキーを受け取りたいとき (設定画面のキー割り当て待ち・値の入力中) は、
+	// 「/」コマンドもショートカットキーも反応させない (押したキーをそのまま画面に渡す)
+	const bool sceneCapturesKeys = ctx_.scene.Current() != SceneId::End && SceneOf(ctx_.scene.Current()).CapturesAllKeys();
+	const bool exporting = IsExporting();
+
+	// "/" コマンド入力中もロジック (判定・ノーツの進行など) は止めない。
+	// 打っている文字でゲームが反応しないように、ゲーム側からは入力が無いように見せる
+	if (!sceneCapturesKeys && console_.Update(exporting)) {
+		ctx_.input.MuteThisTick();
+		ctx_.mouse.MuteThisTick();
+	}
+
+	// フェード中もロジックは止めない (旧実装ではフェードの間ロジックスレッドが止まっていた)
+	UpdateTransition();
+
+	if (!sceneCapturesKeys && !exporting) { HandleShortcutKeys(); }
+	if (!ctx_.scene.IsTransitioning()) {
+		// 落とされたファイルと、譜面エディターのエクスプローラーの「この譜面を読み込む」は、読み込み中・書き出し中は待つ
+		// (途中で開くと、後の別の読み込みがそのファイルになったり、書き出しのための設定のまま別の譜面を演奏したりする)
+		const auto canOpen = [&] { return !ctx_.scene.Is(SceneId::ChartLoad) && !IsExporting(); };
+		if (canOpen()) { HandleDroppedFile(); }
+		std::string path;
+		if (canOpen() && ctx_.editor.TakeLoadRequest(path)) { OpenChartFile(path); }
+	}
+	EnterCurrentScene();
+	// (テスト: TMG_TEST_COMMAND があれば、選曲画面に来たら 1 回だけ実行する)
+	if (!testCommandDone_ && ctx_.scene.Is(SceneId::SongSelect) && !ctx_.scene.IsTransitioning()) {
+		testCommandDone_ = true;
+		if (const char* command = std::getenv("TMG_TEST_COMMAND")) { console_.Run(command); }
+	}
+
+	const SceneId before = ctx_.scene.Current();
+	if (before == SceneId::End) { return; }
+	SceneOf(before).Update();
+
+	if (auto request = ctx_.scene.TakeFadeRequest()) {
+		ctx_.fade.StartFadeOut();
+		ctx_.scene.BeginTransition(*request);
+	}
+	const SceneId after = ctx_.scene.Current();
+	if (after != before) {
+		OnSceneChanged(after);
+	}
+	// 切り替えた画面はすぐに OnEnter しておく (次の描画が OnEnter 前の画面にならないように)
+	EnterCurrentScene();
+
+	ctx_.session.chart.ClampSoul();
+	ctx_.editor.Update(); // (起動時の --editor: 譜面を読み込み終えたら開く)
+
+	ctx_.logicTicks.Tick();
+}
+
+// 今の画面に入ったばかりなら、前の画面の OnExit と今の画面の OnEnter を呼ぶ
+void SceneDirector::EnterCurrentScene() {
+	const SceneId current = ctx_.scene.Current();
+	if (current == enteredScene_ || current == SceneId::End) { return; }
+	if (enteredScene_ != SceneId::End) { SceneOf(enteredScene_).OnExit(); }
+	enteredScene_ = current;
+	sys::Log("scene: " + std::string(SceneName(current)));
+	// 演奏データの書き出しのために変えた設定は、書き出しが終わったら (読み込み画面・演奏画面以外へ入ったら) 元に戻す。
+	// (画面は OnEnter の中でも変わる (録画を始められなかったときなど) ので、どの入り方でも通るここで戻す)
+	if (current != SceneId::ChartLoad && current != SceneId::Playing && ctx_.record.RestoreSettings(ctx_.config)) {
+		ctx_.skin.ApplySePlaySpeed(ctx_.config.SePlaySpeed());
+	}
+	SceneOf(current).OnEnter();
+}
+
+// フェードアウト → 画面切り替え → (必要なら) フェードイン
+// フェード中も各画面の Update は動き続ける。フェードアウト中は SceneState が次の画面への切り替え要求を無視する
+void SceneDirector::UpdateTransition() {
+	if (!ctx_.scene.IsTransitioning() || ctx_.fade.IsActive()) { return; }
+	// 曲の一覧の読み直しを待っていれば、画面が黒い今のうちに (切り替えた先の画面が、新しい一覧で始まるように)
+	if (ctx_.songsReloadRequested && SongsReloadAllowedIn(*ctx_.scene.TransitionTarget())) {
+		ctx_.songsReloadRequested = false;
+		ReloadSongs();
+	}
+	OnSceneChanged(ctx_.scene.FinishTransition());
+	EnterCurrentScene();
+}
+
+// ショートカットキー (割り当ては config.json の "KeyConfig"。設定画面・/Shortcut で変えられる)
+// 文字入力中 (「/」コマンド・設定画面の値の入力) と設定画面では反応しない。
+// 録画の書き出し中は呼ばない (書き出しの途中で設定が変わらないように)
+void SceneDirector::HandleShortcutKeys() {
+	if (ctx_.scene.Is(SceneId::Config) || TextInput::AnyActive()) { return; }
+	const KeyboardInput& input = ctx_.input;
+	const KeyConfig& keys = ctx_.keys;
+	GameConfig& config = ctx_.config;
+	// (画面に印が無いので、切り替えたことを知らせる)
+	if (keys.ShortcutTriggered(ShortcutId::AutoPlayFlag, input)) {
+		config.AutoPlayFlag = !config.AutoPlayFlag;
+		console_.ShowMessage(ctx_.lang.Tr(config.AutoPlayFlag ? TrKey("オート演奏: オン") : TrKey("オート演奏: オフ")));
+	}
+	if (keys.ShortcutTriggered(ShortcutId::DebugScreen, input)) { config.DebugScreen = !config.DebugScreen; }
+	if (keys.ShortcutTriggered(ShortcutId::DebugBound, input)) { config.DebugBound = !config.DebugBound; }
+	if (keys.ShortcutTriggered(ShortcutId::GridScreen, input)) { config.GridScreen = !config.GridScreen; }
+	if (keys.ShortcutTriggered(ShortcutId::ChartCreateMode, input)) {
+		config.ChartCreateMode = !config.ChartCreateMode;
+		console_.ShowMessage(ctx_.lang.Tr(config.ChartCreateMode ? TrKey("譜面制作モード: オン (次に読み込む譜面から、止まった状態で開きます。成績と演奏データは残りません)") : TrKey("譜面制作モード: オフ")));
+	}
+	if (keys.ShortcutTriggered(ShortcutId::OpenEditor, input) && !ctx_.scene.Is(SceneId::SongSelect)) {
+		// 譜面エディター (別のウィンドウ)。開けなければ理由を出す (選曲画面では、選んでいる譜面を読み込んで開く: SongSelectScene)
+		if (std::string error = ctx_.editor.Open(); !error.empty()) { console_.ShowMessage(std::move(error)); }
+	}
+	if (keys.ShortcutTriggered(ShortcutId::ReloadSongs, input)) {
+		// (演奏中・読み込み中は読み直さない: 読み直す間、曲が鳴ったまま画面が止まる。設定で頼まれた読み直しと同じ決まり)
+		if (SongsReloadAllowedIn(ctx_.scene.Current())) { ReloadSongs(); }
+		else { console_.ShowMessage(ctx_.lang.Tr("曲の一覧は、選曲画面で読み直せます")); }
+	}
+	if (keys.ShortcutTriggered(ShortcutId::ReloadSkin, input)) {
+		// 譜面の読み込み中は読み直さない (読み込みのスレッドがスキンの画像の大きさ・画面の大きさを読んでいる)
+		if (ctx_.scene.Is(SceneId::ChartLoad)) { console_.ShowMessage(ctx_.lang.Tr("譜面の読み込み中はスキンを読み直せません")); }
+		else { ReloadSkin(); }
+	}
+	// OpenConfig (設定画面を開く) は選曲画面 (SongSelectScene) が見る
+}
+
+bool SceneDirector::IsExporting() const {
+	return ctx_.record.OverridesSettings() || playing_.IsExporting();
+}
+
+// スキン (skinconfig.json・効果音・要素 (Lua) と、要素の画像・フォント) を読み直す。読み込み中は画面が止まるので、先にメッセージだけ表示しておく。
+// 画面の大きさ (skinconfig.json の rx・ry) はウィンドウを作るときに決まるので、変わっていても前の大きさのままにする (再起動後に反映)
+void SceneDirector::ReloadSkin() {
+	gfx::Clear();
+	gfx::DrawString(0, 16, ctx_.lang.Tr("スキン読み込み中..."), Rgb(255, 255, 255));
+	gfx::Present();
+	Skin& skin = ctx_.skin;
+	const GameConfig& config = ctx_.config;
+	const int screenW = skin.ScreenX, screenH = skin.ScreenY;
+	skin.LoadConfig(config.SkinFolderName);
+	const bool screenChanged = skin.ScreenX != screenW || skin.ScreenY != screenH;
+	skin.ScreenX = screenW;
+	skin.ScreenY = screenH;
+	skin.LoadSounds(config.SeVolume255());
+	ctx_.elements.Load();
+	skin.ApplySePlaySpeed(config.SePlaySpeed());
+	ctx_.field.Initialize(skin, config);
+	if (screenChanged) {
+		Dialog::Show(ctx_.lang.Tr("スキンの画面の大きさ (rx・ry) は再起動後に反映されます"), "Skin", Dialog::Icon::Information);
+	}
+}
+
+// 曲リストを読み直す。読み込み中は画面が止まるので、先にメッセージだけ表示しておく
+bool SceneDirector::SongsReloadAllowedIn(SceneId scene) {
+	return scene != SceneId::ChartLoad && scene != SceneId::Playing && scene != SceneId::Config && scene != SceneId::End;
+}
+
+void SceneDirector::ReloadSongs() {
+	gfx::Clear();
+	gfx::DrawString(0, 16, ctx_.lang.Tr("曲リスト読み込み中..."), Rgb(255, 255, 255));
+	gfx::Present();
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	SongSelection& selection = ctx_.selection;
+	const auto& oldSongs = ctx_.songs.Songs();
+	std::string selectedPath;
+	if (selection.songIndex >= 0 && selection.songIndex < (int)oldSongs.size()) {
+		selectedPath = oldSongs[selection.songIndex].path;
+	}
+	ctx_.songs.Scan(ctx_.config.SongFolderPaths());
+	const auto& newSongs = ctx_.songs.Songs();
+	int newIndex = -1;
+	for (int i = 0; i < (int)newSongs.size(); ++i) {
+		if (newSongs[i].path == selectedPath && !selectedPath.empty()) { newIndex = i; break; }
+	}
+	if (newIndex < 0) { selection.choosingCourse = false; }
+	selection.songIndex = newIndex < 0 ? 0 : newIndex;
+	selection.course = std::clamp(selection.course, -1, SongData::kCourseCount - 1);
+}
+
+void SceneDirector::HandleDroppedFile() {
+	if (!pendingOpen_.empty()) {
+		const std::string path = std::move(pendingOpen_);
+		pendingOpen_.clear();
+		OpenChartFile(path);
+		return;
+	}
+	// 一度に複数落とされたときは最初の 1 つだけ開く
+	const std::vector<std::string> files = sys::TakeDroppedFiles();
+	if (files.empty()) { return; }
+	OpenChartFile(files.front());
+}
+
+// .tja / .tmg なら鬼のコースで読み込む (無ければ最後に書かれたコース。ChartLoader::SelectCourse)
+// .tmgreplay (演奏データ) なら録画を書き出す (/Record 名前 と同じ)
+void SceneDirector::OpenChartFile(const std::string& path) {
+	const std::filesystem::path filePath = Encoding::ToPath(path);
+	if (Replay::IsReplayPath(filePath)) {
+		std::string error;
+		std::optional<Replay> replay = Replay::Load(Encoding::ToPath(path), error, ctx_.lang);
+		if (!replay) {
+			Dialog::Show(error, ctx_.lang.Tr("演奏データ"), Dialog::Icon::Error);
+			ctx_.input.BlockNewPresses();
+			return;
+		}
+		ctx_.record.RequestExport(std::move(*replay), ctx_.config);
+		ctx_.scene.ChangeTo(SceneId::ChartLoad);
+		return;
+	}
+	if (ChartFormatOf(filePath).has_value()) {
+		ctx_.dragFilePath = path;
+		ctx_.selection.course = 3; // Oni
+		ctx_.scene.ChangeTo(SceneId::ChartLoad);
+	}
+	else {
+		ctx_.dragFilePath = "";
+	}
+}
+
+// 画面が切り替わった直後のフェードイン
+void SceneDirector::OnSceneChanged(SceneId next) {
+	switch (next) {
+	case SceneId::Playing:
+		// 譜面制作モードの停止中はフェードなし
+		if (!ctx_.session.chart.ChartCreateMode) { ctx_.fade.StartFadeIn(); }
+		else { ctx_.fade.Clear(); }
+		break;
+	case SceneId::ChartLoad:
+	case SceneId::End:
+		ctx_.fade.Clear(); // フェードアウトの黒を外して、そのまま見せる (旧実装どおりフェードインはしない)
+		break;
+	default:
+		ctx_.fade.StartFadeIn();
+		break;
+	}
+}
+
+// ============================================================
+// 描画
+// ============================================================
+
+void SceneDirector::DrawFrame() {
+	const SceneId id = ctx_.scene.Current();
+	if (id == SceneId::End) { return; }
+	if (id == SceneId::SongSelect) {
+		chartLoad_.RollTip();
+	}
+	SceneOf(id).Draw();
+	// スキンの要素 (Lua) が動いているときのエラー
+	if (auto message = ctx_.elements.TakeMessage()) { console_.ShowMessage(std::move(*message)); }
+
+	DrawFadeOverlay();
+	console_.Draw();
+	sys::DrawNotices();
+	if (ctx_.config.DebugScreen) { DrawDebugOverlay(); }
+
+	gfx::Present();
+	gfx::Clear();
+	// 譜面エディターのウィンドウ (開いていれば。ゲームの画面を出した後に、別のウィンドウへ描く)
+	ctx_.editor.Draw();
+}
+
+void SceneDirector::LogFrame(std::int64_t scheduled, std::int64_t start) {
+	const std::int64_t end = sys::NowNs();
+	std::int64_t vblank = 0, period = 0;
+	sys::LastVBlank(vblank, period);
+	const gfx::PresentTiming present = gfx::LastPresentTiming();
+	const ChartClock& clock = ctx_.session.chart.NowClock;
+	std::fprintf(frameLog_.get(), "%lld\t%lld\t%lld\t%lld\t%lld\t%d\t%lld\t%lld\t%.4f\t%lld\n", (long long)scheduled, (long long)start, (long long)end,
+		(long long)vblank, (long long)period, present.shown ? 1 : 0, (long long)present.acquireNs, (long long)present.waitNs, clock.FrameDrift(), clock.FrameShift());
+}
+
+void SceneDirector::DrawFadeOverlay() {
+	const double alpha = ctx_.fade.Alpha();
+	if (alpha > 0) {
+		gfx::SetBlend(gfx::Blend::Alpha, (int)alpha);
+		gfx::DrawBox(0, 0, ctx_.skin.ScreenX, ctx_.skin.ScreenY, Rgb(0, 0, 0));
+		gfx::SetBlend(gfx::Blend::Normal);
+	}
+}
+
+// デバッグ表示 (DebugScreen のとき、どの画面でも右上に出す): FPS・TPS・スキンの情報
+void SceneDirector::DrawDebugOverlay() {
+	// 毎フレーム描くので、文字列はスタック上の固定長バッファで組み立てる (ヒープを使わない)。
+	// 数の書式はロケールに左右されない std::format (入りきらない分は切り捨てる)
+	const int fps = (int)sys::Fps();
+	std::array<std::array<char, 128>, 6> lines{};
+	constexpr std::ptrdiff_t kMax = 127; // 終端の '\0' の分を残す (lines は 0 で初期化してある)
+	std::format_to_n(lines[0].data(), kMax, "FPS:{}/{}/{}", fps, sys::RefreshRate(), fps - sys::RefreshRate());
+	std::format_to_n(lines[1].data(), kMax, "TPS:{}", ctx_.logicTicks.TicksPerSecond());
+	std::format_to_n(lines[2].data(), kMax, "Skin:{}", ctx_.skin.Name);
+	std::format_to_n(lines[3].data(), kMax, "Screen:{}x{}", ctx_.skin.ScreenX, ctx_.skin.ScreenY);
+	// 画面の出し方: VSync を待つ / 高速入力 (描く間隔をこちらで決める) / 待たない
+	const char* present = sys::VSync() ? "vsync" : (sys::CallerPaces() ? "fastinput" : "free");
+	const gfx::FrameCounts counts = gfx::LastFrameCounts();
+	std::format_to_n(lines[4].data(), kMax, "GPU:{} {} draw:{} vtx:{}", gfx::DriverName(), present, counts.commands, counts.vertices);
+	std::format_to_n(lines[5].data(), kMax, "Mem:{}MB", (int)std::lround(sys::MemoryMB()));
+	int row = 0;
+	for (const auto& line : lines) {
+		const auto padded = debugPadder_.Pad(row, line.data()); // 数字の桁をそろえる (右寄せなので、文字の幅も変わらない)
+		const int width = gfx::ConsoleStringWidth(padded.c_str());
+		LabelText::Console((float)(ctx_.skin.ScreenX - width), (float)(row * 16), Rgb(255, 255, 255), Rgb(128, 128, 128), 128, padded.c_str());
+		++row;
+	}
+}
+
+} // namespace tmg

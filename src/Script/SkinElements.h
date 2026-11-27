@@ -1,0 +1,148 @@
+#pragma once
+#include "Platform.h"
+#include "Render/NoteRenderer.h"
+#include "Script/ScriptApi.h"
+#include "Script/ScriptResources.h"
+#include "Script/ScriptState.h"
+#include "Script/ScriptValues.h"
+#include "Skin/SkinTypes.h"
+#include <span>
+
+using lua_CFunction = int (*)(lua_State* L);
+
+namespace tmg {
+
+class GameContext;
+class SongBox;
+class SongData;
+
+// 選曲画面の箱 1 つ (スキンの要素から読む)
+class ScriptBox {
+public:
+	const SongBox* box = nullptr;
+	const SongData* song = nullptr; // 曲の箱なら、その曲
+	int offset = 0;      // 選んでいる箱からいくつ離れているか
+	double position = 0; // 今の位置 (選んでいる箱が 0。動いている間は小数)
+};
+
+// 画面が要素に渡すもの
+class ScreenView {
+public:
+	// 演奏画面: このフレームに描く音符 (奥から。位置は判定枠 (originX, originY) から) と、それを全部描く関数
+	std::span<const NoteSprite> notes;
+	double originX = 0, originY = 0;
+	std::function<void(const NoteLook&)> drawNotes;
+	// 選曲画面: 画面の真ん中に来る箱から index 個目の箱 (負は前。箱が 1 つも無ければ nullopt)
+	std::function<std::optional<ScriptBox>(int index)> box;
+	// 読み込み画面
+	const ScriptValues::Loading* loading = nullptr;
+};
+
+// 要素がクリックできるようにした範囲 (選曲画面)
+class ClickArea {
+public:
+	enum class Kind { Box, Course, Back };
+	double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+	Kind kind = Kind::Back;
+	int value = 0; // Box: 選んでいる箱からいくつ離れているか・Course: コースの番号
+	bool Contains(double x, double y) const { return x > x1 && x < x2 && y > y1 && y < y2; }
+};
+
+// 画面に描くものの並び (スキンの "elems")
+//
+// 画面に何をどう描くかは、すべてここに並べた Lua のファイルが決める (本体にスキンの絵を描く実装は無い)。
+// skinconfig.json の画面ごとに、描くものを奥から順に書く:
+//   "Playing": { "elems": [ "Elements/background.lua", "Elements/lane.lua", "Elements/notes.lua" ] }
+// Lua のファイルには、何を読むか (load) と、どう描くか (draw) を書く。
+// 読むのも、読んだもの (画像・フォント) を持つのも本体 (ScriptResources。同じものは要素どうしで共有する)。
+//
+// Lua の書き方は SKIN_SCRIPT.md (exe にも付ける)。
+//   - 要素ごとに環境 (グローバル) を分ける。同じファイルを 2 回並べれば、別々の 2 つになる
+//   - 描く設定 (濃さ・明るさ・描く範囲など) は、要素ごとに初めの状態にして、終わったら元に戻す
+//   - 間違いがあっても落とさない。動かしているときにエラーになった関数は、その要素のその関数だけを止めて知らせる (Skin.log にも書く)
+//   - 時刻は本体の時計 (game.now・game.time) だけを渡すので、録画の書き出しでも同じ絵になる
+// メインスレッドだけで使う。
+class SkinElements {
+public:
+	explicit SkinElements(GameContext& ctx);
+	~SkinElements();
+	SkinElements(const SkinElements&) = delete;
+	SkinElements& operator=(const SkinElements&) = delete;
+
+	// スキンの elems を読み直す (Skin::LoadConfig の後に呼ぶ)。おかしな所はまとめて知らせる (落とさない)
+	// quiet: ダイアログで知らせない (コマンドラインから録画するとき。Skin.log には書く)
+	void Load(bool quiet = false);
+	// 画面を描く
+	void Draw(SkinScreen screen, const ScreenView& view = {});
+	// 最後に描いた画面 screen の、(x, y) にあるクリックできる範囲 (重なっていれば、後に描いたもの)
+	std::optional<ClickArea> ClickAreaAt(SkinScreen screen, double x, double y) const;
+	// 音符の見た目 (最後に gfx.notes で描いたもの。譜面エディターが同じ見た目で描くのに使う)
+	const NoteLook& LastNoteLook() const { return noteLook_; }
+	// 演奏が途中の小節から始まった (次に演奏画面を描くときに start を呼ぶ)
+	void PlayingRestarted() { restarted_ = true; }
+
+	// 動かしているときのエラー (画面に出す 1 行)。無ければ nullopt
+	std::optional<std::string> TakeMessage() { return std::exchange(message_, std::nullopt); }
+
+	// ---- ScriptApi が使うもの ----
+	const GameContext& Context() const { return ctx_; }
+	const ScriptValues::Source& Source() const { return source_; }
+	// 描いている画面のもの (Lua を動かしている間だけ。読み込みの間は nullptr)
+	const ScreenView* View() const { return view_; }
+	void DrawNotes(const NoteLook& look); // gfx.notes
+	void AddClickArea(const ClickArea& area) { clickAreas_.push_back(area); }
+	size_t ClickAreaCount() const { return clickAreas_.size(); }
+	ScriptResources& Resources() { return *resources_; }
+	// 今、要素の draw を呼んでいるところか (描く関数はこの間だけ使える)
+	bool IsDrawing() const { return drawing_; }
+	// スキンのフォルダの中のファイルのパス。フォルダの外を指す・おかしな書き方なら nullopt
+	std::optional<std::string> ResolvePath(std::string_view relative) const;
+	void WriteLog(std::string_view line);
+
+private:
+	// 並びの 1 つ
+	class Element {
+	public:
+		std::string name;
+		ScriptApi::Functions functions;
+		bool hidden = false; // 設定 HiddenSkinElements で隠す (draw を呼ばない。start・hit・update は呼ぶ: 出し直したときに続きから動くように)
+	};
+	using Screen = std::vector<Element>;
+
+	void LoadScreen(SkinScreen screen, std::vector<std::string>& problems);
+	// 設定 HiddenSkinElements が変わっていたら、要素の hidden を付け直す
+	void RefreshHidden();
+	// Lua の要素を読む。読めなければ false (problems に理由)
+	bool LoadScript(Element& element, std::vector<std::string>& problems);
+	// 画面の時刻を進めて、start・hit・update を呼ぶ
+	void BeginFrame(SkinScreen screen);
+	// 要素の関数を「読んだもの」と pushMore が積んだ引数 (個数を返す) で呼ぶ。エラーになったら、その関数を外して知らせる
+	// via: 関数を直接呼ばずに、これに (関数, 読んだもの, pushMore の引数) を渡して呼ぶ (引数に Lua の表などを作るとき)
+	template<class PushMore>
+	void Call(Element& element, std::optional<int>& function, const char* what, PushMore pushMore, lua_CFunction via = nullptr);
+	void Call(Element& element, std::optional<int>& function, const char* what) { Call(element, function, what, [](lua_State*) { return 0; }); }
+	void CallHits(Screen& screen);
+
+	GameContext& ctx_;
+	std::unique_ptr<ScriptResources> resources_; // (Lua より後に捨てる)
+	std::unique_ptr<ScriptState> state_;         // Lua の要素が 1 つも無ければ nullptr
+	std::array<Screen, (size_t)SkinScreen::Count> screens_;
+
+	ScriptValues::Source source_;
+	const ScreenView* view_ = nullptr;  // 描いている画面のもの (描いている間だけ)
+	NoteLook noteLook_;
+	std::vector<ClickArea> clickAreas_; // 最後に描いた画面のもの
+	std::optional<SkinScreen> screen_; // 前に描いた画面
+	double screenStart_ = 0;           // その画面に入った時刻 (Clock::NowSec)
+	bool restarted_ = false;
+	std::uint64_t seenHits_ = 0;       // hit を呼び終えた数 (HitLog::Count)
+	bool drawing_ = false;
+	std::optional<std::string> hiddenFrom_; // hidden を付けたときの HiddenSkinElements (読み直したら nullopt)
+
+	std::optional<std::string> message_;
+	std::ofstream log_;
+	size_t logSize_ = 0;
+	bool logStarted_ = false;
+};
+
+} // namespace tmg

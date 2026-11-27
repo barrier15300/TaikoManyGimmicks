@@ -1,0 +1,102 @@
+﻿#pragma once
+#include "Platform.h"
+#include "Chart/ChartData.h"
+
+namespace tmg {
+
+// ノーツの索引 (判定・ノーツの進行・オート・演出状態の更新を、全ノーツを毎回見ずに済ませるためのもの)
+//
+// ノーツの配列は「譜面に書かれた順」で、負の BPM・#DELAY・譜面分岐があると時刻順にならない。
+// 旧実装の処理はすべて「配列の先頭から順に」行われるので、ここでは
+//   - 時刻順に並べたノーツ番号 (時刻で範囲を絞る)
+//   - 種類ごとのノーツ番号 (配列の順のまま)
+// を持ち、使う側は「処理が起こりうるノーツ」だけを集めてから配列の順に並べ直して、旧実装と同じ処理を行う。
+//
+// 時刻 (AbsTime) は読み込み後に変わらない。分岐 (IsBranch) は分岐が決まったとき (BranchDirector) に変わるので、
+// 分岐ごとの一覧は ChartData::BranchRevision が変わったら作り直す。
+class NoteIndex {
+public:
+	// 時刻順の一覧 (times と同じ並び)。時刻が NaN のノーツは末尾 (どの「時刻 < x」にも当てはまらない)
+	class TimeList {
+	public:
+		class Entry {
+		public:
+			double time = 0;
+			int note = 0;  // ノーツ番号
+		};
+		std::vector<Entry> entries;
+		std::vector<int> prefixMaxNote; // 先頭から i 番目までのノーツ番号の最大 (= 配列でいちばん後ろのもの)
+
+		size_t Size() const { return entries.size(); }
+		double TimeAt(size_t i) const { return entries[i].time; }
+		int NoteAt(size_t i) const { return entries[i].note; }
+		// 時刻 < time のノーツの数 (先頭からの個数)
+		size_t CountBefore(double time) const;
+		// 時刻 <= time のノーツの数
+		size_t CountAtOrBefore(double time) const;
+		// 時刻が [from, to] に入る範囲 (添字の範囲)
+		std::pair<size_t, size_t> Range(double from, double to) const;
+		// 先頭 count 個のうち、配列でいちばん後ろのノーツ番号 (無ければ -1)
+		int LastNoteIn(size_t count) const { return count == 0 ? -1 : prefixMaxNote[count - 1]; }
+
+		void Clear();
+		void Add(double time, int note);
+		void Sort();
+	};
+
+	// 読み込んだ譜面から作る (演奏画面に入るとき)
+	void Build(const ChartData& chart);
+	// 分岐が決まっていたら分岐ごとの一覧を作り直す。譜面が変わっていたら作り直す。使う前に毎回呼ぶ
+	void Refresh(const ChartData& chart);
+
+	// 作り直した回数 (使う側が持っている位置などを捨てるかどうかの判断に使う)
+	int Revision() const { return revision_; }
+	// Build した回数 (譜面を読み直したかどうか)
+	int BuildRevision() const { return buildRevision_; }
+
+	// 全ノーツの時刻順
+	const TimeList& All() const { return all_; }
+	// 今叩ける分岐 (共通 + 今の分岐) の時刻順。branchCount() 個
+	int OnBranchListCount() const { return onBranchCount_; }
+	const TimeList& OnBranchList(int i) const { return *onBranch_[i]; }
+
+	// 種類ごとのノーツ番号 (配列の順)
+	const std::vector<int>& RollNotes() const { return rollNotes_; }        // 連打・風船 (5, 6, 7, 9)
+	const std::vector<int>& SuddenNotes() const { return suddenNotes_; }    // SUDDEN が付いたもの (とその連打の終点)
+	const std::vector<int>& JposNotes() const { return jposNotes_; }        // JPOSSCROLL
+	const std::vector<int>& SpawnNotes() const { return spawnNotes_; }      // NOTESPAWN (TMG)
+	const std::vector<int>& GradationNotes() const { return gradationNotes_; } // GRADATION の開始 (TMG)
+	// note がどの GRADATION の範囲にあるか (GradationNotes の添字。範囲外なら -1)
+	// 範囲は「開始ノーツから、次の開始・終了ノーツの手前まで」(NoteTimeline::ApplyGradation が書き換える範囲)
+	int GradationSlotOf(int note) const { return note >= 0 && note < (int)gradationSlotOf_.size() ? gradationSlotOf_[note] : -1; }
+	const std::vector<int>& EventNotes() const { return eventNotes_; }      // ゴーゴー・LEVELHOLD
+
+private:
+	template<class Note> void BuildFrom(const std::vector<Note>& notes);
+	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, BranchType now);
+	bool Matches(const ChartData& chart) const;
+
+	// 作ったときの譜面 (別の譜面になっていたら作り直す)
+	const void* builtData_ = nullptr;
+	size_t builtSize_ = 0;
+	bool builtTmg_ = false;
+	int builtBranchRevision_ = -1;
+	BranchType builtBranch_ = BranchType::Null;
+	int revision_ = 0;
+	int buildRevision_ = 0;
+
+	TimeList all_;
+	std::array<TimeList, 5> byBranch_;  // BranchType ごと (Null, Normal, Expert, Master, NotDisplay)
+	std::array<const TimeList*, 2> onBranch_{};
+	int onBranchCount_ = 0;
+
+	std::vector<int> rollNotes_;
+	std::vector<int> suddenNotes_;
+	std::vector<int> jposNotes_;
+	std::vector<int> spawnNotes_;
+	std::vector<int> gradationNotes_;
+	std::vector<int> gradationSlotOf_;
+	std::vector<int> eventNotes_;
+};
+
+} // namespace tmg

@@ -1,0 +1,105 @@
+﻿#pragma once
+#include "Platform.h"
+#include "Chart/ChartResult.h"
+#include "Chart/LoadProgress.h"
+#include "Util/TextFileReader.h"
+
+namespace tmg {
+
+// 譜面ファイルの形式
+enum class ChartFormat { Tja, Tmg };
+// 拡張子 (.tja / .tmg。大文字小文字は問わない) から決める形式。どちらでもなければ nullopt
+std::optional<ChartFormat> ChartFormatOf(const std::filesystem::path& path);
+
+// 読み込んだ譜面ファイルの全行 (BaseTaikoProject の TextfileReader に相当)
+//
+//   .tja: 各行のコメント ("//" 以降) と前後の空白を取り除く
+//   .tmg: コメントだけ取り除き (行頭の空白は残す)、#INCLUDE(ファイル名) をその場に展開する
+//
+// 文字コードは TextFileReader が UTF-8 にそろえる (Shift-JIS などは自動変換)。
+// エラー表示のため、各行が元はどのファイルの何行目だったかを覚えておく。
+//
+// 行は文字列を複製せず、読み込んだファイルの本文を指す std::string_view で持つ
+// (コメントや前後の空白を除いた行も、本文の一部分なので指すだけで済む)。
+// #INCLUDE は、同じファイルを何度取り込んでも 1 回だけ読み、展開した結果は
+// 「どのファイルの何行目から何行」という区間の並び (Segment) で表す。
+// そのため #INCLUDE を大量に使った譜面でも、行数分の文字列や配列は作られない。
+class ChartSource {
+public:
+	// ファイルの代わりに読む文 (PathKey ごと。譜面エディターが保存していない文を読む)
+	using Texts = std::map<std::string, std::string>;
+	// パスを比べるための形 (区切り・. と .. をそろえる。Windows では大文字・小文字を区別しない)
+	static std::string PathKey(const std::string& path);
+
+	struct Origin {
+		int file = 0; // 読んだファイルの番号 (FilePath の引数)
+		int line = 0; // 1 から
+	};
+
+	enum class Includes {
+		Expand, // #INCLUDE を展開する (演奏用)
+		Skip,   // #INCLUDE の行は読み飛ばし、取り込むファイルも読まない (曲リスト用。ヘッダとコースの情報だけ使う)
+	};
+
+	// progress: 読んだファイル数・展開した行数を書く先 (読み込み画面の表示用。なくてよい)
+	static ChartResult<ChartSource> Load(const std::string& path, ChartFormat format, Includes includes = Includes::Expand, LoadProgress* progress = nullptr);
+	// path のファイルの中身の代わりに text を読む (#INCLUDE 先はファイルから。譜面エディターが保存していない文を確かめる: ChartLint)
+	// texts: #INCLUDE で取り込むファイルのうち、ファイルの代わりに読む文 (無ければファイルから)
+	static ChartResult<ChartSource> LoadText(const std::string& path, std::string text, ChartFormat format, const Texts* texts = nullptr);
+
+	ChartFormat Format() const { return format_; }
+	const std::string& Path() const { return files_[0]->path; }
+	int LineCount() const { return lineCount_; }
+	// index 行目 (0 から)。前から順に読むと速い (直前に読んだ区間を覚えている)
+	std::string_view Line(int index) const;
+	// index 行目の、コメントや空白を取り除く前の行 (URL のように "//" を含む値を読むとき)
+	std::string_view RawLine(int index) const;
+	Origin OriginOf(int index) const;
+	// 読んだファイルの数と、そのパス (0 は path のファイル)
+	int FileCount() const { return (int)files_.size(); }
+	const std::string& FilePath(int file) const { return files_[(size_t)file]->path; }
+
+	// index 行目 (0 から) のエラー情報を作る。column は行内の位置 (0 から)
+	ChartDiagnosis Diagnose(ChartError code, int index, size_t column = std::string::npos) const;
+
+	// 譜面本体の開始・終了の命令か (.tja は "#START"、.tmg は "#START()" など)
+	bool IsStart(std::string_view line) const;
+	bool IsEnd(std::string_view line) const;
+
+private:
+	// 読んだファイル 1 つ (同じパスは 1 回だけ読む)
+	struct File {
+		std::string path;
+		TextFileReader reader;
+		std::vector<std::string_view> lines; // コメント・空白を除いた行 (reader の本文を指す)
+	};
+	// 展開した行の連続した区間: file の firstLine 行目 (0 から) から count 行。展開後の begin 行目から
+	struct Segment {
+		int file = 0;
+		int firstLine = 0;
+		int count = 0;
+		int begin = 0;
+	};
+
+	ChartSource() = default;
+	// path を読む (読んであればそれを使う)。読めなければ nullopt
+	// parent: 読み込み元のファイルが TITLE で決めた文字コード (#INCLUDE 先に引き継ぐ)
+	std::optional<int> OpenFile(const std::string& path, std::optional<TextEncoding> parent = std::nullopt);
+	// 読んだファイルの行を下ごしらえして、ファイルの一覧に足す (OpenFile・LoadText)。ファイルの番号を返す
+	int AddFile(std::unique_ptr<File> file);
+	std::optional<ChartDiagnosis> Append(int file, int depth, Includes includes);
+	void AddSegment(int file, int firstLine, int count);
+	const Segment& SegmentOf(int index) const;
+
+	ChartFormat format_ = ChartFormat::Tja;
+	std::vector<std::unique_ptr<File>> files_;
+	std::unordered_map<std::string, int> fileByPath_;
+	std::vector<Segment> segments_;
+	int lineCount_ = 0;
+	int includeCount_ = 0; // #INCLUDE で取り込んだ回数 (多すぎれば読むのをやめる)
+	mutable size_t lastSegment_ = 0; // 直前に読んだ区間 (前から順に読むときの近道)
+	LoadProgress* progress_ = nullptr; // Load の間だけ使う
+	const Texts* texts_ = nullptr;     // LoadText の間だけ使う
+};
+
+} // namespace tmg

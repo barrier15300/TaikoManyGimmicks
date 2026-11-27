@@ -1,0 +1,282 @@
+﻿#include "Util/NumberParse.h"
+#include "Song/SongLibrary.h"
+#include "Chart/ChartInfo.h"
+#include "Chart/ChartSetup.h"
+#include "Util/Encoding.h"
+#include "Util/Text.h"
+#include "Util/TextFile.h"
+
+namespace tmg {
+
+// ------------------------------------------------------------
+// 走査
+// ------------------------------------------------------------
+
+void SongLibrary::Scan(const std::vector<std::filesystem::path>& folders, bool quiet) {
+	songs_.clear();
+	roots_.clear();
+	++generation_;
+
+	// 指定したフォルダを順に読む (どれも同じ一覧の一番上に並ぶ)。無いフォルダは知らせて飛ばす
+	ScanState state;
+	std::vector<std::string> missing;
+	for (const std::filesystem::path& root : folders) {
+		std::error_code error;
+		if (!std::filesystem::is_directory(root, error)) {
+			missing.push_back(Encoding::FromPath(root));
+			continue;
+		}
+		std::error_code canonicalError;
+		const std::filesystem::path canonicalRoot = std::filesystem::canonical(root, canonicalError);
+		if (!canonicalError) { state.ancestors.push_back(canonicalRoot); }
+		ScanDirectory(root, roots_, SongBox(), state);
+		if (!canonicalError) { state.ancestors.pop_back(); }
+	}
+	if (folders.empty() || missing.size() == folders.size()) {
+		Dialog::Notify(lang_.Tr("譜面のフォルダがありません。\n設定「譜面のフォルダ」(SongFolders) を確かめるか、exe と同じフォルダに「Songs」フォルダを作って、譜面を入れてください"), "WARNING", quiet);
+		return;
+	}
+	if (!missing.empty()) {
+		std::string list;
+		for (const std::string& path : missing) { list += "\n" + path; }
+		Dialog::Notify(lang_.Format("譜面のフォルダ (SongFolders) のうち、次のフォルダがありません (読み込みませんでした):{0}", list), "WARNING", quiet);
+	}
+
+	ReportFailures(state.failures, quiet);
+	// シンボリックリンクの輪・読めないフォルダ (読める分だけで一覧を作る)
+	auto listOf = [this](const std::vector<std::string>& paths) {
+		constexpr size_t kMaxShown = 10;
+		std::string text;
+		for (size_t i = 0; i < paths.size() && i < kMaxShown; ++i) { text += "\n" + paths[i]; }
+		if (paths.size() > kMaxShown) { text += lang_.Format("\nほか {0} 件", paths.size() - kMaxShown); }
+		return text;
+	};
+	if (!state.loops.empty()) {
+		Dialog::Notify(lang_.Format("Songs フォルダの中に、シンボリックリンクの輪 (自分を含むフォルダへのリンク) があります。\n"
+			"リンクの先は読み込みませんでした:{0}", listOf(state.loops)), "WARNING", quiet);
+	}
+	if (!state.unreadable.empty()) {
+		Dialog::Notify(lang_.Format("Songs フォルダの中に、読めないフォルダがあります (読める分だけ読み込みました):{0}", listOf(state.unreadable)), "WARNING", quiet);
+	}
+	if (songs_.empty()) {
+		Dialog::Notify(lang_.Tr("譜面が 1 つもありません。\nSongs フォルダに、譜面 (.tja・.tmg) と曲のファイルを入れてから、起動し直すか、曲の一覧を読み直してください"), "WARNING", quiet);
+	}
+}
+
+// 読めなかった譜面を知らせる: ダイアログには先頭の数件を理由つきで出し、全件は ErrorLogPath に書く。
+// 読めなかった譜面が無ければ、前に書いたログを消す (古い一覧が残って紛らわしくならないように)
+void SongLibrary::ReportFailures(const std::vector<std::string>& failures, bool quiet) const {
+	std::error_code error;
+	const std::filesystem::path logPath = Encoding::ToPath(ErrorLogPath);
+	if (failures.empty()) {
+		std::filesystem::remove(logPath, error);
+		return;
+	}
+	bool logged = false;
+	{
+		std::ofstream log(logPath, std::ios::out | std::ios::trunc | std::ios::binary);
+		if (log) {
+			log << lang_.Format("Songs フォルダの中で読み込めなかった譜面: {0} 件\n", failures.size());
+			for (const std::string& failure : failures) { log << "\n" << failure << "\n"; }
+			logged = (bool)log;
+		}
+	}
+	constexpr size_t kMaxShown = 5;
+	std::string text = lang_.Format("一部譜面ファイルの読み込みに失敗しました\n失敗した数: {0}\n", failures.size());
+	for (size_t i = 0; i < failures.size() && i < kMaxShown; ++i) { text += "\n" + failures[i] + "\n"; }
+	if (failures.size() > kMaxShown) { text += lang_.Format("\nほか {0} 件", failures.size() - kMaxShown) + "\n"; }
+	if (logged) { text += lang_.Format("\nすべての一覧は {0} に書きました", ErrorLogPath); }
+	Dialog::Notify(text, "WARNING", quiet);
+}
+
+void SongLibrary::ScanDirectory(const std::filesystem::path& directory, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state) {
+	const std::filesystem::path iniPath = directory / L"genre.ini";
+	std::error_code error;
+	if (std::filesystem::is_regular_file(iniPath, error)) {
+		SongBox box;
+		box.genre = ReadGenre(iniPath);
+		box.genre->folder = directory;
+		box.addR = box.genre->addR;
+		box.addG = box.genre->addG;
+		box.addB = box.genre->addB;
+		ScanContents(directory, box.genre->children, box, state);
+		out.push_back(std::move(box));
+		return;
+	}
+	ScanContents(directory, out, colorSource, state);
+}
+
+void SongLibrary::ScanContents(const std::filesystem::path& directory, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state) {
+	// (directory_iterator の例外は受けずに error_code で知る。範囲 for の ++ は例外を投げるので使わない)
+	std::error_code error;
+	std::filesystem::directory_iterator it(directory, error);
+	for (const std::filesystem::directory_iterator end; !error && it != end; it.increment(error)) {
+		const std::filesystem::directory_entry& entry = *it;
+		std::error_code entryError;
+		if (!entry.is_directory(entryError)) {
+			AddSong(entry.path(), out, colorSource, state);
+			continue;
+		}
+		// シンボリックリンクの輪: 実体が、たどってきたフォルダ (今読んでいるフォルダとその親) か、それを含むフォルダ
+		// (Songs/link -> .. など) なら、その先を読むといつかまた同じフォルダに来るので読まない
+		const std::filesystem::path real = std::filesystem::canonical(entry.path(), entryError);
+		if (entryError) {
+			state.unreadable.push_back(Encoding::FromPath(entry.path()));
+			continue;
+		}
+		auto contains = [&real](const std::filesystem::path& folder) {
+			// folder が real か、real の中にある (パスの要素で比べる)
+			auto r = real.begin();
+			auto f = folder.begin();
+			for (; r != real.end(); ++r, ++f) {
+				if (f == folder.end() || *r != *f) { return false; }
+			}
+			return true;
+		};
+		if (std::any_of(state.ancestors.begin(), state.ancestors.end(), contains)) {
+			state.loops.push_back(Encoding::FromPath(entry.path()) + " -> " + Encoding::FromPath(real));
+			continue;
+		}
+		state.ancestors.push_back(real);
+		ScanDirectory(entry.path(), out, colorSource, state);
+		state.ancestors.pop_back();
+	}
+	if (error) { state.unreadable.push_back(Encoding::FromPath(directory)); }
+}
+
+bool SongLibrary::AddSong(const std::filesystem::path& file, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state) {
+	if (!ChartFormatOf(file)) { return false; } // (.TJA など大文字も)
+	std::string reason;
+	auto song = ReadSong(Encoding::FromPath(file), &reason);
+	if (!song) {
+		state.errors++;
+		state.failures.push_back(reason.empty() ? ChartDiagnosis(ChartError::ReadError, Encoding::FromPath(file)).Describe(lang_) : reason);
+		return false;
+	}
+	songs_.push_back(std::move(*song));
+	SongBox box;
+	box.songIndex = (int)songs_.size() - 1;
+	box.addR = colorSource.addR;
+	box.addG = colorSource.addG;
+	box.addB = colorSource.addB;
+	out.push_back(std::move(box));
+	state.loaded++;
+	return true;
+}
+
+std::unique_ptr<SongGenre> SongLibrary::ReadGenre(const std::filesystem::path& iniPath) {
+	auto genre = std::make_unique<SongGenre>();
+	std::vector<std::string> lines;
+	if (!TextFile::Load(lines, Encoding::FromPath(iniPath))) { return genre; }
+
+	// "#RRGGBB" → 加算色 ((値 - 128) * 2)
+	auto parseColor = [](std::string text, int& r, int& g, int& b) {
+		if (!text.empty() && text[0] == '#') { text.erase(0, 1); }
+		const int value = NumberParse::Int(text, 16);
+		r = (((value >> 16) & 0xFF) - 128) * 2;
+		g = (((value >> 8) & 0xFF) - 128) * 2;
+		b = ((value & 0xFF) - 128) * 2;
+	};
+	auto valueOf = [](const std::string& line, const char* key) {
+		return line.substr(strlen(key));
+	};
+
+	for (const auto& line : lines) {
+		try {
+			if (Text::StartsWith(line, "GenreName=")) { genre->name = valueOf(line, "GenreName="); }
+			if (Text::StartsWith(line, "GenreCaption=")) { genre->caption = valueOf(line, "GenreCaption="); }
+			if (Text::StartsWith(line, "GenreColor=")) { parseColor(valueOf(line, "GenreColor="), genre->addR, genre->addG, genre->addB); }
+		}
+		catch (...) {
+			// 色の書式が不正なら無視
+		}
+	}
+	if (genre->name.empty()) {
+		genre->name = Encoding::FromPath(iniPath.parent_path().filename());
+	}
+	return genre;
+}
+
+// ------------------------------------------------------------
+// 表示用の並び
+// ------------------------------------------------------------
+
+bool SongLibrary::RevealSong(const std::string& path) {
+	return RevealSongIn(roots_, path);
+}
+
+bool SongLibrary::RevealSongIn(std::vector<SongBox>& boxes, const std::string& path) {
+	for (auto& box : boxes) {
+		if (box.IsGenre()) {
+			if (RevealSongIn(box.genre->children, path)) {
+				box.genre->open = true;
+				return true;
+			}
+		}
+		else if (box.songIndex >= 0 && box.songIndex < (int)songs_.size() && songs_[box.songIndex].path == path) {
+			return true;
+		}
+	}
+	return false;
+}
+
+std::vector<SongBox*> SongLibrary::VisibleBoxes() {
+	std::vector<SongBox*> boxes;
+	AppendVisible(roots_, boxes);
+	return boxes;
+}
+
+void SongLibrary::AppendVisible(std::vector<SongBox>& boxes, std::vector<SongBox*>& out) {
+	for (auto& box : boxes) {
+		if (!box.IsGenre()) { continue; }
+		out.push_back(&box);
+		if (box.genre->open) {
+			AppendVisible(box.genre->children, out);
+		}
+	}
+	for (auto& box : boxes) {
+		if (box.IsGenre()) { continue; }
+		out.push_back(&box);
+	}
+}
+
+// ------------------------------------------------------------
+// ヘッダ
+// ------------------------------------------------------------
+
+// 譜面のヘッダとコースの有無 (ノーツは読まない)
+std::optional<SongData> SongLibrary::ReadSong(const std::string& path, std::string* error) const {
+	const ChartFormat format = ChartFormatOf(Encoding::ToPath(path)).value_or(ChartFormat::Tja);
+	// 曲リストに要るのはヘッダとコースの情報だけなので、#INCLUDE は読まない (BaseTaikoProject と同じくヘッダだけ読む)
+	auto source = ChartSource::Load(path, format, ChartSource::Includes::Skip);
+	if (!source) {
+		if (error != nullptr) { *error = source.Error().Describe(lang_); }
+		return std::nullopt;
+	}
+	auto info = ChartInfoReader().Read(*source);
+	if (!info) {
+		if (error != nullptr) { *error = info.Error().Describe(lang_); }
+		return std::nullopt;
+	}
+
+	// タイトルの "--" / "++" は .tmg のみ、サブタイトルは両方取り除く (表示するかどうかは選曲画面では使わない)
+	bool unused = true;
+	SongData item;
+	item.path = path;
+	item.title = format == ChartFormat::Tmg ? ChartSetup::ReadDisplayText(info->title, unused) : info->title;
+	item.subtitle = ChartSetup::ReadDisplayText(info->subtitle, unused);
+	item.bpm = info->bpm;
+	if (!info->wave.empty()) {
+		item.wavePath = Encoding::SiblingPath(path, info->wave);
+	}
+	item.waveUrl = info->waveUrl;
+	item.songVolume = info->songVolume.value_or(100);
+	item.demoStart = info->demoStart;
+	for (const auto& course : info->courses) {
+		item.course[course.course] = true;
+		item.level[course.course] = course.DisplayLevel();
+	}
+	return item;
+}
+
+} // namespace tmg

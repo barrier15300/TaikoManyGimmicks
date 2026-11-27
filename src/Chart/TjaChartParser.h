@@ -1,0 +1,164 @@
+﻿#pragma once
+#include "Platform.h"
+#include "Chart/LoadProgress.h"
+#include "Chart/ChartData.h"
+#include "Chart/ChartInfo.h"
+#include "Chart/ChartSyntax.h"
+#include "Chart/ChartParseCommon.h"
+
+namespace tmg {
+
+class GameConfig;
+
+// .tja 譜面の 1 コースを ChartData::TJANoteDatas に変換する (旧 ChartLoadProcess の TJA 部分)
+//
+// BaseTaikoProject の ChartReader::GetNoteDatas と同じく、ChartInfoReader が求めた
+// コースの範囲 ("#START" ～ "#END") だけを読む。命令は CommandTable で名前から処理を引く。
+// 書き方の誤りは例外ではなく ChartResult (行・文字位置つき) で返す。
+class TjaChartParser {
+public:
+	// seed: ドンカッ入れ替え (RandomRate) などの乱数の種。解析は読み込み用のスレッドで行うので、DxLib の GetRand は使わない
+	TjaChartParser(GameConfig& config, ChartData& chart, unsigned int seed);
+
+	// .tmg 専用の命令が含まれている (= 変換しないと読めない) か
+	static bool RequiresTmgConversion(const ChartSource& source);
+
+	ChartResult<void> Parse(const ChartSource& source, const ChartInfo& info, const CourseInfo& course);
+	// 進み具合を書く先 (読み込み画面の表示用。なくてよい)
+	void SetProgress(LoadProgress* progress) { progress_ = progress; }
+
+
+private:
+	// ---- 命令 (#XXX) ----
+	void Start();
+	void BmScroll(const std::string& line);
+	void HbScroll(const std::string& line);
+	void Scroll(const std::string& line);
+	void BpmChange(const std::string& line);
+	void Measure(const std::string& line);
+	void Delay(const std::string& line);
+	void Section(const std::string& line);
+	void LevelHold(const std::string& line);
+	void BranchStart(const std::string& line);
+	void BranchNormal(const std::string& line);
+	void BranchExpert(const std::string& line);
+	void BranchMaster(const std::string& line);
+	void BranchEnd(const std::string& line);
+	void BarlineOff(const std::string& line);
+	void BarlineOn(const std::string& line);
+	void GogoStart(const std::string& line);
+	void GogoEnd(const std::string& line);
+	void Sudden(const std::string& line);
+	void JposScroll(const std::string& line);
+	void Lyric(const std::string& line);
+	void EnterBranch(BranchType branch);
+
+	// 命令名の後ろの引数部分
+	static std::string ArgumentText(const std::string& line, size_t nameLength);
+	static double Number(const std::string& line, size_t nameLength);
+	// EnvironmentMode = Taikojiro のときだけ使う: 太鼓さん次郎と同じく、行の先頭 maxLength 文字の中の引数から、先頭の数を読む
+	// (数の後ろは見ない。読めなければ nullopt。命令は無視される)。ほかの環境では Number で引数全体から読む
+	static std::optional<double> JiroCommandNumber(const std::string& line, size_t nameLength, size_t maxLength);
+	// EnvironmentMode = Taikojiro: 太鼓さん次郎は秒数を小数点以下 3 桁 (10 進。1ms) までしか持てない (それより下の桁は無視される)。
+	// オンなら秒数 seconds の小数点以下 4 桁目から下を 0 の方へ切り捨てる (オフならそのまま)。
+	// 秒数ではない値 (BPM・SCROLL・MEASURE・分岐の条件値) は切り捨てない
+	double JiroSeconds(double seconds) const;
+	// EnvironmentMode = Taikojiro: 太鼓さん次郎は時刻も秒の小数点以下 3 桁 (1ms) までしか持てない。解析の終わりに呼ぶ。
+	//   - 小節 (BPMCHANGE で区切ったかたまり) の i 文字目 (0 から) のノーツは、かたまりの頭から floor(小節の時間 × (i / N)) ms に置く
+	//     (N は小節の文字数)。切り捨ては 1 個ずつなので後ろのノーツほどずれがたまることは無く、間隔が 1ms 未満の小節では
+	//     いくつかのノーツが同じ時刻に重なる。かたまりの頭の時刻 (= 次の小節の位置) は切り捨ての影響を受けない (JiroDelay のとおり)
+	//   - その上で、ノーツ・小節線・分岐の時刻を曲の頭 (BlankTime。SongOffset の分も除く) からの 1ms 単位に 0 の方へ切り捨てる
+	//   - 次のノーツまでの間隔 (RelaTime) も、前後のノーツの時刻を動かした分だけ直す
+	void QuantizeJiroTimes();
+	// EnvironmentMode = Taikojiro: BMSCROLL/HBSCROLL の位置の切り捨てに使う、BPMCHANGE で区切った区間の長さ (JiroEnvironment)。
+	// QuantizeJiroTimes の後に呼ぶ (1ms 単位にした時刻の差で測る)
+	void MeasureJiroScrollSegments();
+	void MarkJiroDummyRolls();
+	void PlaceJiroStops(bool newMeasure, double timingShift);
+	void SetJiroStopTempos();
+
+	// ---- ノーツ行 ("1020,") ----
+	ChartResult<void> ReadNoteLine(const ChartSource& source, int lineIndex, int endLine);
+	void CommitNote(char type, bool emptyBar);
+	// current_.AbsTime に value を足す (丸めで落ちた分を absTimeLow_ に持って、次の足し算で戻す)
+	void AddTime(double value);
+	// EnvironmentMode = Taikojiro: ノーツを置く前に呼ぶ。小節の頭か BPMCHANGE の位置なら、前のかたまり・区間を閉じて、
+	// 切り捨てた分だけ以降の時刻を早める
+	void ApplyJiroBpmDelay(bool newMeasure);
+	void Finish();
+
+	TJANoteData& LastNote() { return chart_.TJANoteDatas.back(); }
+
+	GameConfig& config_;
+	ChartData& chart_;
+	CommandTable<TjaChartParser> commands_;
+
+	// ---- 解析中の状態 ----
+	TJANoteData current_;     // 次に置くノーツの雛形 (旧 TJAMainData)
+	TJANoteData branchBase_;  // 分岐開始時点の雛形 (旧 TJAMemData)
+	// current_.AbsTime の足し算で丸めて落ちた分 (秒)。current_.AbsTime + absTimeLow_ が足した値の正確な和にほぼ等しい。
+	// 時刻は #DELAY -200000 のような大きな値を足し引きして戻ることがあり、その間の double の誤差 (3e-11 秒ほど) が、
+	// 極小の #MEASURE (1/99999999999999 など。2e-14 秒ほど) で付けたノーツの順番を入れ替えてしまうため (補償つきの和)
+	double absTimeLow_ = 0;
+	ChartParseCommon::SlotSpanRecorder slotSpans_; // (譜面エディター用: 小節の中の文字ごとの時刻)
+	double branchBaseLow_ = 0; // branchBase_ の時点の absTimeLow_
+	std::vector<int> balloon_;
+
+	int barlinecount_[2]{ 0,0 }; // [0]:読んだ小節数 [1]:小節線を置いた数
+	int barlinenote_ = 0;        // 今の小節に含まれるノーツ文字数
+	int noteSourceLine_ = -1;    // 今読んでいる音符の行 (展開後の行。小節線の SourceLine にする)
+	int jiroPreviousSlots_ = 16; // 次郎の初期値。小節頭の #DELAY は直前の小節の分割数を使う
+	unsigned int jiroMeasureDenominator_ = 4;
+	size_t jiroStopsPlaced_ = 0;
+	int branchcount_ = 0;
+	double offset_ = 0;
+	double branchaddtime_ = 0;
+	bool readbarflag_ = false;
+	bool nowbarlineoffflag_ = false;
+	bool nowbranchstartflag_ = false;
+	bool branchstartfindflag_ = false;
+	int noteCount_ = 0;
+	int rollStartIndex_ = 0;
+	bool rollStartFlag_ = false;
+	// 太鼓さん次郎の BPMCHANGE によるズレの再現 (EnvironmentMode = Taikojiro)
+	//   次郎は #BPMCHANGE のたびに「BPMCHANGE が掛かった最初の 1 小節の長さ」と「次の BPMCHANGE までの残りの小節をまとめた長さ」を
+	//   それぞれミリ秒未満を切り捨てて計算しているらしく、1 回につき 0～2ms 判定位置が早くなる
+	//   (例: BPM220 で BPMCHANGE 2 回・各 4 小節 → (1090 + 3272) × 2 = 8724ms。正しくは 8727.27ms)。
+	//   小節の途中の BPMCHANGE も、その位置で区切る (BPMCHANGE から小節の終わりまでを「最初の 1 小節」とみなす。
+	//   1 小節に何回も BPMCHANGE があれば、そのたびに区切る)。
+	//   ここではかたまりを置き終えたところで、切り捨てた分だけ以降の時刻 (と直前のノーツの間隔) を早める
+	class JiroDelay {
+	public:
+		bool active = false;     // BPMCHANGE の区間の中か (最初の BPMCHANGE より前はずらさない)
+		bool firstChunk = false; // 今のかたまりが区間の最初のかたまりか
+		double chunk = 0;        // 今のかたまり (小節、または BPMCHANGE で区切った小節の一部) の長さ (切り捨て前)
+		double span = 0;         // 区間の 2 つ目以降のかたまりの長さの合計 (切り捨て前)
+		// 今のかたまりで置いた文字の数 (かたまりの頭で 0 に戻る。BPMCHANGE が無くても使う。QuantizeJiroTimes 用)
+		int chunkSlots = 0;
+	};
+	JiroDelay jiro_;
+	JiroDelay jiroBranchBase_;   // 分岐開始時点の jiro_ (#N/#E/#M で戻す)
+
+	// 太鼓さん大次郎の重なり (EnvironmentMode = Taikodaijiro。DaijiroEnvironment)
+	//   #BRANCHSTART ごとに、#N / #E / #M のまとまりの要素 (ノーツ・小節線) を書かれた順に覚え、Finish で重なりの組を作る
+	struct DaijiroBlock {
+		BranchType branch = BranchType::Null;
+		std::vector<DaijiroMember> elements;
+		bool openRoll = false; // このまとまりで始まった連打の途中 (終点は始点と 1 個に数える)
+	};
+	std::vector<std::vector<DaijiroBlock>> daijiroGroups_;
+	// 置いたノーツ (添字 index) をまとまりの要素として覚える。rollStart / rollEnd: そのノーツが連打の始点・終点か
+	void RecordDaijiroElements(int index, bool rollStart, bool rollEnd);
+	void BuildDaijiroSlots();
+	void LinkSuddenRollEnds();
+	// ノーツごとの、かたまりの頭からの時間の 1ms 未満 (切り捨てて早める分。添字は TJANoteDatas と同じ。QuantizeJiroTimes で使う)
+	std::vector<double> jiroNoteLag_;
+
+	mutable std::mt19937 random_; // (定数の置き換え Math.random は const 関数から使う)
+	// 0..max の整数 (sys::Random(max)・DxLib の GetRand(max) と同じ範囲)
+	int Random(int max) const { return std::uniform_int_distribution<int>(0, max)(random_); }
+	std::string line_; // 読んでいる行 (行ごとに文字列を作らず、同じ領域を使い回す)
+	LoadProgress* progress_ = nullptr;
+};
+
+} // namespace tmg

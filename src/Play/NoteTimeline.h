@@ -1,0 +1,169 @@
+﻿#pragma once
+#include "Platform.h"
+#include "Chart/ChartTypes.h"
+#include "Play/NoteIndex.h"
+
+namespace tmg {
+
+class PlaySession;
+
+// 時刻に応じて譜面の「演出状態」を進める (旧 ChartDrawProc)
+//   SUDDEN / JPOSSCROLL / NOTESPAWN / GRADATION / ゴーゴー / 現在 BPM・歌詞
+// 旧実装と同じく描画スレッドから毎フレーム呼ばれる。
+class NoteTimeline {
+public:
+	explicit NoteTimeline(PlaySession& session) : session_(session) {}
+
+	// ノーツの演出状態を更新し、判定枠の移動量 (Note_addx/y) と現在 BPM 等を ChartData に反映する
+	// (全ノーツは見ず、NoteIndex の種類ごとの一覧に載っているノーツだけを旧実装と同じ処理で更新する)
+	//
+	// drawTime: このフレームでノーツの位置を求める時刻 (PlayingRenderer::NoteClock)。
+	//   表示だけに効く出来事 (NOTESPAWN の表示・非表示、SUDDEN の出現・動き出し) はこの時刻で決める。
+	//   ゲーム処理の時刻 (chart.NowTime) で決めると、描く時刻のほうが少し進んでいるフレームで「判定枠を過ぎた位置に描かれるのに
+	//   まだ消えていない」(NOTESPAWN の消える位置が判定枠より数 px 先になる)・SUDDEN の動き出しで位置が跳ぶ、が起こる。
+	//   BMSCROLL/HBSCROLL の「通過したら自分の BPM で流れる」(BMFlag)・「逆走区間の前に戻ってくるノーツを先に出す」(BpmSpawnFlag)、
+	//   今の BPM・HiSpeed・歌詞 (どれも位置か表示にだけ効く) もこの時刻で決める。逆走式ダミーのように BPM が極端だと、
+	//   1ms の違いで位置が何小節分も変わるので、位置を求める時刻と食い違うとフレームによって表示が崩れる。
+	//   LEVELHOLD・ゴーゴー (成績・分岐に効く)、JPOSSCROLL、GRADATION (JUDGEDELAY を動かしうる) は旧実装どおり
+	//   ゲーム処理の時刻で決める。録画の書き出しでは 2 つの時刻は同じ
+	//
+	// 譜面制作モードの停止中は、一度きりで進む状態 (SUDDEN・JPOSSCROLL・NOTESPAWN・ゴーゴー・LEVELHOLD、今の BPM・HiSpeed・歌詞) を
+	// 毎回読み込んだときの値に戻してから、表示している時刻まで進め直す (カーソルを戻せば元に戻る。RestoreForEdit)。
+	// GRADATION・BMSCROLL/HBSCROLL は、それぞれ ApplyGradation・NoteProgress が停止中は毎回作り直している
+	void UpdateTja(double drawTime);
+	void UpdateTmg(double drawTime);
+	// 次郎の停止中は譜面の描画時刻だけを止める。
+	double TjaDrawTime(double time) const;
+
+	// GRADATION の値をノーツに反映する (TMG)。ノーツのスクロール・JUDGEDELAY・色・大きさなどを読む前に必ず呼ぶ
+	//
+	// 旧実装は GRADATION の範囲の全ノーツに、毎フレーム同じ値を書き込んでいた。範囲が長い (数万ノーツ) と重いので、
+	// UpdateTmg では「範囲ごとの今の値」だけを計算し、ノーツへの書き込みは読む直前にここで行う。
+	// 書き込む値は旧実装と同じ (同じ範囲の同じパラメータに、最後に計算した値) なので、読んだ結果は変わらない。
+	void Materialize(int note);
+	void MaterializeAll(); // 全ノーツに反映する (確認用)
+
+	// 演奏の進みで書き換わる状態 (SUDDEN・JPOSSCROLL・NOTESPAWN・ゴーゴーなど) を、読み込んだときの値に戻す。
+	// 譜面制作モードの停止中に、譜面を差し替える前に呼ぶ (差し替えた譜面を後で戻せるように)
+	void RestoreInitial();
+
+	// SUDDEN で止まっている (SuddenFlag == 1) ノーツ。直前の UpdateTja/UpdateTmg の結果 (NoteCuller が使う)
+	const std::vector<int>& StoppedSuddenNotes() const { return stoppedSudden_; }
+
+	// BMSCROLL/HBSCROLL (.tja): 今の BPM で流れたとした場合の時刻 (BMTime) を作り直す。UpdateTja の後、位置を求める前に毎フレーム呼ぶ。
+	//   通過したノーツ (BMFlag) から配列の順に「次のノーツまでの間隔 × そのノーツの BPM / 今の BPM」を足していく。
+	//   太鼓さん次郎の環境で読んだ譜面 (JiroScrollRounding) なら、区間ごとの切り捨てによる位置のずれ (JiroOffsetX/Y) も求める:
+	//   通過したノーツから見て、間にある区切り (BPMCHANGE) で終わる区間の分だけ (JiroEnvironment::ScrollRounding)
+	void RebuildBmTime();
+
+private:
+	template<class Note> bool OnBranch(const Note& item) const;
+	// UpdateTja・UpdateTmg の始め (一覧の作り直し・初期状態・編集の停止中の復元・SUDDEN・BMSCROLL)。譜面制作モードの停止中なら true
+	template<class Note> bool BeginUpdate(double drawTime);
+	// UpdateTja・UpdateTmg の終わり (過ぎたノーツの演出。停止中はゴーゴーの炎を保つ)
+	template<class Note> void EndUpdate(std::vector<Note>& notes, bool editing);
+	// BPM などを切り替える時刻を過ぎたか。譜面制作モードの停止中は、表示時刻ちょうどのノーツも過ぎたことにする
+	// (小節の頭で BPM が変わるとき、その小節を表示した時点で新しい BPM の見え方にする。NoteProgress と同じ境界)
+	template<class Note> bool Passed(const Note& item) const;
+
+	template<class Note> void UpdateSudden(std::vector<Note>& notes, int index);
+	// BMFlag・BpmSpawnFlag (演奏中のみ。譜面制作モードの停止中は NoteProgress が表示時刻から作り直す)
+	//   前のフレームから描画の時刻までに過ぎたノーツを、配列の順に 1 回ずつ処理する (旧実装はゲーム処理の 1 回ごとに配列の順)
+	template<class Note> void UpdateBmScroll(std::vector<Note>& notes);
+	// 通過した BPMCHANGE (index) の次の変化点が逆走 (BPM × 拍子 < 0) なら、その変化点より前の時刻に戻ってくるノーツを先に出す
+	// (旧 NoteProgress::UpdateBpmSpawnForPlay。処理した変化点は BpmchangeFlag を下ろす)
+	void UpdateBpmSpawn(std::vector<TJANoteData>& notes, int index);
+	template<class Note> void CollectStoppedSudden(const std::vector<Note>& notes);
+	void ApplyNoteSpawn(TMGNoteData& item, int index);
+	// 旧実装の 1 範囲分の処理。値を書き込んだうえで「変化の途中か」(次のフレームも計算が要るか) を返す
+	bool ApplyGradation(TMGNoteData& item, int index, int slot);
+	void EnsureGradationState();
+	// このフレームに計算が要る範囲だけを ApplyGradation する
+	void UpdateGradations(std::vector<TMGNoteData>& notes);
+	// BPM・歌詞・LEVELHOLD・ゴーゴー (TJA/TMG 共通部分)
+	template<class Note> void ApplyPassedEvents(std::vector<Note>& notes);
+
+	// 読み込んだときの演出状態を覚える (NoteIndex を作り直したとき。まだ何も進めていない)
+	template<class Note> void EnsureInitialState(const std::vector<Note>& notes);
+	// 譜面制作モードの停止中: 演出状態を読み込んだときの値に戻す (この後の処理で表示している時刻まで進め直す)。
+	// ゴーゴーの始まった時刻は、戻す前もゴーゴー中で進め直した後もゴーゴー中なら引き継ぐ (KeepGogoStartForEdit)
+	template<class Note> void RestoreForEdit(std::vector<Note>& notes);
+	void KeepGogoStartForEdit();
+	double JiroOffset(double scroll, int fromBreak, int toBreak, size_t firstStop, size_t lastStop);
+	double JiroTimedTravel(double scroll, double noteTime, int current, int target);
+	int JiroTempoAt(double time) const;
+
+	PlaySession& session_;
+	std::vector<int> stoppedSudden_;
+
+	// 読み込んだときの演出状態 (EnsureInitialState。譜面制作モードの停止中に戻す)
+	class JposState {
+	public:
+		int flag = 0;
+		double motionX = 0, motionY = 0, addX = 0, addY = 0;
+	};
+	int initialRevision_ = -1;                // NoteIndex::BuildRevision
+	std::vector<int> initialSudden_;          // SuddenNotes の順
+	std::vector<JposState> initialJpos_;      // JposNotes の順
+	std::vector<GOGOTime> initialGogo_;       // EventNotes の順
+	std::vector<NoteSpawnType> initialSpawn_; // SpawnNotes の NOTESPAWN を順に並べたもの (TMG)
+	std::vector<char> initialDisplay_;        // 全ノーツの DisplayFlag (TMG。NOTESPAWN があるときだけ)
+	double initialBpm_ = 0;
+	double initialHiSpeed_ = 0;
+	int initialLyric_ = 0;
+	bool initialLevelHold_ = false;
+	bool initialGogoFlag_ = false;
+	// RestoreForEdit の前のゴーゴーの炎
+	bool gogoWasOn_ = false;
+	double gogoStart_ = 0;
+	double drawTime_ = 0; // UpdateTja/UpdateTmg に渡された描画の時刻
+
+	// UpdateBmScroll: 時刻順の一覧 (NoteIndex::All) のうち処理し終えた数。演奏を始め直したら初めから
+	size_t bmCursor_ = 0;
+	int bmRevision_ = -1;
+	bool bmEditing_ = true;
+	double lastBmDrawTime_ = 0;
+	// TJAPlayer3 の JPOSSCROLL (前のフレームの演奏の時刻からの差分で動かす) の、前のフレームの時刻
+	double jposPreviousTime_ = -std::numeric_limits<double>::infinity();
+	std::vector<int> bmWork_; // このフレームに過ぎたノーツ (使い回す)
+
+	// RebuildBmTime の区間ごとの切り捨て (太鼓さん次郎の環境)。区切りごとの切り捨てのずれは、ノーツのスクロールによって変わる
+	// (区間の長さ × スクロールを切り捨てる) ので、使ったスクロールの値ごとに「最初の区切りからの合計」を作っておく
+	int jiroRevision_ = -1;                              // NoteIndex::BuildRevision (譜面が変わったら作り直す)
+	std::vector<double> jiroSegments_;                   // 区切りごとの手前の区間の長さ (px。スクロール 1)
+	std::vector<JiroScrollStop> jiroStopsByTime_;
+	std::vector<int> jiroTempoNotes_; // BPMCHANGE の一覧 (譜面に書かれた順)
+	NoteIndex::TimeList jiroTempoTimes_;
+	struct JiroOffsetSums {
+		std::vector<double> rounding;
+		std::vector<double> stops;
+		std::vector<std::uint32_t> tempoTravel;
+	};
+	std::map<double, JiroOffsetSums> jiroPrefix_; // スクロール値ごとの区間丸めと停止の補正の累積和
+	// その覚え (スクロールの値の種類が kMaxJiroPrefix を超えたら、捨てて覚え直す。値の種類がとても多い譜面でメモリが増え続けないように)
+	JiroOffsetSums& JiroPrefix(double scroll);
+	static inline constexpr size_t kMaxJiroPrefix = 64;
+
+	// GRADATION の値 (範囲ごと) と、各ノーツに反映済みかどうか
+	static inline constexpr int kGradationParams = (int)GradationParamType::Count;
+	int gradationRevision_ = -1;                                       // NoteIndex::BuildRevision (譜面が変わったら作り直す)
+	std::vector<std::array<double, kGradationParams>> slotValues_;     // 範囲ごとの今の値
+	std::vector<unsigned int> slotStamp_;                              // 範囲ごとの値の版 (計算するたびに増える)
+	std::vector<unsigned int> noteStamp_;                              // ノーツごとに反映した版
+
+	// GRADATION の計算が要る範囲の見つけ方:
+	// 範囲の状態 (開始前・変化中・終了) が変わるのは、現在時刻が開始時刻 (時刻 - 開始前の秒) か終了時刻 (開始時刻 + 変化の時間) を
+	// またいだときだけ。変化の途中のもの (毎フレーム値が変わる) と、前のフレームから今までに開始・終了時刻をまたいだものだけを計算する
+	NoteIndex::TimeList gradationStarts_;   // 開始時刻順 (ノーツ番号の代わりに範囲の番号を持つ)
+	NoteIndex::TimeList gradationEnds_;     // 終了時刻順
+	std::vector<char> gradationActive_;     // 範囲ごと: 変化の途中か
+	std::vector<int> activeGradations_;     // 変化の途中の範囲
+	std::vector<int> gradationWork_;        // このフレームに計算する範囲 (使い回す)
+	bool gradationFullPass_ = true;         // 次は全範囲を計算する (最初・分岐が決まった後・譜面制作モードとの切り替え)
+	double gradationTime_ = 0;              // 前に計算したときの現在時刻
+	bool gradationEditing_ = false;
+	int gradationBranchRevision_ = -1;
+	BranchType gradationBranch_ = BranchType::Null;
+};
+
+} // namespace tmg

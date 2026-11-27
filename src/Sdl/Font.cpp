@@ -1,0 +1,700 @@
+﻿// SDL3 のラッパー: フォント (FreeType)
+// フォントファイルはメモリに読んでから FreeType に渡す (Windows でも UTF-8 のパスで読めるように)。
+#include "Sdl/Font.h"
+#include "Sdl/GpuInternal.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_GLYPH_H
+#include FT_STROKER_H
+#include FT_OUTLINE_H
+#include FT_SFNT_NAMES_H
+#include FT_TRUETYPE_IDS_H
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cwctype>
+#include <filesystem>
+#include <mutex>
+#include <unordered_map>
+
+namespace tmg::sdl {
+namespace {
+
+constexpr int kPageSize = 1024;
+constexpr int kDefaultFontSize = 16;
+
+struct GlyphImage {
+	int page = -1;
+	int x = 0, y = 0, w = 0, h = 0; // ページの中の位置
+	int left = 0, top = 0;          // ペンの位置からの左・上 (上は正)
+};
+
+struct Glyph {
+	GlyphImage fill;
+	GlyphImage edge;
+	float advance = 0;
+};
+
+struct Page {
+	std::shared_ptr<GpuImage> image;
+	int shelfX = 0, shelfY = 0, shelfH = 0;
+};
+
+// フォントファイルの中身 (FT_New_Memory_Face の面が使い終わるまで持っておく)
+using FontFile = std::shared_ptr<const std::vector<unsigned char>>;
+
+struct FontFace {
+	FT_Face face = nullptr;
+	FontFile file;
+	float ascent = 0; // ベースラインまでの高さ (px)
+};
+
+struct RegisteredFont {
+	std::string path;
+	std::vector<std::string> names; // ファミリー名・フルネーム (全言語)
+};
+
+struct Fonts {
+	FT_Library library = nullptr;
+	FT_Stroker stroker = nullptr;
+	std::vector<RegisteredFont> registered;
+	std::vector<std::string> defaultPaths; // 既定のフォント (日本語・欧文の順)
+	std::unordered_map<std::string, FontFile> files; // 読んだフォントファイル (パス → 中身)
+	std::shared_ptr<FontData> defaultFont;
+	std::shared_ptr<FontData> consoleFont; // コンソール風の等幅のフォント (英数字。日本語は既定のフォントで補う)
+};
+
+Fonts& F() {
+	static Fonts fonts;
+	return fonts;
+}
+
+} // namespace
+
+struct FontData {
+	std::vector<FontFace> faces; // [0] が本体、残りは文字が無いときの代わり
+	int size = kDefaultFontSize;
+	int thick = 6;
+	int edge = 0;
+	int space = 0;
+	float ascent = 0;
+	std::unordered_map<char32_t, Glyph> glyphs;
+	std::vector<Page> pages;
+
+	~FontData() {
+		for (auto& f : faces) { if (f.face != nullptr) { FT_Done_Face(f.face); } }
+	}
+};
+
+namespace {
+
+// フォントファイルを読む (同じファイルは 1 回だけ読む)。読めなければ nullptr
+FontFile LoadFontFile(const std::string& path) {
+	Fonts& f = F();
+	if (auto it = f.files.find(path); it != f.files.end()) { return it->second; }
+	auto bytes = std::make_shared<std::vector<unsigned char>>();
+	if (!ReadWholeFile(path, *bytes) || bytes->empty()) { return nullptr; }
+	FontFile file = std::move(bytes);
+	f.files.emplace(path, file);
+	return file;
+}
+
+FT_Face NewFace(const FontFile& file, FT_Long index = 0) {
+	FT_Face face = nullptr;
+	if (FT_New_Memory_Face(F().library, file->data(), (FT_Long)file->size(), index, &face) != 0) { return nullptr; }
+	return face;
+}
+
+// "パス|番号" の形 (.ttc の何番目のフォントか。番号が無ければ 0) をパスと番号に分ける
+// (| はファイル名に使えない (Windows) か、まず使わない文字なので区切りにする)
+constexpr char kFaceIndexMark = '|';
+std::pair<std::string, FT_Long> SplitFaceIndex(const std::string& spec) {
+	const size_t mark = spec.rfind(kFaceIndexMark);
+	if (mark == std::string::npos || mark + 1 >= spec.size()) { return { spec, 0 }; }
+	FT_Long index = 0;
+	for (size_t i = mark + 1; i < spec.size(); ++i) {
+		if (spec[i] < '0' || spec[i] > '9') { return { spec, 0 }; }
+		index = index * 10 + (spec[i] - '0');
+	}
+	return { spec.substr(0, mark), index };
+}
+
+#ifndef _WIN32
+// 決まったコマンド (fc-list / fc-match。引数に外からの文字列は入れない) の出力の 1 行目
+std::string RunAndReadFirstLine(const char* command) {
+	FILE* pipe = popen(command, "r");
+	if (pipe == nullptr) { return ""; }
+	char buffer[4096]{};
+	std::string line;
+	if (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) { line = buffer; }
+	pclose(pipe);
+	while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) { line.pop_back(); }
+	// fc-list の出力は "path: family" の形
+	if (const size_t colon = line.find(':'); colon != std::string::npos) { line = line.substr(0, colon); }
+	return line;
+}
+#endif
+
+std::vector<std::string> FindDefaultFonts() {
+	std::vector<std::string> result;
+	std::error_code error;
+	auto add = [&](const std::string& path) {
+		if (!path.empty() && std::filesystem::exists(PathFromUtf8(path), error) &&
+			std::find(result.begin(), result.end(), path) == result.end()) {
+			result.push_back(path);
+		}
+	};
+	if (const char* env = std::getenv("TMG_FONT")) { add(env); }
+#ifdef _WIN32
+	// Windows のフォントフォルダ (%WINDIR%\Fonts)
+	std::filesystem::path fonts = L"C:\\Windows\\Fonts";
+	wchar_t windows[MAX_PATH]{};
+	const UINT length = GetWindowsDirectoryW(windows, MAX_PATH);
+	if (length > 0 && length < MAX_PATH) { fonts = std::filesystem::path(windows) / L"Fonts"; }
+	if (result.empty()) {
+		for (const wchar_t* name : { L"msgothic.ttc", L"meiryo.ttc", L"YuGothM.ttc", L"YuGothR.ttc" }) {
+			add(Utf8FromPath(fonts / name));
+			if (!result.empty()) { break; }
+		}
+	}
+	if (result.empty()) { Log("no Japanese font found. Set TMG_FONT=C:\\path\\to\\font"); }
+	// 欧文の代わり (日本語のフォントが無くても英数字は出るように)
+	add(Utf8FromPath(fonts / L"segoeui.ttf"));
+	add(Utf8FromPath(fonts / L"arial.ttf"));
+#else
+	if (result.empty()) { add(RunAndReadFirstLine("fc-list :lang=ja file 2>/dev/null | sort")); }
+	if (result.empty()) {
+		for (const char* path : {
+				 "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+				 "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+				 "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+				 "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+				 "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+				 "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
+				 "/usr/share/fonts/truetype/takao-gothic/TakaoGothic.ttf",
+				 "/mnt/c/Windows/Fonts/msgothic.ttc",
+				 "/mnt/c/Windows/Fonts/meiryo.ttc",
+				 "/mnt/c/Windows/Fonts/YuGothM.ttc",
+			 }) {
+			add(path);
+			if (!result.empty()) { break; }
+		}
+	}
+	if (result.empty()) { Log("no Japanese font found. Install fonts-noto-cjk or set TMG_FONT=/path/to/font"); }
+	// 欧文の代わり (日本語のフォントが無くても英数字は出るように)
+	add(RunAndReadFirstLine("fc-match -f '%{file}' sans-serif 2>/dev/null"));
+	add("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+#endif
+	return result;
+}
+
+// コンソール風の等幅のフォント (英数字)。見つかった最初の 1 つ。無ければ空 (既定のフォントだけで描く)
+std::string FindConsoleFont() {
+	std::error_code error;
+	auto exists = [&](const std::string& path) { return !path.empty() && std::filesystem::exists(PathFromUtf8(path), error); };
+	if (const char* env = std::getenv("TMG_CONSOLE_FONT"); env != nullptr && exists(env)) { return env; }
+#ifdef _WIN32
+	std::filesystem::path fonts = L"C:\\Windows\\Fonts";
+	wchar_t windows[MAX_PATH]{};
+	const UINT length = GetWindowsDirectoryW(windows, MAX_PATH);
+	if (length > 0 && length < MAX_PATH) { fonts = std::filesystem::path(windows) / L"Fonts"; }
+	for (const wchar_t* name : { L"CascadiaMono.ttf", L"consola.ttf", L"lucon.ttf", L"cour.ttf" }) {
+		if (const std::string path = Utf8FromPath(fonts / name); exists(path)) { return path; }
+	}
+	// (Cascadia Mono はユーザーごとに入れたもののこともある)
+	if (const char* local = std::getenv("LOCALAPPDATA")) {
+		if (const std::string path = Utf8FromPath(PathFromUtf8(local) / L"Microsoft" / L"Windows" / L"Fonts" / L"CascadiaMono.ttf"); exists(path)) { return path; }
+	}
+#else
+	if (const std::string path = RunAndReadFirstLine("fc-match -f '%{file}' monospace 2>/dev/null"); exists(path)) { return path; }
+	for (const char* path : { "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf" }) {
+		if (exists(path)) { return path; }
+	}
+#endif
+	return "";
+}
+
+// フォントを置くフォルダ (名前から探すとき。Windows: システムとユーザーのフォント、ほか: よくある場所)
+std::vector<std::filesystem::path> FontFolders() {
+	std::vector<std::filesystem::path> folders;
+#ifdef _WIN32
+	wchar_t windows[MAX_PATH]{};
+	const UINT length = GetWindowsDirectoryW(windows, MAX_PATH);
+	folders.push_back(length > 0 && length < MAX_PATH ? std::filesystem::path(windows) / L"Fonts" : std::filesystem::path(L"C:\\Windows\\Fonts"));
+	if (const char* local = std::getenv("LOCALAPPDATA")) { folders.push_back(PathFromUtf8(local) / L"Microsoft" / L"Windows" / L"Fonts"); }
+#else
+	folders.push_back("/usr/share/fonts");
+	folders.push_back("/usr/local/share/fonts");
+	if (const char* home = std::getenv("HOME")) {
+		folders.push_back(std::filesystem::path(home) / ".local/share/fonts");
+		folders.push_back(std::filesystem::path(home) / ".fonts");
+	}
+#endif
+	return folders;
+}
+
+std::vector<std::string> FaceNames(FT_Face face);
+std::string NormalizeName(const std::string& name);
+
+// 名前 (ファミリー名かフルネーム。どの言語の名前でもよい。大文字小文字・空白・- _ は問わない) のフォントを探す。
+// 見つかれば "パス|番号"、無ければ空。フォントのファイルを 1 つずつ開いて名前を見る (設定を変えたときだけ)
+// 同じ名前のものがいくつかあれば (ファミリー名が同じ太字・斜体など)、太字でも斜体でもないものを選ぶ
+std::string FindFontByName(const std::string& name) {
+	const std::string wanted = NormalizeName(name);
+	if (wanted.empty()) { return ""; }
+	std::string styled; // 名前が合ったが、太字か斜体のもの (普通のものが無いときに使う)
+	std::error_code error;
+	for (const auto& folder : FontFolders()) {
+		for (auto it = std::filesystem::recursive_directory_iterator(folder, std::filesystem::directory_options::skip_permission_denied, error);
+			it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+			if (error) { break; }
+			if (!it->is_regular_file(error)) { continue; }
+			std::wstring extension = it->path().extension().wstring();
+			for (wchar_t& c : extension) { c = (wchar_t)std::towlower(c); }
+			if (extension != L".ttf" && extension != L".otf" && extension != L".ttc" && extension != L".otc") { continue; }
+			// (ファイル全体は読まない: FreeType にパスで開かせ、名前の表だけを見る)
+			const std::string path = Utf8FromPath(it->path());
+			FT_Long count = 1;
+#ifdef _WIN32
+			// (FreeType は fopen で開くので、今のコードページのパス。表せない文字を含むパスは飛ばす)
+			std::string native;
+			try { native = it->path().string(); }
+			catch (const std::exception&) { continue; }
+#else
+			const std::string native = path;
+#endif
+			for (FT_Long index = 0; index < count; ++index) {
+				FT_Face face = nullptr;
+				if (FT_New_Face(F().library, native.c_str(), index, &face) != 0) { break; }
+				count = face->num_faces;
+				bool match = false;
+				for (const auto& faceName : FaceNames(face)) {
+					if (NormalizeName(faceName) == wanted) { match = true; break; }
+				}
+				const bool plain = (face->style_flags & (FT_STYLE_FLAG_BOLD | FT_STYLE_FLAG_ITALIC)) == 0;
+				FT_Done_Face(face);
+				if (!match) { continue; }
+				const std::string found = index == 0 ? path : path + kFaceIndexMark + std::to_string(index);
+				if (plain) { return found; }
+				if (styled.empty()) { styled = found; }
+			}
+		}
+	}
+	return styled;
+}
+
+std::string Utf16BeToUtf8(const FT_Byte* bytes, FT_UInt length) {
+	std::string out;
+	for (FT_UInt i = 0; i + 1 < length; i += 2) {
+		char32_t cp = (char32_t)((bytes[i] << 8) | bytes[i + 1]);
+		if (cp >= 0xD800 && cp <= 0xDBFF && i + 3 < length) {
+			const char32_t low = (char32_t)((bytes[i + 2] << 8) | bytes[i + 3]);
+			cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+			i += 2;
+		}
+		if (cp < 0x80) { out += (char)cp; }
+		else if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 0x3F)); }
+		else if (cp < 0x10000) { out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+		else { out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 0x3F)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+	}
+	return out;
+}
+
+std::vector<std::string> FaceNames(FT_Face face) {
+	std::vector<std::string> names;
+	if (face->family_name != nullptr) { names.emplace_back(face->family_name); }
+	const FT_UInt count = FT_Get_Sfnt_Name_Count(face);
+	for (FT_UInt i = 0; i < count; ++i) {
+		FT_SfntName name{};
+		if (FT_Get_Sfnt_Name(face, i, &name) != 0) { continue; }
+		if (name.name_id != TT_NAME_ID_FONT_FAMILY && name.name_id != TT_NAME_ID_FULL_NAME &&
+			name.name_id != TT_NAME_ID_TYPOGRAPHIC_FAMILY) { continue; }
+		if (name.platform_id == TT_PLATFORM_MICROSOFT || name.platform_id == TT_PLATFORM_APPLE_UNICODE) {
+			names.push_back(Utf16BeToUtf8(name.string, name.string_len));
+		}
+		else if (name.platform_id == TT_PLATFORM_MACINTOSH && name.encoding_id == TT_MAC_ID_ROMAN) {
+			names.emplace_back(reinterpret_cast<const char*>(name.string), name.string_len);
+		}
+	}
+	return names;
+}
+
+std::string NormalizeName(const std::string& name) {
+	std::string out;
+	for (unsigned char c : name) {
+		if (c == ' ' || c == '-' || c == '_') { continue; }
+		out += (char)std::tolower(c);
+	}
+	return out;
+}
+
+bool OpenFace(const std::string& spec, int size, FontFace& out) {
+	const auto [path, index] = SplitFaceIndex(spec);
+	FontFile file = LoadFontFile(path);
+	if (!file) { return false; }
+	FT_Face face = NewFace(file, index);
+	if (face == nullptr) { return false; }
+	FT_Set_Pixel_Sizes(face, 0, (FT_UInt)size);
+	// 文字の高さ (上端から下端) が size に収まるように縮める (DxLib のフォントの大きさは 1 行の高さに近い)
+	const float ascent = face->size->metrics.ascender / 64.f;
+	const float descent = -face->size->metrics.descender / 64.f;
+	if (ascent + descent > size * 1.05f) {
+		const int pixel = std::max(1, (int)std::lround(size * size / (ascent + descent)));
+		FT_Set_Pixel_Sizes(face, 0, (FT_UInt)pixel);
+	}
+	out.face = face;
+	out.file = std::move(file);
+	out.ascent = face->size->metrics.ascender / 64.f;
+	return true;
+}
+
+Page NewPage() {
+	// 白 (透明度 0) で埋めておく (補間で隣を読んでも色が混ざらない)
+	std::vector<std::uint8_t> clear((size_t)kPageSize * kPageSize * 4, 0);
+	for (size_t i = 0; i < clear.size(); i += 4) { clear[i] = clear[i + 1] = clear[i + 2] = 255; }
+	Page page;
+	page.image = CreateImage(kPageSize, kPageSize, true, false, clear.data());
+	return page;
+}
+
+// グレースケールのビットマップをページに詰める
+GlyphImage Pack(FontData& font, const FT_Bitmap& bitmap, int left, int top) {
+	GlyphImage image;
+	image.left = left;
+	image.top = top;
+	image.w = (int)bitmap.width;
+	image.h = (int)bitmap.rows;
+	if (image.w == 0 || image.h == 0 || image.w > kPageSize || image.h > kPageSize) {
+		image.w = image.h = 0;
+		return image;
+	}
+	const int padded = 1;
+	if (font.pages.empty()) { font.pages.push_back(NewPage()); }
+	Page* page = &font.pages.back();
+	if (page->shelfX + image.w + padded > kPageSize) {
+		page->shelfX = 0;
+		page->shelfY += page->shelfH + padded;
+		page->shelfH = 0;
+	}
+	if (page->shelfY + image.h + padded > kPageSize) {
+		font.pages.push_back(NewPage());
+		page = &font.pages.back();
+	}
+	if (!page->image) { return GlyphImage{}; }
+	image.page = (int)font.pages.size() - 1;
+	image.x = page->shelfX;
+	image.y = page->shelfY;
+	page->shelfX += image.w + padded;
+	page->shelfH = std::max(page->shelfH, image.h);
+
+	std::vector<std::uint8_t> rgba((size_t)image.w * image.h * 4);
+	for (int y = 0; y < image.h; ++y) {
+		const unsigned char* row = bitmap.buffer + (ptrdiff_t)y * bitmap.pitch;
+		for (int x = 0; x < image.w; ++x) {
+			unsigned char coverage = 0;
+			if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) { coverage = (row[x >> 3] & (0x80 >> (x & 7))) ? 255 : 0; }
+			else { coverage = row[x]; }
+			std::uint8_t* p = &rgba[((size_t)y * image.w + x) * 4];
+			p[0] = p[1] = p[2] = 255;
+			p[3] = coverage;
+		}
+	}
+	UpdateImage(page->image, image.x, image.y, image.w, image.h, rgba.data());
+	return image;
+}
+
+const Glyph& GetGlyph(FontData& font, char32_t cp) {
+	if (auto it = font.glyphs.find(cp); it != font.glyphs.end()) { return it->second; }
+	Glyph glyph;
+	FontFace* chosen = nullptr;
+	FT_UInt index = 0;
+	for (auto& face : font.faces) {
+		index = FT_Get_Char_Index(face.face, cp);
+		if (index != 0) { chosen = &face; break; }
+	}
+	if (chosen == nullptr && !font.faces.empty()) { chosen = &font.faces.front(); } // 無い文字は豆腐
+	if (chosen != nullptr && FT_Load_Glyph(chosen->face, index, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_NORMAL) == 0) {
+		FT_GlyphSlot slot = chosen->face->glyph;
+		// 太さ: 標準は 6。それより太ければ輪郭を太らせる
+		if (font.thick > 6 && slot->format == FT_GLYPH_FORMAT_OUTLINE) {
+			FT_Outline_Embolden(&slot->outline, (FT_Pos)((font.thick - 6) * font.size * 64 / 60));
+		}
+		glyph.advance = slot->advance.x / 64.f;
+		const float baselineShift = font.ascent - chosen->ascent; // 代わりのフォントのベースラインを本体に揃える
+		FT_Glyph outline = nullptr;
+		if (FT_Get_Glyph(slot, &outline) == 0) {
+			if (font.edge > 0 && F().stroker != nullptr) {
+				FT_Glyph stroked = nullptr;
+				if (FT_Glyph_Copy(outline, &stroked) == 0) {
+					FT_Stroker_Set(F().stroker, font.edge * 64, FT_STROKER_LINECAP_ROUND, FT_STROKER_LINEJOIN_ROUND, 0);
+					if (FT_Glyph_StrokeBorder(&stroked, F().stroker, 0, 1) == 0 &&
+						FT_Glyph_To_Bitmap(&stroked, FT_RENDER_MODE_NORMAL, nullptr, 1) == 0) {
+						auto* bitmap = reinterpret_cast<FT_BitmapGlyph>(stroked);
+						glyph.edge = Pack(font, bitmap->bitmap, bitmap->left, bitmap->top - (int)std::lround(baselineShift));
+					}
+					FT_Done_Glyph(stroked);
+				}
+			}
+			if (FT_Glyph_To_Bitmap(&outline, FT_RENDER_MODE_NORMAL, nullptr, 1) == 0) {
+				auto* bitmap = reinterpret_cast<FT_BitmapGlyph>(outline);
+				glyph.fill = Pack(font, bitmap->bitmap, bitmap->left, bitmap->top - (int)std::lround(baselineShift));
+			}
+			FT_Done_Glyph(outline);
+		}
+	}
+	return font.glyphs.emplace(cp, glyph).first->second;
+}
+
+void PushGlyphQuad(const GlyphImage& image, float penX, float baseline, const float color[3], std::vector<Vertex>& out) {
+	if (image.page < 0 || image.w == 0) { return; }
+	const float x0 = std::round(penX) + image.left;
+	const float y0 = std::round(baseline) - image.top;
+	const float x1 = x0 + image.w, y1 = y0 + image.h;
+	const float u0 = (float)image.x / kPageSize, v0 = (float)image.y / kPageSize;
+	const float u1 = (float)(image.x + image.w) / kPageSize, v1 = (float)(image.y + image.h) / kPageSize;
+	const float r = color[0], g = color[1], b = color[2];
+	const Vertex quad[6] = {
+		{ x0, y0, u0, v0, r, g, b, 1 }, { x1, y0, u1, v0, r, g, b, 1 }, { x1, y1, u1, v1, r, g, b, 1 },
+		{ x0, y0, u0, v0, r, g, b, 1 }, { x1, y1, u1, v1, r, g, b, 1 }, { x0, y1, u0, v1, r, g, b, 1 },
+	};
+	out.insert(out.end(), quad, quad + 6);
+}
+
+void DrawWith(FontData& font, float x, float y, std::string_view text, Color color, Color edgeColor) {
+	auto toColor = [](Color c, float out[3]) {
+		out[0] = ((c >> 16) & 0xFF) / 255.f;
+		out[1] = ((c >> 8) & 0xFF) / 255.f;
+		out[2] = (c & 0xFF) / 255.f;
+	};
+	float fillColor[3], edgeRgb[3];
+	toColor(color, fillColor);
+	toColor(edgeColor, edgeRgb);
+
+	const float lineHeight = (float)font.size + font.edge * 2;
+	const float startX = x + font.edge;
+	float penX = startX;
+	float baseline = y + font.edge + font.ascent;
+
+	// 縁 → 塗りの順に描く (ページごとにまとめる)
+	std::vector<std::vector<Vertex>> edgeQuads, fillQuads;
+	size_t i = 0;
+	while (i < text.size() && text[i] != '\0') {
+		const char32_t cp = NextCodePoint(text, i);
+		if (cp == '\n') {
+			penX = startX;
+			baseline += lineHeight;
+			continue;
+		}
+		if (cp == '\r') { continue; }
+		const Glyph& glyph = GetGlyph(font, cp);
+		if (edgeQuads.size() < font.pages.size()) {
+			edgeQuads.resize(font.pages.size());
+			fillQuads.resize(font.pages.size());
+		}
+		if (glyph.edge.page >= 0) { PushGlyphQuad(glyph.edge, penX, baseline, edgeRgb, edgeQuads[(size_t)glyph.edge.page]); }
+		if (glyph.fill.page >= 0) { PushGlyphQuad(glyph.fill, penX, baseline, fillColor, fillQuads[(size_t)glyph.fill.page]); }
+		penX += glyph.advance + font.space;
+	}
+	for (size_t page = 0; page < edgeQuads.size(); ++page) {
+		if (!edgeQuads[page].empty()) { DrawTriangles(font.pages[page].image, edgeQuads[page].data(), edgeQuads[page].size()); }
+	}
+	for (size_t page = 0; page < fillQuads.size(); ++page) {
+		if (!fillQuads[page].empty()) { DrawTriangles(font.pages[page].image, fillQuads[page].data(), fillQuads[page].size()); }
+	}
+}
+
+int WidthWith(FontData& font, std::string_view text) {
+	float width = 0, line = 0;
+	size_t i = 0;
+	while (i < text.size() && text[i] != '\0') {
+		const char32_t cp = NextCodePoint(text, i);
+		if (cp == '\n') {
+			width = std::max(width, line);
+			line = 0;
+			continue;
+		}
+		line += GetGlyph(font, cp).advance + font.space;
+	}
+	return (int)std::lround(std::max(width, line));
+}
+
+std::shared_ptr<FontData> CreateWithPaths(const std::vector<std::string>& paths, int size, int thick, int edge) {
+	auto font = std::make_shared<FontData>();
+	font->size = size > 0 ? size : kDefaultFontSize;
+	font->thick = thick >= 0 ? thick : 6;
+	font->edge = std::max(0, edge);
+	for (const auto& path : paths) {
+		FontFace face;
+		if (OpenFace(path, font->size, face)) { font->faces.push_back(face); }
+	}
+	if (font->faces.empty()) { return nullptr; }
+	font->ascent = font->faces.front().ascent;
+	return font;
+}
+
+bool EnsureLibrary() {
+	Fonts& f = F();
+	if (f.library == nullptr && FT_Init_FreeType(&f.library) != 0) { return false; }
+	if (f.stroker == nullptr) { FT_Stroker_New(f.library, &f.stroker); }
+	return true;
+}
+
+} // namespace
+
+bool FontInit() {
+	Fonts& f = F();
+	if (!EnsureLibrary()) { return false; }
+	f.defaultPaths = FindDefaultFonts();
+	for (const auto& path : f.defaultPaths) { Log("font: " + path); }
+	f.defaultFont = CreateWithPaths(f.defaultPaths, kDefaultFontSize, 6, 0);
+	// コンソール風 (設定の ConsoleFont で変える。gfx::SetConsoleFont)。初めは自動で選んだ等幅のフォント
+	std::string ignored;
+	gfx::SetConsoleFont("", ignored);
+	return f.defaultFont != nullptr;
+}
+
+const std::vector<std::string>& DefaultFontPaths() { return F().defaultPaths; }
+
+std::string ResolveFontSpec(const std::string& spec) {
+	const size_t first = spec.find_first_not_of(" 	");
+	if (first == std::string::npos || !EnsureLibrary()) { return ""; }
+	const std::string trimmed = spec.substr(first, spec.find_last_not_of(" 	") - first + 1);
+	std::error_code error;
+	if (std::filesystem::is_regular_file(PathFromUtf8(SplitFaceIndex(trimmed).first), error)) { return trimmed; }
+	return FindFontByName(trimmed);
+}
+
+std::pair<std::string, int> SplitFontFaceIndex(const std::string& spec) {
+	const auto [path, index] = SplitFaceIndex(spec);
+	return { path, (int)index };
+}
+
+void FontShutdown() {
+	Fonts& f = F();
+	// (ゲームが Font を持ったまま終わることは無い: Application が先に破棄する)
+	f.defaultFont.reset();
+	f.consoleFont.reset();
+	f.files.clear();
+	if (f.stroker != nullptr) { FT_Stroker_Done(f.stroker); f.stroker = nullptr; }
+	if (f.library != nullptr) { FT_Done_FreeType(f.library); f.library = nullptr; }
+}
+
+} // namespace tmg::sdl
+
+namespace tmg {
+
+using namespace tmg::sdl;
+
+bool Font::AddFile(const std::string& fontPath) {
+	Fonts& f = F();
+	if (!EnsureLibrary()) { return false; }
+	const std::string path = ResolvePath(fontPath);
+	const FontFile file = LoadFontFile(path);
+	FT_Face face = file ? NewFace(file) : nullptr;
+	if (face == nullptr) {
+		Log("font file not loaded: " + fontPath);
+		return false;
+	}
+	RegisteredFont entry;
+	entry.path = path;
+	entry.names = FaceNames(face);
+	FT_Done_Face(face);
+	f.registered.push_back(std::move(entry));
+	return true;
+}
+
+Font Font::Create(const std::string& name, int size, int thick, int edge) {
+	Fonts& f = F();
+	std::vector<std::string> paths;
+	if (!name.empty()) {
+		const std::string wanted = NormalizeName(name);
+		for (auto it = f.registered.rbegin(); it != f.registered.rend() && paths.empty(); ++it) {
+			for (const auto& faceName : it->names) {
+				if (NormalizeName(faceName) == wanted) {
+					paths.push_back(it->path);
+					break;
+				}
+			}
+		}
+	}
+	// 見つからなければ既定のフォント (無い文字の代わりにも使う)
+	for (const auto& path : f.defaultPaths) { paths.push_back(path); }
+	return Font(CreateWithPaths(paths, size, thick, edge));
+}
+
+void Font::SetSpace(int space) const {
+	if (data_) { data_->space = space; }
+}
+
+int Font::Width(const std::string& text) const {
+	return data_ ? WidthWith(*data_, text) : 0;
+}
+
+void Font::Draw(float x, float y, const std::string& text, Color color, Color edgeColor) const {
+	if (data_) { DrawWith(*data_, x, y, text, color, edgeColor); }
+}
+
+namespace gfx {
+
+void DrawString(float x, float y, const std::string& text, Color color) {
+	if (const auto& font = F().defaultFont) { DrawWith(*font, x, y, text, color, 0); }
+}
+
+int StringWidth(const std::string& text) {
+	const auto& font = F().defaultFont;
+	return font ? WidthWith(*font, text) : 0;
+}
+
+bool SetConsoleFont(const std::string& spec, std::string& result) {
+	Fonts& f = F();
+	if (!EnsureLibrary()) { return false; }
+	const std::string trimmed = [&] {
+		const size_t first = spec.find_first_not_of(" \t");
+		const size_t last = spec.find_last_not_of(" \t");
+		return first == std::string::npos ? std::string() : spec.substr(first, last - first + 1);
+	}();
+	std::string chosen;
+	bool ok = true;
+	if (trimmed.empty()) {
+		chosen = FindConsoleFont();
+	}
+	else {
+		chosen = ResolveFontSpec(trimmed);
+		if (chosen.empty()) {
+			ok = false;
+			chosen = FindConsoleFont();
+		}
+	}
+	// 本体 + 既定のフォント (日本語など、本体に無い文字の代わり)
+	std::vector<std::string> paths;
+	if (!chosen.empty()) { paths.push_back(chosen); }
+	paths.insert(paths.end(), f.defaultPaths.begin(), f.defaultPaths.end());
+	std::shared_ptr<FontData> font = paths.size() > f.defaultPaths.size() ? CreateWithPaths(paths, kDefaultFontSize, 6, 0) : nullptr;
+	if (!font && !chosen.empty() && ok && !trimmed.empty()) { ok = false; } // (ファイルはあったが開けなかった)
+	f.consoleFont = font ? font : f.defaultFont;
+	result = font ? chosen : std::string();
+	Log("console font: " + (result.empty() ? std::string("(default font)") : result));
+	return ok;
+}
+
+void DrawConsoleString(float x, float y, const std::string& text, Color color) {
+	if (const auto& font = F().consoleFont) { DrawWith(*font, x, y, text, color, 0); }
+}
+
+int ConsoleStringWidth(const std::string& text) {
+	const auto& font = F().consoleFont;
+	return font ? WidthWith(*font, text) : 0;
+}
+
+} // namespace gfx
+} // namespace tmg
