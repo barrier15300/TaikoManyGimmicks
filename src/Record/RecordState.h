@@ -1,0 +1,91 @@
+﻿#pragma once
+#include "Platform.h"
+#include "Record/Replay.h"
+
+namespace tmg {
+
+class GameConfig;
+
+// 演奏データの記録と、録画 (書き出し) の予約 (GameContext が持つ)
+//
+// 演奏データ (Replay):
+//   演奏画面は普通の演奏のたびに、叩いた打面と時刻・オート演奏の切り替えを記録し (譜面制作モードを除く)、曲が終わったら
+//   結果と一緒に Replays/last.tmgreplay に保存する (最初から最後までオート演奏だったときは保存しない)。
+//   /SaveReplay 名前 で、最後の演奏データに名前を付けて残せる。
+// 録画 (RecordSession。演奏画面を 1 フレームずつ描いて ffmpeg で動画にする):
+//   /Record         … 最後の演奏データを書き出す
+//   /Record 名前    … 名前を付けて残した演奏データを書き出す (.tmgreplay のファイルをドロップしても同じ)
+//   /Record auto    … 次の演奏を、オート演奏でその場で書き出す
+//   演奏データを書き出すときは、譜面を同じ乱数の種で読み直し、解析・判定に効く設定を演奏したときの値にして
+//   (終わったら元に戻す)、記録した入力を同じ時刻に与える。判定・分岐・スコアが演奏どおりに再現される。
+class RecordState {
+public:
+	// ---- /Record auto ----
+	bool AutoReserved() const { return autoReserved_; }
+	void ReserveAuto(bool reserve) { autoReserved_ = reserve; }
+	bool TakeAutoReservation() { return std::exchange(autoReserved_, false); }
+
+	// ---- 演奏データの記録 (演奏画面) ----
+	// header: 譜面・設定などを入れた演奏データ (出来事と結果は空)
+	void BeginCapture(Replay header) {
+		capture_ = std::move(header);
+		capture_.events.clear();
+		captureAuto_ = capture_.autoAtStart;
+		capturing_ = true;
+		resultNote.clear();
+	}
+	bool IsCapturing() const { return capturing_; }
+	void CaptureHit(double time, DrumPad pad) {
+		if (capturing_) { capture_.events.push_back(Replay::Event{ time, Replay::Event::Kind::Hit, pad }); }
+	}
+	// オート演奏の設定を毎ティック渡す (切り替わったら記録する)
+	void CaptureAutoPlay(double time, bool autoPlay) {
+		if (!capturing_ || autoPlay == captureAuto_) { return; }
+		captureAuto_ = autoPlay;
+		capture_.events.push_back(Replay::Event{ time, autoPlay ? Replay::Event::Kind::AutoOn : Replay::Event::Kind::AutoOff });
+	}
+	void CancelCapture() { capturing_ = false; }
+	// 曲が終わった: 結果を付けて Replays/last.tmgreplay に保存する (オート演奏だけなら保存しない)
+	void FinishCapture(const Replay::Result& result, const Localization& lang);
+
+	// ---- 演奏データの書き出し ----
+	// replay を書き出す準備をする: 設定を演奏したときの値にし (元の値は覚えておく)、譜面の読み直しを予約する。
+	// この後、読み込み画面へ移ればよい
+	void RequestExport(Replay replay, GameConfig& config);
+	bool ExportPending() const { return exportReplay_.has_value(); }
+	// 書き出しのために設定を演奏したときの値にしている間 (RequestExport から RestoreSettings まで) か。
+	// この間は設定を変えたり config.json に保存したりしない (演奏データの値が残ってしまうため)
+	bool OverridesSettings() const { return exportReplay_.has_value() || !savedSettings_.empty(); }
+	// 読み直す譜面 (ChartLoader が使う)
+	class Reload {
+	public:
+		std::string path;
+		bool fromDrag = false;
+		int course = 3;
+		unsigned int seed = 0;
+	};
+	std::optional<Reload> TakeReload() { return std::exchange(reload_, std::nullopt); }
+	// 書き出す演奏データを取り出す (演奏画面に入ったとき)。読み込んだ譜面が演奏データと違う (同じファイル・同じ乱数の種で
+	// ない) なら取り消して nullopt
+	std::optional<Replay> TakeExport(const std::string& chartPath, unsigned int seed);
+	// 書き出しが終わった・やめた (演奏画面と読み込み画面以外へ移った): 設定を元に戻す。戻したら true
+	bool RestoreSettings(GameConfig& config);
+
+	// 直近の結果 (/ Record で表示する)
+	std::string lastResult;
+	// 結果画面に出す一言 (演奏データを保存した・書き出した結果)
+	std::string resultNote;
+
+private:
+	bool autoReserved_ = false;
+
+	Replay capture_;
+	bool capturing_ = false;
+	bool captureAuto_ = false;
+
+	std::optional<Replay> exportReplay_;
+	std::optional<Reload> reload_;
+	std::vector<std::pair<std::string, std::string>> savedSettings_; // 書き出しの間だけ変えた設定の元の値
+};
+
+} // namespace tmg

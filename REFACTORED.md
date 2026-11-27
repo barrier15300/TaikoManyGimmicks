@@ -1,0 +1,582 @@
+# TaikoManyGimmicks リファクタリング版
+
+古い版（今は `Legacy/src/`。DxLib を使う）の処理を構造から書き直したものです。古い版のソースは変更していません。
+2026-11-26 に、古い版を `Legacy/` に移し、この版をプロジェクトの直下に移しました（「Legacy 移行」。それより前の記録の `refactored/…` は、今の直下の `…` です）。
+第 2 段階として、FreedomBarrierStyle の疑似マルチスレッドと、旧 C# 版の `/` コマンドを取り込みました（後述）。
+第 4 段階で、DxLib ハンドルのラッパー、譜面パーサーの作り直し（BaseTaikoProject 方式）、UTF-8 マニフェストなどを入れました（「第 4 段階の変更」）。
+第 6 段階で、DxLib を SDL2 の互換レイヤーに置き換えて Windows と Linux で同じ作りにし、設定を config.json に、太鼓さん次郎の再現を EnvironmentMode に、譜面の数式を math_expr にしました（「第 6 段階で変えた点」）。
+第 7 段階で、DxLib の互換レイヤーをやめて SDL3（描画は SDL_GPU）を直接包んだ `src/Sdl/` に移し、`bug.md` の不具合を直し、設定画面を作り直しました（「第 7 段階で変えた点」）。
+
+- ビルド: 直下の `CMakeLists.txt`（Windows・Linux 共通）。古い版（`Legacy/TaikoManyGimmicks.vcxproj` と `Legacy/src/`。`TaikoManyGimmicks.slnx` で開く）とはフォルダを分けています。この版は `TaikoManyGimmicks.slnx` には入っていません
+- 出力: `x64/<構成>/TaikoManyGimmicks.exe`（Linux は拡張子なし）。中間ファイルは `out/build/<構成名>/`。古い版は `Legacy/<構成>/TaikoManyGimmicks_Legacy.exe` に出ます（`Skins`・`Songs` は、それぞれの exe のフォルダに置く）
+
+## ビルドと SDL3 のラッパー（src/Sdl）
+
+描画・入力・音・ウィンドウは、SDL3 を直接包んだ `src/Sdl/` を Windows でも Linux でも使います（ミドルウェアを OS ごとに分けない。DxLib の互換レイヤーは使わない）。ゲームのコードは `Texture`・`RenderTarget`・`Font`・`Sound`・`TextInput` のクラスと、`gfx::`（描画）・`input::`（入力）・`sys::`（ウィンドウ・時刻）・`audio::`（音声の変換）の関数を使います（`Platform.h` が全部読み込む）。
+
+- **Windows（Visual Studio 2026）:** 「フォルダーを開く」でプロジェクトの直下を開き、構成（`windows-debug` / `windows-release`。`CMakePresets.json`）を選んでビルドします。SDL3（3.4.20）と FreeType（2.13.3）は初めてのビルドのときにソースを取ってきて一緒にビルドし、exe に入れます（インターネット接続が要る。DLL は要らない）。デバッグ時の作業フォルダは exe のフォルダです（古い版の vcxproj の `$(TargetDir)` と同じ）。コマンドラインなら `cmake --preset windows-release` → `cmake --build --preset windows-release`（「x64 Native Tools Command Prompt」で）
+- **Linux:**
+  ```sh
+  sudo apt install build-essential cmake pkg-config libfreetype-dev fonts-noto-cjk \
+    libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev \
+    libwayland-dev libdecor-0-dev libasound2-dev libpulse-dev libvulkan-dev
+  cmake --preset linux-release
+  cmake --build --preset linux-release -j
+  ```
+  SDL3 は Windows と同じく取ってきてビルドします（`-DTMG_SYSTEM_SDL3=ON` ならシステムの SDL3）。FreeType はシステムのものを使います（`-DTMG_FETCH_FREETYPE=ON` なら取ってくる）。描画に Vulkan のドライバが要ります（GPU が無い環境では Mesa の lavapipe でも動く）
+- どちらも、実行ファイルのフォルダに `Skins` と `Songs` を置いて起動します。起動すると、作業フォルダを実行ファイルのフォルダに移します（`sys::MoveToExecutableFolder`。exe のアイコンに譜面を落としたとき・ショートカットから起動したときも、exe の横の `Skins`・`Songs`・`config.json` などを使う）。譜面のパスを引数に渡すとその譜面を開きます（`--record` も同じ。引数の相対パスは、移す前の作業フォルダから読む）
+- Visual Studio（日本語）でビルドしても、ヘッダーを書き換えたらそれを読むソースをコンパイルし直すように、cl はいつも英語（`VSLANG=1033`。`cmake -E env` を挟む）で動かし、Ninja がヘッダーの依存関係を読む接頭辞も英語に決めています（`CMakeLists.txt`。日本語の環境では、構成のときの接頭辞（Shift-JIS）とビルドのときの cl の出力（UTF-8）が合わず、依存関係が記録されなかった）
+- 遊ぶ人向けの説明書（`dist/README.txt`・`TMG_FORMAT.md`・`EDITOR.md`・`SKIN_SCRIPT.md`）は、ビルドのたびに実行ファイルの隣の `Docs` へ写します（CMake のターゲット `tmg_bundled_docs`。変わったものだけ）。どれも、この README を見なくても読めるように書いています
+- スキン（`Skins`）も、ビルドのたびに実行ファイルの隣へ写します（CMake のターゲット `tmg_skins`。`cmake/CopyNewer.cmake`）。無いものと、元のほうが新しいものだけなので、実行ファイルの隣のスキンを書き換えて試しているものは、元を書き換えるまで残ります
+- 使うライブラリ: SDL3・FreeType（上のとおり）、`third_party/`（nlohmann::json 3.11.3、stb_image、stb_vorbis、dr_wav、dr_mp3、dr_flac。1 ファイルで完結するもの）、`../math_expr_jit_cpp`（譜面の数式）、譜面エディター用に Dear ImGui 1.92.5 の docking ブランチ（タグ `v1.92.5-docking`）と ImGuiColorTextEdit（BalazsJako。どちらも MIT。初めてのビルドで取ってくる。ImGuiColorTextEdit には `cmake/PatchTextEditor.cmake` で行単位の色分けと「元に戻す」で戻せる置き換えの入り口を足す。`-DTMG_EDITOR=OFF` なら入れない）
+
+OS で処理が違うところだけを `#ifdef _WIN32` で切り替えています（描画・入力・音・フォントは OS で分けない）:
+
+| ファイル | Windows | それ以外（Linux） |
+|---|---|---|
+| `App/WinMain.cpp` | `WinMain` | `main`（引数を `sys::SetCommandLine` で渡す） |
+| `Sdl/System.cpp` | 引数は `GetCommandLineW` から UTF-8 に。アイコンは exe のリソース。垂直同期の時刻（`sys::LastVBlank`。`Sdl/VBlankTracker.cpp` で VSync を待って測る。測れなければ DWM） | 引数は `main` のもの。垂直同期の時刻は取らない（リフレッシュレートだけで描く時刻を決める） |
+| `App/Application.cpp` | ロケール `.UTF-8` | ロケール `C.UTF-8` |
+| `Util/Encoding.cpp` | `MultiByteToWideChar` など | 自前の UTF-8 ⇔ UTF-32 と iconv（Shift-JIS） |
+| `Util/ChildProcess.*` | `CreateProcessW`（引数を Windows の規則で囲む）とジョブオブジェクト | `posix_spawnp`（シェルを通さない）とプロセスグループ |
+| `Record/Ffmpeg.cpp` | フォルダを指定したら `ffmpeg.exe` | `ffmpeg` |
+
+`src/Sdl/` の動き:
+
+- **描画（SDL_GPU）:** Windows は Direct3D 12（DXIL）か Vulkan、Linux は Vulkan（SPIR-V）。描画の命令と頂点をためて、`gfx::Present` のときに 1 つのコマンドバッファにまとめて送ります（画像の中身と頂点のコピー → 描画先ごとのレンダーパス → ゲームの画面をウィンドウに縦横比を保って拡大して写す）。ブレンド（`Normal`・`Alpha`・`Copy`）・明るさ・加える色・透明の扱い・描く範囲・補間（`Nearest` / `Bilinear`）は旧版（DxLib）と同じ意味です。透明度の無い画像は黒を透明にします（DxLib の既定の透過色と同じ）。シェーダーは `Sdl/shaders/Sprite.hlsl` を DXC で変換した `SpriteShaders.h`（変換は `compile_shaders.sh`。ビルドに DXC は要らない）
+- **文字:** 既定のフォントは、環境変数 `TMG_FONT` → Windows: Windows のフォントフォルダの MS ゴシック・メイリオ・游ゴシック / Linux: fontconfig で日本語に対応したフォント・よくある場所（Noto CJK・IPA・VL ゴシック・WSL から見える Windows のフォント）の順に探します。スキンのフォントファイルは `Font::AddFile` で登録し、`Font::Create` で名前（日本語名も）が一致すれば使います。無い文字は既定のフォントで描きます。縁取りは FreeType の Stroker で、太さ（`thick` が 7 以上）は輪郭を太らせて描きます
+- **音:** SDL3 のオーディオストリームに自前で混ぜます（48kHz・float・ステレオ）。`Sound::Load` / `LoadAsync`（別のスレッド。破棄すると読み込みを取りやめる）は全部 float にしてから、`Sound::LoadStream`（試聴）は少しずつ変換しながら鳴らします。周波数を変えると速さと高さが変わり、音量は `10 × log10(volume / 255)` dB です（DxLib と同じ）。音の出力を開けない環境では、音は読み込めません（`Sound` が無効になり、鳴らしても鳴らない。演奏は譜面の時刻で終わる）。音を出す仕組みは設定 `AudioDriver`（SDL のオーディオドライバ。Auto なら SDL の既定で、Windows では wasapi。directsound なども選べる。再起動後に反映。開けなければ既定に戻す。`SDL_HINT_AUDIO_DRIVER`）で選べます。ASIO と WASAPI の排他モードは SDL に無いので使えません。録画の音声は音の出力と関係なく作るので、曲と効果音はファイルから読んで動画に入れます（`RecordSession::Begin`）
+- **キーコード:** キーは DirectInput のキーコード（`Key::xx`。DxLib の `KEY_INPUT_xx` と同じ値）で、キー設定のファイルと互換です。OS のキーボードの配列を調べ、日本語配列なら日本語用のキーコード（`@`・`:`・`^` など）、それ以外なら英語配列のキーコードにします（DirectInput と同じ）
+- **時刻:** `std::chrono::steady_clock`（`sys::NowNs`）
+- **動作確認用の環境変数:** `TMG_CAPTURE=保存先の頭` と `TMG_CAPTURE_FRAMES=60,300`（その番目の `gfx::Present` の直前の画面を BMP で保存）、`TMG_DEBUG_INPUT=1`（受け取ったキーを標準エラーに出す）、`TMG_FRAME_LOG=ファイル`（描いたフレームごとに、描く予定の時刻・描き始め・描き終わり・使った VSync の時刻と周期（ns。`sys::NowNs` の時計）・画面に出したか・画面の裏の画像を取るのにかかった時間・GPU を待った時間・FrameCountTimer の実時間からのずれ（フレーム）と直した分（フレーム）を 1 行ずつ書く。FastInput の描く時刻を調べる用）、`SDL_GPU_DRIVER=vulkan` / `direct3d12`（描画の方式を選ぶ）、`TMG_GPU_DEBUG=1`（GPU の検証レイヤー）、`TMG_EDITOR_TEST_INSERT=文`（と `TMG_EDITOR_TEST_LINE=行`。譜面エディターを開いた後に 1 回だけ、その文（`\n` は改行）をその行に入れて保存する。キーを押さずに保存と読み直しを確かめる）、`TMG_EDITOR_TEST_OPEN=パス`（開いた後に 1 回だけ、そのファイルをテキストのタブに開く。エクスプローラーのダブルクリックと同じ）、文と時刻の対応ができたら 1 回だけ行う次のどれか 1 つ（ノーツエディター・トランスフォームの操作と同じ。保存して読み直す）：`TMG_EDITOR_TEST_NOTE=小節,分割数,位置,種類`（例 `2,16,1,2`。音符を置く。種類 `0` でその文字を消す）、`TMG_EDITOR_TEST_ROLL=小節,分割数,位置,小節,分割数,位置,種類`（例 `3,16,4,4,16,8,5`。2 つの位置の間を連打・風船にする）、`TMG_EDITOR_TEST_ERASE=小節,分割数,位置`（右クリックと同じように消す）、`TMG_EDITOR_TEST_TF=操作;操作;…`（トランスフォームの操作を並べたもの。例 `pick=3:0;scroll=1:0.5;hit=40:-20;size=1.5`。書けるものは `ChartEditor::RunTransformTest` の説明。`apply=0` なら書かない）・`TMG_EDITOR_TEST_CANVAS=x,y,ボタン[c][s][a][*フレーム];…`（トランスフォームの画面の上のマウス。ゲームの座標。`TMG_EDITOR_TEST_APPLY` があれば、その後に適用する）・`TMG_EDITOR_TEST_DUMP=ファイル`（書いた後の文を書き出す）、`TMG_EDITOR_TEST_SELECT=パス`（開いた後に 1 回だけ、そのファイルを開いてタブを選ぶ。別の譜面を読み込んだときと同じ）、`TMG_EDITOR_TEST_COMMAND=小節,分割数,位置,種類[,値]`（ノーツエディターの命令を置く。種類 1: BPM・2: 拍子・3: スクロール。値が無ければ消す）、`TMG_EDITOR_TEST_LOAD=パス`（文と時刻の対応ができたら 1 回だけ、その譜面をゲームで読み込む。`TMG_EDITOR_TEST_LOAD_CLOSED=1` を一緒に付けると、エディターを閉じてから読み込み、読み終えたら開き直す）、`TMG_EDITOR_TEST_FIND=文`（検索の欄を出して、その文を探す）、`TMG_EDITOR_TEST_UNDO=1`（音符を 1 つ置いて、読み直した後に Ctrl+Z と同じように元に戻す。`2` なら、その後やり直す）、`TMG_EDITOR_TEST_PLAY=行[,1]`（テキストのカーソルをその行に置いて F5 と同じように再生する。`,1` を付けると、未保存の変更がある状態にしてから）、`TMG_EDITOR_TEST_PREFS=1`（プリファレンスの窓を開いておく）、`TMG_EDITOR_TEST_NOTESBRANCH=0〜3`（ノーツエディターで書き換える分岐。0 は演奏中の分岐）、`TMG_EDITOR_TEST_BAR=小節`（エディターの小節送りのキーと同じく、その小節へ移る）、`TMG_EDITOR_TEST_TYPE=行,列,文`（テキストのカーソルをそこに置いて、文を 1 フレームに 1 文字ずつ入力する。キーボードと同じ道。`\t`・`\n`・`\b`・`\B` の 2 文字は Tab・Enter・Backspace・Shift を押したままの Backspace のキー）、`TMG_EDITOR_TEST_MOUSE=x,y,ボタン[*フレーム数];…`（テキストの欄の左上からの位置（px。`%` なら欄の大きさの割合）へ、1 フレームに 1 つずつマウスを動かす。ボタンが 1 なら左ボタンを押している。本当のマウスの代わりに Dear ImGui へ渡す。`ui::SetEditorTestMouse`）、`TMG_EDITOR_TEST_INSPECT=行,値`（インスペクターでその行の命令の値を書き換えたのと同じ）、`TMG_EDITOR_TEST_EXPLORER=操作|パス|パス;…`（エクスプローラーの `copy|もの|先のフォルダ`・`move|もの|先のフォルダ`・`rename|もの|新しい名前` を順に。パスは読み込んでいる譜面のフォルダから）、`TMG_EDITOR_TEST_ALIGN=小節,曲の時刻`（その小節の頭がその時刻に来るように OFFSET を書き換える）、`TMG_EDITOR_TEST_PLAYTIME=曲の時刻`（その時刻から再生する）、`TMG_TEST_OPEN_EDITOR=1`（タイトル・選曲画面を通って、選曲画面の OpenEditor と同じく選んでいる譜面を読み込み、エディターを開く）、`TMG_TEST_COMMAND=/コマンド`（タイトルを通って、選曲画面で 1 回だけその「/」コマンドを打つ）、`TMG_EDITOR_TEST_NEW=folder:名前`・`file:名前`（読み込んでいる譜面のフォルダに作る）、`TMG_EDITOR_TEST_CLICK=曲の時刻[,種類]`（ノーツエディターのその時刻を左クリックしたのと同じ。最後の小節より後ろなら小節を足して置く。テストでは置いた後に保存する。NOTE・ROLL・ERASE・COMMAND も同じ）、`TMG_EDITOR_TEST_CLICKS=曲の時刻[,種類];…;play`（ノーツエディターを順にクリックする。保存しない。前の書き換えを裏で読み終えてから次。`play` は F5 と同じ）、`TMG_EDITOR_TEST_TEMPOGUIDE=chart か BPM`（BPM 推定の目安）、`TMG_TEMPO_POINTS=ファイル`（BPM 推定を作り直すたびに、点ごとの時刻・見当・逆畳み込みの値・確からしさ・ノーツに合わせたか・音だけの見当・窓の中のノーツの数・音の頭が見つかった割合・ずれ（秒）・その時刻の譜面の BPM を書く）、`TMG_TEMPO_FEATURES=ファイル`（BPM 推定の窓ごとの候補の特徴（自己相関・マス目の乗り方・説明のつき方・音符の長さの割合など）と、その時刻の譜面の BPM を、そのファイルに 1 行ずつ書き足す。空のファイルなら列の名前の行から。最後の列はモデルの点。`tools/TrainTempoModel.py` が読む）、`TMG_TEST_CONFIG=ページ[,行[,1]]`（タイトル・選曲画面を通って設定画面を開き、そのページのその行を選ぶ。3 つ目が 1 ならプルダウンも開く）、`TMG_SPECTRUM_CHECK=ファイル`（GPU で作ったスペクトログラムを CPU でも作って、見える範囲のいちばん大きい差と時間を書き足す）、`TMG_EDITOR_PROFILE=ファイル`（譜面エディターの重さを測る：部分（パネルごと・描画など）の 1 フレームの平均のミリ秒を 120 フレームごとに、開く・書き換えた後・保存・文と時刻の対応・BPM 推定（`tempo`）の 1 回ごとのミリ秒を `once 名前=ミリ秒` で、そのファイルに書き足す）
+- **ダイアログ:** 知らせ・確かめ（`Dialog::Show`・`Notify`・`Confirm`・`AskRetry` → `sys::ShowMessage` など）は、OS のメッセージボックスではなく、ゲームの画面の中に描きます（`Sdl/MessageBox.cpp`。選ぶまで戻らず、その間ゲームは止まる。メインスレッドから呼ぶ）。画面を作る前・作れなかったとき（`sys::Initialize` の失敗）と、メインスレッド以外からだけ、OS のメッセージボックスになります。`TMG_TEST_NODIALOG=1` があれば出さずに、取り消しを選んだことにします（中身はログに書く。Debug ビルドでは assert の窓も出さない）。
+- **ウィンドウを動かしている間:** Windows では、タイトルバーをつかんでウィンドウを動かしている間はモーダルループに入り、メインループの `sys::PumpEvents` から戻りません。SDL がその間タイマーで送る `SDL_EVENT_WINDOW_EXPOSED`（data1 = 1）をイベントウォッチ（`Sdl/System.cpp` の `ModalFrameWatch`）で受け、`sys::SetModalFrame` で決めた処理（`SceneDirector::Run`：`Proc` と `DrawFrame`）でゲームを 1 フレーム進めます。進めるのはメインループの `PumpEvents(true)` の中にいるときだけで、その中ではイベントを取り出しません（ダイアログは OS のメッセージボックス）。
+- **ログ:** `sys::Log` は、標準エラーと、exe のフォルダの `TaikoManyGimmicks.log`（`Application::LogPath`。起動のたびに書き直し、前の回の分は `.prev.log`）に、時刻を付けて書きます（`Sdl/Log.cpp`。どのスレッドからでも）。書くのは、起動の情報・画面の切り替え・譜面の読み込み・録画の結果・ダイアログの中身と選んだもの・Sdl 層のエラーです。処理されなかった例外（アクセス違反など）は、番号・場所（モジュール名 + 位置）・呼び出し元を書いてから落ちます。行の数には上限があります（20000 行）。
+- `src/Sdl/` は SDL の状態を持つ部分なので、「方針」の決まりの例外です（`tmg` 名前空間のゲームのコードは今までどおり）。SDL のウィンドウ・GPU デバイス・音の出力は、プログラムに 1 つずつしか無く、SDL の音のコールバックなどからもたどる必要があるため、それぞれ関数内の `static` の状態（`gfx` の `G()` など）に持ちます。ゲームのコードからは `gfx::DrawBox` のような名前空間の関数（外部リンケージ）で呼びます。音のコールバックとメインのスレッドが共有する状態は `Mixer::mutex` で守ります
+
+## 方針
+
+- **書き換えられるグローバル変数・静的メンバなし。** 全状態は `Application` が 1 つだけ持つ `GameContext` か、各シーンのメンバにあります（例: config.json の写しを残すかどうかは `GameContext::settings`（`SettingsFile`）のメンバ）。不変の定数（`const` / `constexpr`。例: `Application::WindowText`）はグローバル・静的メンバでもかまいません。関数内の `static` も、不変なら使ってかまいません（設定の定義の表など）。C の API に渡す文字列の定数は、NUL 終端が保証される `std::string` などにします（`std::string_view` は保証されない）。
+- **外部リンケージを持つグローバル関数は、入り口（Windows の `WinMain` / `main`）だけ。** ほかはクラスのメンバ関数です（ユーティリティは `Text::Trim` や `NumberParse::Int` のような static メンバ）。1 つの .cpp の中だけで使う補助の関数（無名の名前空間か `static`。内部リンケージ）は使ってかまいません。`src/Sdl/` は下の「ビルドと SDL3 のラッパー」を参照。
+- **定数は定数として書く。** 定数を返すだけの関数（`static constexpr int Gutter() { return 2; }` のようなもの）は作らず、`static inline constexpr`（`std::string` や `std::filesystem::path` などコンパイル時に作れない型は `static inline const`）の静的メンバにします。例: `TextureSheet::Gutter`、`JiroEnvironment::MeasurePx`、`Replay::LastPath`。
+- **TJA と TMG の二重実装を 1 本化。** 判定・進行・分岐・オートプレイ・ノーツ描画はテンプレート 1 本にまとめ、両形式で採点・演出・オートプレイの挙動はそろえ、データの持ち方が違う部分だけ型で分けています。
+- **元ソースと見比べやすくする。** 譜面データのメンバ名（`AbsTime`, `TJANoteDatas`, `NowBranchFlag` など）と列挙子名は元のままです。
+- **画面座標はトップダウン。** DxLib と同じく左上が (0, 0)、右下が (1, 1)（px では (ScreenX, ScreenY)）で、x は右へ、y は下へ増えます。コメントの「上へ」は y が減る向きです。角度も画面座標のまま扱うので、正の向きは画面上で時計回りです（譜面の `#SCROLL` の虚部・極座標の角度は上・反時計回りが正なので、読み込み時や位置の計算で符号を反転します）。
+- **時刻は秒。** 譜面の時刻（`AbsTime` など）・演奏の時計・演出の経過・演奏データ（.tmgreplay）の時刻は、すべて秒（小数あり）で持ちます。ms で書く設定（config.json の `JudgeGood` などの判定の幅・`SongBlankTime`・`SongOffset`・`SongSyncThreshold`、skinconfig の `flashms`・`nextflamems`）は読むところで秒にします（`GameConfig::JudgeGoodSec` など）。
+
+## ディレクトリ構成
+
+```
+(プロジェクトの直下)
+├─ CMakeLists.txt, CMakePresets.json  ビルド（Windows・Linux 共通）
+├─ cmake/      ビルドで使うもの（CopyNewer：スキンを exe の隣に写す、PatchTextEditor：ImGuiColorTextEdit に当てるパッチと TextEditorBox*.inl）
+├─ dist/       exe と一緒に配る説明書（README.txt）
+├─ manifest/   ActiveCodePageUTF8.manifest（プロセスのコードページを UTF-8 にするマニフェスト。Windows の exe に入れる）
+├─ third_party/ nlohmann/json.hpp, stb_image, stb_vorbis, dr_wav, dr_mp3, dr_flac（1 ファイルで完結するライブラリ）
+├─ math_expr_jit_cpp/  譜面の数式（math_expr）
+├─ Skins/・Languages/  スキン・画面に出す言葉の訳（ビルドのたびに exe の隣に写す）
+├─ tools/      UpdateLanguageKeys.py（訳の鍵をそろえる）・TrainTempoModel.py（BPM 推定の学習）・MakeGogoSplash.py（ゴーゴーの火花の画像）など
+├─ Legacy/     古い版（DxLib。src/・TaikoManyGimmicks.vcxproj・NuGet の packages/）
+└─ src/
+   ├─ Sdl/        SDL3 のラッパー: System（初期化・ウィンドウ・時刻）, Graphics（SDL_GPU の描画）, Font（FreeType）,
+   │              Input（キーボード・マウス・文字入力欄）, Audio（音）, ThirdParty（third_party の実装）, shaders/（シェーダー）,
+   │              EditorWindow（譜面エディターのウィンドウ。Dear ImGui）, MessageBox（ゲームの画面の中に描くダイアログ）,
+   │              Log（本体のログと、落ちたときの記録）
+   ├─ App/        Application（起動・終了）, SceneDirector（メインループ）, CommandConsole（/ コマンド）,
+   │              SettingActions（設定の変更・反映・保存。設定画面と / コマンドで共通）, GameContext（共有状態）, WinMain
+   ├─ Core/       Clock / Stopwatch, InputFlag / KeyboardInput / MouseInput, FadeController, SceneState
+   ├─ Config/     GameConfig（設定）, KeyConfig（キー設定）, SettingsFile（config.json の読み書き・旧 ini からの移行）
+   ├─ Skin/       Skin（skinconfig.json の寸法・効果音・elems）, SkinConfigReader（skinconfig.json を読む）, SkinTypes
+   ├─ Script/     スキンの要素（elems）: SkinElements（並びと Lua の要素・画面が渡すもの）, ScriptApi（Lua から使う関数）,
+   │              ScriptValues（Lua から読む本体の値の表）, ScriptResources（Lua の要素の画像・フォント）, ScriptState（安全に閉じた Lua 1 つ）
+   ├─ Song/       SongLibrary（Songs フォルダの一覧）, SongData, SongSelection
+   ├─ Chart/      ChartTypes / ChartData（譜面データ）, ChartSource（ファイルの行・#INCLUDE 展開）,
+   │              ChartInfo / ChartInfoReader（ヘッダとコースの範囲）, ChartResult（エラー位置つきの結果）,
+   │              ChartSetup（ヘッダの反映）, TjaChartParser, TmgChartParser, TjaToTmgConverter,
+   │              ChartLoader（読み込みの流れ）, ChartSyntax（共通の構文処理・命令表 CommandTable）
+   ├─ Play/       PlaySession（演奏状態）, NoteJudge（叩いた判定）, NoteProgress（時間経過）,
+   │              BranchDirector（譜面分岐）, AutoPlayer, NoteTimeline（SUDDEN/JPOS/GRADATION など）, SeNotes（音符の名前）
+   ├─ Render/     LabelText（背景付きの文字）, PlayField（座標系）, NoteRenderer（ノーツ描画）, NoteInspector,
+   │              EditorGrid（譜面制作モードのグリッド）, NoteCuller（カリング）, CullCheck（カリングの自己確認）,
+   │              TextureSheet（スキンの分割画像）
+   ├─ Record/     Replay（演奏データ .tmgreplay）, RecordState（演奏データの記録・録画の予約）, RecordSession（書き出し 1 回分）, Ffmpeg, AudioMix, SeLog
+   ├─ Editor/     ChartEditor（譜面エディター。試作。ChartEditorTime：時間軸のパネル、ChartEditorNotes：ノーツエディターと譜面の書き換え、ChartEditorAssist：テキストの入力の候補と命令の説明（CommandHelp：命令の表）、TempoEstimate：BPM 推定、ChartEditorTransform：トランスフォームの画面、ChartEditorTransformEdit：値を変える・書く・ゲームに映す、ChartEditorTransformTime：目盛りと帯、ChartEditorProperties：プロパティ・近くのもの・差分（TransformState：状態、NoteTransform：値と命令の書き方、NoteLocator：音符と文の対応、LineDiff：行の差分）、ChartEditorTools：エクスプローラー・インスペクター、ChartEditorDraw：共有する描き方）,
+   │              ChartHighlight（テキストの色分け）, Waveform（波形・RMS・立ち上がり）, Spectrogram（スペクトログラム・スペクトル流束）,
+   │              ChartSourceMap（文の行と小節・時刻の対応）, NoteEditing（タイムラインで音符を置くときの文の書き換え）
+   ├─ Scenes/     Title / SongSelect / ChartLoad / Playing（+ PlayingRenderer）/ Result / Config
+   └─ Util/       Text, TextFile, Encoding / Dialog, Formula（数式評価。math_expr を使う）, MathEx（極座標・イージング）,
+                  NumberParse（ロケールに依らない数の読み書き）, ChildProcess（外部コマンド）
+```
+
+## 処理の流れ（疑似マルチスレッド）
+
+FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方式です。
+
+- ゲーム処理（入力・判定・譜面読み込み = 各シーンの `Update()`）と描画（`Draw()`）は、どちらも **1 本のスレッド** で行います（`SceneDirector::Run`）。
+- 入力・判定・描画のスレッドは 1 つです。メインループは `Proc()` を全力で回し続け、描く時刻（垂直同期から `FastDrawRate` フレーム（既定 0.5）経った時刻）になったら `Draw()` → `gfx::Present` を 1 回だけ挟みます（`SceneDirector::NextFastDrawTick`）。垂直同期の時刻は Windows では、ウィンドウのある画面の VSync を別のスレッドで待って測ります（`Sdl/VBlankTracker.cpp`。`D3DKMTWaitForVerticalBlankEvent`。Chromium と同じ取り方。同じ VSync で 2 回起きたもの・起きるのが遅れたものを除いて、時刻 = 位相 + 番号 × 周期 を直近 4 秒の合図に当てる）。測れるまで（1 秒足らず）と測れないときは DWM の合成の時刻（`DwmGetCompositionTimingInfo`。ほかの画面（仮想ディスプレイなど）があると、その分も混ざった合成の間隔になり、使えないことがある）、それも合わなければ表示のリフレッシュレートだけで決めます（このときは VSync との位置が決まらない）。VSync を待つ設定（`FastInput` でない）では、待つのは `gfx::Present` に任せます。
+- そのため入力の時間精度はフレームレートに縛られません。しかも処理と描画が同じスレッドなので、状態の排他は要りません。
+
+| 設定（config.json の `Config`） | 既定 | 意味 |
+|---|---|---|
+| `WaitVSyncFlag` | true | false なら VSync を待たずに `Proc → Draw` を交互に回す |
+| `FastInput` | false | true なら上の疑似マルチスレッド（入力を全力で処理するので消費電力が増える。そのため既定は false）。false なら `gfx::Present` で VSync を待つ通常のループ |
+| `FastDrawRate` | 0.5 | VSync から描画までの遅らせ量（フレーム単位） |
+| `FrameCountTimer` | false | true ならノーツの描画の時刻をフレームの数で決める（`ChartClock::BeginDrawFrame`）。フレームの番号は「演奏を始めてから何回目の VSync か」で数え（描く時刻が揺れても番号は揺れない）、時刻は 1 フレームにきっちり 1/リフレッシュレート 秒ずつ進める（リフレッシュレートは、測った周期にいちばん近い整数か 整数 × 1000/1001。120.0037Hz の画面なら 120）。画面の本当の周期と少し違う分、実時間から少しずつずれていくので（120.0037Hz なら 4.5 分で 1 フレーム）、始めるときにずれていく向きの反対へ 0.4 フレームずらしておき、ずれが半フレームを越えたら画面の中に音符（小節線を除く）が無いときに、1 フレームを越えたら音符があってもその場で、1 フレーム分だけ直す。VSync を待って測った時刻（`sys::MeasuredVBlank`。DWM は使わない）が無いときは、前のとおり演奏を始めた時刻からの経過時間をフレーム数に切り捨てる |
+
+1 スレッドになったため、旧実装でロジックスレッドを止めて「待っていた」処理は、すべて待たない作りに変えました。
+- **フェード**：`scene.FadeTo(次の画面)` で要求します。フェード中もロジック（各画面の `Update()`）は止めません。フェードアウト中は行き先がもう決まっているので、`SceneState` が別の画面への切り替え要求（`ChangeTo` / `FadeTo`）を無視します。読み込み画面は 1 回しか読み込まず、選曲画面はフェードアウト中に試聴しません。フェードアウトが終わった後は、次の画面のフェードインが始まるまで黒のままにします（切り替え前の画面が 1 フレームだけ素の明るさで見えないように）。画面が変わったらその場で `OnEnter` を呼ぶので、`OnEnter` 前の画面が描かれることはありません。
+- **選曲画面のスクロール**：FreedomBarrierStyle と同じく移動要求を積み上げる方式なので、待たずに次の入力を受け付けます（後述）。
+- **コンフィグの値入力・キー割り当て**：入力中は毎ティック状態を確認するだけです。
+- **譜面読み込み**：読み込み画面を 1 回描いてから読み始めます（旧 `WaitVSync(2)` の代わり）。譜面の解析は読み込み用のワーカースレッドで行います。ワーカーは専用の `ChartData`（`ChartLoader::work_`）と設定のコピーだけを触り、読み終えたらメインスレッドで演奏状態と入れ替えます（確認・エラーのダイアログもメインスレッドで出します）。解析中の乱数（RandomRate・`Math.random`）はパーサーごとの乱数を使います。曲（`WAVE:`）は別のスレッド（`Sound::LoadAsync`）で読みます。どちらも `ChartLoader::Update()` を毎ティック呼んで待つので、その間も読み込み画面とフェードは動き続けます。再生速度・音量は読み終えてから設定します。
+- **曲リストの再読み込み（既定 F5）・スキンの再読み込み（既定 F6）**：メッセージを 1 回表示してから読み込みます。スキンの画面の大きさ（Screen）だけは再起動後に反映します。
+
+キー入力は、提供された `InputFlag`（Down/Press/Up/Release）で毎ティック全キーを更新する方式に変えました。旧 `KeyProcess` の「問い合わせたキーだけラッチする」方式ではありません。
+
+## / コマンド（旧 C# 版のコマンド入力）
+
+どの画面でも `/` を押すと入力欄が開きます。`/コマンド名 値` を入力して Enter で実行し、Esc で取り消します（文字入力欄はすべて Esc で取り消せます）。入力中もゲームの処理（判定・ノーツの進行など）は止まりません。打っている文字でゲームが反応しないよう、入力中はゲーム側からはキーとマウスが押されていないように見えます。
+- コマンド名の大文字小文字は区別しません。
+- 入力中は、今使えるコマンドのうち入力中の文字列で始まるものが候補として並びます。
+- **Tab で補完**します。候補が 1 つならコマンド名と空白まで埋め、複数なら共通部分まで埋めます。それ以上埋められないときは Tab を押すたびに候補を順に切り替えます。真偽値の設定で値を入力中なら `true` / `false` を切り替えます。
+- Enter / Esc で閉じた直後（150ms）に押されたキーと、閉じたときに押していたキーは、離すまで画面側の操作になりません（確定の Enter が選曲画面の決定として漏れないように）。コンフィグ画面の値入力・キー割り当て、譜面読み込み（エラーのダイアログを含む）の後も同じです。
+- 実行後 2 秒間、結果（「JudgeGoodの値を30にしました」など）を表示します。
+
+| 使える場面 | コマンド |
+|---|---|
+| いつでも | `AutoPlayFlag` `SkinFolderName`（スキンを読み直す） `HiddenSkinElements` `SkinSetting`（スキンの設定。下記） `WaitVSyncFlag` `FastInput` `FastDrawRate` `FrameCountTimer` `WindowSizeWidth` `WindowSizeHeight` `JudgeOffset` `DrawRangeWidth` `DrawRangeHeight` `RollSpeed` `GridScreen` `DebugScreen` `DebugBound` `DebugCullCheck` `SongSyncThreshold` `YtDlpPath` `FfmpegPath` `Record*`（録画の設定） `Record`（録画。下記） `SaveReplay`（演奏データに名前を付けて残す。下記） `SaveConfig` `Editor`（譜面エディターを開く。「譜面エディター」） |
+| 演奏画面以外 | `JudgeGood` `JudgeOk` `JudgeBad` `ConstantSCROLL` `ConstantBPM` `AddSCROLL` `SongPlaySpeed` `SongBlankTime` `SongOffset` `SongVolume` `SEVolume` `ChartHeaderSound` `EnvironmentMode` `RandomRate` `ChartCreateMode`、および C# 版の別名 `ConstantSpeedSCROLL` `ConstantSpeedBPM` `TJAHeaderSound` |
+| 譜面制作モードで停止中 | `barlinecount`（指定した小節へ移動） |
+| 上に加えてグリッド表示中 | `cgridbeat` `cgridbeatwidth` `cgridbeatheight` `cgridrate` `cgridratewidth` `cgridrateheight` `pgridbeat` `pgriddivvalue` `pgridsita` `pgridrate` `gridtype`（0:直交 / 1:極座標） `gridmode`（0:マス単位 / 1:px 単位） |
+
+- 名前を変えた設定（`StableVSyncFlag` → `FrameCountTimer`、`DrawingOperationRangeWidth` / `Height` → `DrawRangeWidth` / `Height`）は、前の名前でも読み書きできます（config.json・config.ini・演奏データ・「/」コマンド。`GameConfig::RenamedSettings`）。
+- 設定（config.json の `Config`）の全項目を、同じ名前で変更できます。キーコンフィグは対象外です。`EnvironmentMode` は `Default` / `Taikojiro` / `Taikodaijiro` / `TJAPlayer` を指定し（前の名前 `None` も読む）（大文字小文字は区別しない）、Tab で順に補完できます。変えるとすぐ config.json に保存します。
+- 変更はその場で反映します（`WaitVSyncFlag`/`FastInput` はメインループの方式、`WindowSize*` はウィンドウの大きさ、`SEVolume`/`SongPlaySpeed` は効果音にも反映）。`SkinFolderName` とスキンの設定はスキンを読み直します（画面の大きさ (rx・ry) だけは再起動後）。
+- `/SaveConfig` で今の設定とキー設定を config.json に書き出します。真偽値は JSON の `true`/`false` で書き、読み込み時は `1`/`0`（数でも文字列でも）も受け付けます。旧実装は `1`/`0` で書き出しながら読み込めなかったため、これも直しています。
+- 値には空白を含められます（コマンド名より後ろ全部が値になります）。
+- 真偽値は `1`/`0`/`true`/`false` を受け付けます。C# 版の `AutoPlayFlag` は 0 がオンでしたが、ここでは 1 がオンです。
+- グリッド系コマンドに合わせて、譜面制作モードのグリッド描画も C# 版と同じ直交／極座標グリッドに置き換えました。マウス位置に最も近い格子点と、その座標も表示します。
+
+## 譜面エディター（試作）
+
+使う人向けの説明は [EDITOR.md（譜面エディターの使い方）](EDITOR.md) にあります。この節は、作り・保存の形式などの詳しい説明です。
+
+譜面制作モード（`ChartCreateMode`）で譜面を読み込んでいるとき、ショートカット `OpenEditor`（既定 F7）か `/Editor` で、ゲームとは別のウィンドウ「TMG Editor」を開きます。起動時の引数 `--editor`（譜面のパスと一緒に）なら、譜面制作モードにして読み込み、読み終えたら開きます（エディターのウィンドウは入力を受けるウィンドウにしない）。選曲画面の `OpenEditor` は、選んでいる譜面（コースを選んでいればそのコース。無ければ鬼か、ある中で一番上）を譜面制作モードにして読み込み、読み終えたら開きます（`SongSelectScene::LoadForEditor`）。`/MakeChart 名前 [tmg | tja]` は、選曲画面で選んでいるジャンルのフォルダに `名前/名前.拡張子` のひな形を作って、同じように開きます。
+
+- **画面の並べ方**：Visual Studio・VS Code のように、パネル（テキスト・波形・スペクトログラム・立ち上がり・BPM 推定・タイムライン・ノーツエディター・トランスフォーム・エクスプローラー・インスペクター・プロパティ・近くのもの・書く行の差分）をタブの見出しでドラッグしてドッキングし直せます（Dear ImGui の docking ブランチ。マルチビューポートは使わないので、パネルはエディターのウィンドウの中だけ）。初めて開いたとき（と「表示 → 並べ方を元に戻す」）は、左にエクスプローラー、右の上にプロパティ・インスペクター（タブ）、右の下に近くのもの・書く行の差分（タブ）、真ん中の上にテキスト・トランスフォーム（タブ）、下に波形・スペクトログラム・立ち上がり・BPM 推定（タブ）と、タイムライン・ノーツエディター（タブ）を並べます（`DockBuilder`）。前の版の `editor_layout.ini`（ノーツエディター・トランスフォームの並べ方が無い）で開いたときは、この 2 つをタイムライン・テキストと同じところにタブで入れます（その 2 つを隠していても、覚えている並べ方から入れ先を決める。`ChartEditor::DockBesideOnFirstUse`）。並べ方とパネルの表示・非表示、エディターのウィンドウの位置・大きさ・最大化（`[TMGEditor][Window]`。開く前に読む。その位置がどの画面にも入っていなければ真ん中に出す）、スペクトログラムの作り方（`[TMGEditor][Spectrum]`）、トランスフォームの設定（`[TMGEditor][Transform]`。`TransformSettings`）は、作業フォルダ（`config.json` と同じところ）の `editor_layout.ini` に保存します（`imgui.ini` は書かず、`SaveIniSettingsToMemory` の中身を 2 秒ごと・閉じるときに `FileIo::WriteFileAtomic` で書く。パネルの表示・非表示は `[TMGEditor][Panels]` の欄）。上にメニュー（ファイル：保存・ファイルから読み直す・エディターを閉じる／編集：元に戻す・やり直す・切り取り・コピー・貼り付け・すべて選択・検索・タブを閉じる／再生：カーソルの小節から再生・止める（F5）／表示：各パネルの表示・並べ方を元に戻す／設定：今の時刻を追いかける・フォント・文字の大きさ・プリファレンス）、下に Visual Studio のような青い状態の行（停止中・再生中、小節、今の時刻、拡大の度合い、知らせ。再生中に桁が変わっても右の欄が動かないように、欄ごとに幅を決め、秒数は小数 3 桁に固定する。右に、カーソルの行と列・文字コード・改行）。色合いは Visual Studio の暗い色合いに近づけています（`Sdl/EditorWindow.cpp` の `ApplyVisualStudioStyle`）
+- **フォント**：設定の `EditorFont`（フォントの名前か、フォントファイルのパス。空なら既定のフォント）と `EditorFontSize`（px。既定 16）。名前から探すやり方は `ConsoleFont` と同じ（`Sdl/Font.cpp` の `ResolveFontSpec`）。指定したフォントに無い文字（日本語など）は既定のフォント（MS ゴシックなど）で出します（Dear ImGui のフォントの MergeMode）。エディターを開いている間に設定を変えると（ゲームの設定画面・`/` コマンド・エディターの「設定」メニュー）、次のフレームでフォントを作り直します（Dear ImGui 1.92 は使う文字をその場で作るので、日本語の範囲の指定は要りません）
+- **スライダーと数の欄**：拡大率・音符の大きさ・時間の細かさ・目印の見つけ方・追いかける位置・文字の大きさのスライダーには、右に数を直接入れる欄を並べます（`EditorDraw::SliderWithInput`。欄で Enter を押すか、欄を離れたら決まる）
+- **テキスト**：読み込んでいる譜面のファイル（#INCLUDE 先は、F12 や書き換えたときに開く）を色分けして編集します（ImGuiColorTextEdit）。ファイルごとのタブで、エクスプローラーから開いたほかの譜面も並べられます（読み込んでいる譜面のタブは閉じられない）。Ctrl+S（「ファイル → 保存」）で選んでいるタブを、元の文字コード（Shift-JIS なら Shift-JIS に戻す。Shift-JIS で書けない文字があれば保存しない）・BOM・改行（CRLF / LF）のまま、一時ファイルに書いてから置き換えます。読み込んでいる譜面のファイルなら、`ReloadChart`（既定 Q）と同じく止めて読み直します。未保存の変更があるタブには印が付きます。ファイルが外で書き換えられたら、未保存の変更が無ければ読み直し、あれば知らせます。タブを閉じる・読み直す・エディターを閉じるときに未保存の変更があれば確認します
+- **テキストの入力の補助**（`Editor/ChartEditorAssist.cpp`・`Editor/CommandHelp`）：
+  - **入力の候補**：行の頭の `#` の後ろでは命令（`CommandHelp` の表。.tmg なら引数の無いものは `()`、あるものは `(` まで入れる。TJA は TJA の書き方）、.tmg の命令の括弧の中で名前を書き始めると、`#VARIABLE`・`#FUNCTION` の Define で作った名前（文を書き換えるたびに作り直す）・`Formula::BuiltinNames`（`Math.sin` などと `PI` などの定数）・`TmgChartParser::SubstitutedNames`（`NowValue.Scroll` など）・言葉（`ChartHighlight::Keywords`）を、名前の始まりが合うもの、含むものの順に 60 個まで出します。↑・↓・PageUp・PageDown で選び、Tab・Enter で入れ、Esc で閉じる（そのキーは `ImGui::SetKeyOwner` で受け取って、テキストに渡さない）。Ctrl+Space で、書き始める前でも出す。消したとき（Backspace・Delete）は、出していれば作り直すだけ
+  - **命令の説明**：命令の名前にマウスを 0.35 秒止めると、書き方と短い説明（`CommandHelp`。TMG_FORMAT.md の命令一覧と同じ中身）を出す
+  - **行番号**をクリックするとその行を改行まで選び（ドラッグで何行も）、ドラッグで選んでいる間に欄の外へ出ると、その向きへ送る（遠いほど速く）
+  - **畳む**：`COURSE:` から次のコースの前まで・`#START`〜`#END`・`#BRANCHSTART`〜`#BRANCHEND`・`#N`／`#E`／`#M` の段・`#GRADATION(Set)`〜`(End)` を、行番号と文の間の印か右クリック（ここを畳む・すべて畳む・すべて開く）で畳む。範囲は書き換えるたびに作り直して渡し、行を足す・消すと畳んでいる範囲もずらす。畳んだ中にカーソルが入ったら開く
+  - ImGuiColorTextEdit にない機能は `cmake/PatchTextEditor.cmake` で足している（印 TMG_MOUSE_SELECT・TMG_LINE_NEWLINE・TMG_HOVER_INFO・TMG_FOLDING。描く行・マウスの位置・上下の移動・スクロールを、畳んだ範囲を除いた「見える行」で数える。TMG_SHIFT_BACKSPACE：Shift を押したままの Backspace でも消す（元は何もしない））
+  - **書き方の確かめ**（`Chart/ChartLint`）：0.6 秒手を止めるたびに、書いている途中の文を裏のスレッドで全部のコースについて読み、最初のエラーを下の行（「✓ 書き方 OK」か「× N 行目: …」）とその行の赤い印に出す。読み込めなかった譜面はゲームの読み込み画面で待ち（`ChartLoader` の WaitingFix）、テキストの上に理由を出して、直して保存すると読み直す。知らせ（0.6.6α と値が違うなど）もテキストの上に出す
+  - 下の行の右に、選んでいる範囲の文字・音符・小節の数（選んでいなければファイル全体の音符・小節の数）。テキストの文字の大きさは `EditorTextFontSize`（0 なら `EditorFontSize` と同じ）
+- **再生（F5）**：エディターのウィンドウが入力を受けているとき、F5（「再生 → カーソルの小節から再生」）で、テキストのカーソルの行の小節（その行より後ろの最初の音符の小節。`ChartSourceMap::PositionOfLine`）から再生します（ゲームの「この小節から再生」（既定 Space）と同じ処理。`PlayingScene::StartFromCursor`）。読み込んでいる譜面のタブを選んでいないとき・文と時刻を対応させられないときは、今の小節から。未保存の変更があれば、保存して読み直してから再生します。再生中の F5 は止めます（`ReloadChart`（既定 Q）と同じく、読み直して停止中に戻る）。エディターからの頼みは `ChartEditor::TakePlayRequest`・`TakeStopRequest` で演奏画面が受け取ります
+- **今の小節から**：時間軸のパネル（波形・スペクトログラム・立ち上がり・タイムライン・ノーツエディター）を選んでいるときの F5 は、テキストのカーソルではなく今の小節（譜面制作モードのカーソル）から再生します。タイムラインのツールバーの「テキストの小節 N へ」・右クリックの「テキストの小節 N へ」・タイムラインのダブルクリック（その小節へ移ってテキストも）で、テキストをその小節の行へ移します
+- **小節送りのキー**：エディターのウィンドウが入力を受けているとき（タイムラインのクリックで小節へ移った後など）も、ゲームの小節送りのキー（キー設定の EditNextBar・EditPrevBar・EditLastBar・EditFirstBar。既定 PgUp・PgDn・End・Home。Shift で 4 小節ずつ）で送れます（テキスト・欄に入力しているときは、そちらが使う。エディターのウィンドウのキーはゲームに渡らないので、押したキーをゲームのキーコードで覚えて、キー設定と照らして PlayingScene に頼む。`ui::TakeEditorKeyPresses`・`KeyConfig::ShortcutMatches`）
+- **編集のショートカット**：Ctrl+S（保存）、Ctrl+Z（元に戻す）、Ctrl+Y・Ctrl+Shift+Z（やり直す）、Ctrl+X・Ctrl+C・Ctrl+V・Ctrl+A（切り取り・コピー・貼り付け・すべて選択。テキストの中）、Ctrl+F（検索の欄を出す。Enter・F3 で次、Shift+Enter・Shift+F3 で前、Esc で閉じる。英字の大文字・小文字は区別しない。見つけたところを選んで、そこへ送る）、Ctrl+W（選んでいるタブを閉じる。読み込んでいる譜面のタブは閉じられない）、F5（再生・止める）。「編集」メニューからも選べます。**元に戻す・やり直す**は、テキストに入力しているとき（テキストの部品が入力を受けているとき）はテキストの部品が自分で受け（文だけが戻る。保存は Ctrl+S）、それ以外（ノーツエディター・トランスフォーム・タイムラインなどにいるとき）とメニューでは、読み込んでいる譜面の文（メニューは選んでいるタブ）を戻します。このとき、保存してあった文書は、戻した後の文も保存して読み直します（ノーツエディター・トランスフォームの書き換えは、いつも保存してあるので、置いた音符を Ctrl+Z で消すと、ゲームの譜面も戻る。未保存の変更があった文書は、文だけを戻す）。数や文を入力している欄があれば、Ctrl+Z などはその欄が先に受けます
+- **右クリックのメニュー**：テキスト（元に戻す・やり直す・切り取り・コピー・貼り付け・すべて選択・検索（選んでいる文を探す）・カーソルの小節から再生・ここを畳む・すべて畳む・すべて開く）、テキストのタブ（保存・タブを閉じる・ほかのタブを閉じる（未保存の変更があるタブは残す）・エクスプローラーでフォルダを出す・パスをコピー）、波形・スペクトログラム・立ち上がり・BPM 推定・タイムライン（その時刻と小節・一番近い小節へ移る・その時刻から再生・その小節から再生・テキストのその小節へ・ここを OFFSET にする・小節 N の頭をここに合わせる・今の時刻を追いかける・今の時刻へ戻る）、インスペクターの行の番号（テキストのその行へ・この命令の小節から再生・命令の行をコピー）、エクスプローラー（後の「エクスプローラー」）。ノーツエディターの右クリックは音符・命令を消す、トランスフォームの右クリックは重なっている音符の一覧のまま
+- **色分け**（`Editor/ChartHighlight.h`。連打・風船の区間（`50008` の `5` から `8` まで。行をまたいでも続く）の中の `0` は、区間の頭（`5`・`6`・`7`・`9`）と同じ色。区間とその頭の数字が行をまたいで変わる書き換えをしたら、全部を色分けし直す）：ImGuiColorTextEdit の字句ごとの色分け（前を見られない）の代わりに、行全体と前の行の様子（`#START`〜`#END` の中か）を見て色を付けます。`//` コメント（`WAVEURL:` の値の中の `//` は除く）、`#命令`、ヘッダー（`TITLE:` など。名前はヘッダーの色、値は種類で：`TITLE`・`SUBTITLE`・`WAVE`・`GENRE`・`MAKER` などは文字列、`BPM`・`OFFSET`・`LEVEL`・`SCOREINIT`・`BALLOON` などは数、`COURSE` は言葉）、`#START`〜`#END` の中の数字と `,` だけの行は音符（数字ごとに 0 / ドン / カッ / 連打・風船の色）、ほかは式（文字列・数・`Math.sin` などの名前・TMG の `Define`・`int` などの言葉・記号）。`#START`・`#END` を書き換えたら全部を色分けし直します
+- **音符の色**：0 は薄い灰、ドン 1 は赤・カッ 2 は青、大ドン 3・大カッ 4 は濃い赤・濃い青、連打 5・終わり 8 は黄、大連打 6・風船 7・くす玉 9 は濃い橙、連打・風船の区間の中の 0 は区間の頭と同じ色。色の欄が足りないので、ImGuiColorTextEdit の色の欄に `Chart0`〜`Chart3` を足しています（`Chart3` は今は使っていない）（`cmake/PatchTextEditor.cmake`。取ってきたときのほか、CMake の構成のたびにも当てるので、前に取ってきたソースにも足される）
+- **波形**（`Editor/Waveform.h`。1 画素の区間は、画面の左端ではなく曲の時刻 0 から数えた格子に固定して、送ってもちらつかないようにし、画素の途中から始まる分はずらして描く。RMS は前後の値の間を直線で補う）：曲を別のスレッドで 1 チャンネルにし、16 サンプルごとの最小・最大を 4 倍ずつまとめた段（拡大・縮小しても数個の値で描ける）、20ms の窓を 10ms ずつずらした RMS の包絡線、RMS の増えた分が前後 0.25 秒の平均の 1.5 倍と最大の RMS の 2% の和を超えた山（50ms より近いものは大きい方）を立ち上がりの目印（上の橙の線）として描きます。赤い線が今の時刻
+- **好きな時刻から再生・OFFSET**：波形・BPM 推定のダブルクリックと、時間軸のパネルの右クリックの「N 秒から再生」で、小節の途中の時刻からでも再生します（`ChartEditor::TakePlayTimeRequest` を演奏画面が受け、`PlayingScene::StartFrom`。止めると、その時刻を含む小節に戻る）。右クリックの「ここを OFFSET にする」「小節 N の頭をここに合わせる」は、その小節の頭がその時刻に来るように `OFFSET:`（最初の小節が曲の −OFFSET 秒）を書き換えて保存します（1ms に丸める。無ければ BPM の行の後ろに足す。`ChartEditor::AlignBarlineTo`）
+- **BPM 推定**（`Editor/TempoEstimate`）：スペクトログラムの立ち上がりの強さから、前後 0.1 秒の平均を引いた手がかりの自己相関を、0.1 秒ごとに前後 3 秒で（裏のスレッドで作る。4 分の曲で 0.5 秒ほど。作っている間は前のものを出す）、60〜300 BPM の 1 拍の長さについて求め、その山を候補にします。**候補ごとに 1 拍と 16 分音符のマス目を置き**、マス目の上の手がかりの平均が窓全体の 1.3 倍に満たない・16 分のマス目の上がマス目の間（半分ずらした位置）の 2 倍に満たないものは、リズムが合わないので捨てます。**音符の長さの聞き分け**：窓の中の音の頭の、隣どうしの間隔を候補の 1 拍の長さで割り、1 小節・2 分・付点 4 分・4 分・付点 8 分・8 分・3 連符（12 分）・16 分・6 連符（24 分）・32 分のどれか（長さの ±8% か ±0.02 拍の大きい方の中で一番近いもの）に当てはめ、山の大きさで重みを付けて、それぞれで説明できた割合と、よく使う音符ほど重みの高い「説明のつき方」（0〜1）を出します（間違った BPM では、16 分が 3 連符に見えたり、説明のつかない間隔が増えたりする。`TempoEstimate::NoteValues`）。**選び方**：目安が無いときは、**学習したモデル**（`Editor/TempoModel.h`。`tools/TrainTempoModel.py` が、18 曲の譜面の BPM を正解にして学習した重み）の点（自己相関・マス目の乗り方・説明のつき方・捨てたか・BPM の高さ・音符の長さの割合の重み付きの和）の一番大きい候補を選びます（捨てた候補も、捨てたことを特徴の 1 つにして比べる：速い曲では正しい BPM の 16 分のマス目が細かすぎて捨てられやすいため）。目安があるときは、捨てなかった候補から、自己相関 × 目安から離れるほど下げた重み × 説明のつき方 の一番大きいものを選びます。選んだ長さは、窓の中の音の頭（手がかりの山。列より細かい時刻）を 16 分のマス目に当てはめた重み付きの最小二乗で詰めます（列の刻み 11.6ms より細かく決まる。BPM 173.5 のクリック音で誤差 0.01）。**目安の BPM**（パネルの上の欄。0 なら使わない）か「譜面の BPM を目安にする」（時刻ごとの譜面の BPM）があれば、候補を目安の前後 ±15% だけにし（合うものが無ければ目安の半分・倍の前後でも探して、目安の側にそろえる：譜面は 330 で音は 165 で刻む、など）、倍・半分を取り違えません（editor_layout.ini の `TempoGuide`・`TempoGuideChart`）。**ノーツに合わせる**（パネルの「ノーツに合わせる」。editor_layout.ini の `TempoNotes`。初めは入っている）：今の分岐の叩く音符（ダミーを除く）の、曲の時刻と拍の位置（前の音符からの時刻の差（#DELAY の分を除く）× その区間の BPM ÷ 60 を足したもの。`ChartEditor::snapTempoNotes_`）を渡し、窓の真ん中の区間（BPM が変わらず、1ms より長い #DELAY も時刻の戻りも無いところ。真ん中より前の最後のノーツの区間）のノーツが 8 個以上ある窓では、ノーツに合わせて測ります。ノーツから使うのは「何拍目か」だけで、時刻は音の頭から測ります（譜面の BPM がずれていれば、音の BPM が出る）：ノーツの譜面の時刻を、窓の真ん中を中心に伸び縮み（±5%）・ずらして、ノーツの上の手がかりの和が一番大きいところを探し（ずらしはまず ±70ms。前の窓が同じ区間で測れていれば、そのずらしの前後を探し（譜面の BPM が少しずれて、ノーツが音から少しずつ離れていくところをたどる）、0 の前後のほうが音の頭が 1 割以上多く見つかるときだけ 0 の前後にする。音の頭が足りなければ ±半拍まで広げる）、ノーツごとに一番近い音の頭（±35ms と 1/8 拍の小さい方の中）を見つけて、音の頭の時刻 = 切片 + 拍の位置 × 1 拍の長さ を重み付きの最小二乗で決めます（ずれの大きいものを除いてもう一度）。音の頭が見つかったノーツが 70% 未満・見つかったノーツが 2 秒にわたらない窓（曲の頭・休みの前後・短い区間）は、音だけの見当にします。区間ごとにするのは、BPM が大きく変わるところ（倍にするなど）をまたいで 1 つの速さで当てはめると、両側が混ざるためです。ノーツに合わせた点は緑で描き、確からしさは音の頭が見つかったノーツの割合。マウスを乗せると、ノーツの数・見つかった割合・ノーツと音の頭のずれ（中央値。音の頭の見つけ方で数 ms〜十数 ms 遅れて出るので目安）・音だけの見当も出します。時間ごとの見当（0.1 秒ごとの点を直線でつなぐ。見当を出さなかった窓では切り、点の間が 6px 以上なら点も出す。濃いほど確か。**変化をくっきり（逆畳み込み）**：見当は前後 3 秒の窓の中で均したものなので、BPM が変わるところは窓の長さだけなだらかになる。そこで、見当（log2 BPM）を「点ごとの本当の BPM に窓の形を畳み込んだもの」と見て、確からしさ × |畳み込んだもの − 見当|（0 の近くだけ 2 乗）の和 ＋ 全変動（隣どうしの差の絶対値の和）を一番小さくする本当の BPM を ADMM で求める（段々になり、飛び離れた見当に引っぱられにくい。変化は、確からしさ × 秒 の和が 0.6 を越える見当に支えられたものだけ残る）。窓の形は、箱 × 点ごとの受け持ちの音の強さ（窓の中では音の大きいところほど見当に効くため）。解く前に見当のオクターブを前の点にそろえ（倍・半分の取り違えで段ができないように）、まとまりごとに多数決で戻す（倍・半分を行き来する見当も、区間ごとにどちらかにそろう）。0.6 秒より短く続く変化は 1 つの段にまとめ、段で区切った区間は、窓の中が平らな点の見当の重み付きの中央値にする。なだらかな変化（それより長く続く変化と、同じ向きの段が 9 秒より近くに続くところ：リタルダンドなど）は見当のまま。どの点も、窓の中の見当の範囲に収める。`TempoEstimate` の `sharp`。パネルの「変化をくっきり（逆畳み込み）」で切り替え、editor_layout.ini の `TempoSharp`。マウスを乗せると、2 番目の候補（選んだものと 3% 以上違うもので点の一番高いもの。倍・半分で迷っているのが分かる）と、聞き分けた音符の長さの割合も出す）と、譜面の BPM（赤い段々の線）と、曲全体の見当（確からしさで重みを付けた中央値）を出します。目安が無いときは、倍・半分・4/3 倍の値になることがあります（学習した曲に速い曲が多いので、モデルは速めを選びやすい。150 BPM の曲を 300 に、105 を 210 に、など）
+- **スペクトログラム・立ち上がり**（`Editor/Spectrogram.h`）：波形と同じスレッドで、ハン窓（既定 2048 サンプル）を既定 512 サンプルずつずらした短時間フーリエ変換（44.1kHz で 1 列 11.6ms）を、30Hz〜16kHz の対数の周波数 256 段の dB（曲の最大から 80dB 下まで）にします。立ち上がりのパネルは、段ごとのスペクトル流束（前の列の同じ段と上下の段の最大からの増え。20dB で一番明るい）と、その平均の強さの線、強さの山（前後 0.25 秒の平均の 1.4 倍 + 0.05 を超え、50ms 以上離れたもの）の目印。画像は 2048 列ずつの RGBA8 の GPU の画像にして（`ui::CreateEditorTexture`。`Sdl/EditorWindow` が SDL_GPU で作ってすぐ送る）、見えるところだけを 1 フレームに 2 枚まで作ります。**上限**：列は 16384 まで（長い曲は隣の列をまとめる。44.1kHz で約 3 分 10 秒を超えると 1 列が 2 ホップ以上になる）、計算した値は 1 曲で 4MB ×2、GPU の画像は全部作っても 16384 × 256 × 4 バイト ×2（約 32MB）まで。曲の頭からの時刻・拡大・送り・今の時刻・小節線は波形・タイムラインと同じです。**GPU で計算する**（既定で入っている。ツールバーのチェック）：FFT と段にまとめるところを、ゲームと同じ GPU のデバイスの計算シェーダーで行います（`Sdl/GpuCompute`・`Sdl/shaders/Stft.hlsl`。1 グループで 1 列、共有メモリの中で基数 2 の FFT。2048 列ずつ送って読み戻し、まとめる列の最大は CPU で。シェーダーは `compile_compute.sh` で SPIR-V と DXIL にした `StftShaders.h` をリポジトリに入れる）。使えないとき（デバイス・シェーダーが無い・失敗した）は CPU で計算します。結果は CPU と同じ（見える範囲の差は 0.002dB ほど）で、async（3 分ほど）の FFT は Release で CPU 0.21 秒 → GPU 0.014 秒。チェックにマウスを乗せると、今のものをどちらで何秒で作ったかを出します（`[TMGEditor][Spectrum]` の `Gpu`）。読み終えるまで（スペクトログラムも作り終えるまで）波形も出ません
+- **スペクトログラムの細かさ**：スペクトログラム・立ち上がりのパネルの上の欄で、「時間の細かさ」（列をずらす幅。32〜4096 サンプル。小さいほど時間方向に細かい。ミリ秒も出す）と「窓」（512・1024・2048・4096 サンプル。小さいほど音の頭がくっきりし、大きいほど低い音の高さが細かく分かれる）を選べます。つまみを放したとき・窓を選んだとき（値が決まったとき）だけ作り直し、作り直している間は前のものを出しておきます（`Waveform::Load` が同じ曲を別の設定で読み直すとき `Rebuilding`）。列の数の上限は 65536（3 分の曲をずらす幅 128 サンプルで作っても、隣の列をまとめない）
+- **スペクトログラムの濃淡・くっきり**：「暗い所を切る」（これより弱いところを黒にする。0〜0.9）と「濃淡」（ガンマ。1 より小さいと弱い音も明るく、大きいと強い音だけが明るい）は、画像だけを作り直します（見えるところから 1 フレームに 2 枚ずつ）。「くっきり」（0〜10）は、窓の長さで時間方向にぼやけた分を、段ごとに Richardson-Lucy 法の逆畳み込みで戻して、音の立ち上がりをくっきり見せます（重みはハン窓の 2 乗どうしの重なり。前後 8 列まで。数は繰り返す回数。作り直す）。どれも `[TMGEditor][Spectrum]` に保存
+- **立ち上がりの補正**：立ち上がりのパネルの 2 段目で、目印の見つけ方を変えられます（作り直さずにすぐ見つけ直す。`Spectrogram::FindPeaks`）：「目印の感度」（前後 0.25 秒の平均の何倍を超えたら目印にするか。既定 ×1.4）・「下限」（それに足す値。既定 0.05）・「まとめる間隔」（これより近い目印は大きい方だけ。既定 50ms）。**「聴こえ方に合わせる」**（作り直す）を入れると、人が音の頭として聞き分けられる立ち上がりに寄せます：段ごとに耳の感度（A 特性）で重み付けし、前の列ではなく 20ms 前の列と比べ（ずらす幅を小さくしても、ゆっくり大きくなる音を頭と見ない）、その列で一番大きい段より 50dB 以上小さい段（大きい音に隠れて聞こえない）は数えません。設定は `[TMGEditor][Spectrum]` に保存
+- **タイムライン**（音符は見るだけ。上の目盛りのドラッグで時刻を送り、Shift + クリック・ドラッグでトランスフォームで選ぶ。下にトランスフォームの帯。ゴーゴー・JPOSSCROLL の印は、演奏の進みで倒される `GOGOFlag`・`JPOSFlag` ではなく、読み込んだときに付ける `WrittenEvents` を見るので、通り過ぎても消えない）：波形と同じ時間軸（曲の時刻 = 譜面の時刻 − BlankTime）で、小節線と番号（水色がカーソルの小節）・音符（ドン赤・カッ青・大きい音符は大きく・連打と風船は終わりまでの帯。ほかの分岐とダミーは薄く）・命令（BPM・SCROLL・DELAY・GOGO（区間を橙で塗る）・SECTION・LEVELHOLD・SUDDEN・JPOS・BRANCH・TMG の GRADATION と HiSpeed）を並べます。ホイール（と横のホイール）かドラッグで送り、Ctrl + ホイールでマウスの位置を中心に拡大縮小、クリックで一番近い小節へ移ります（譜面制作モードで止めているとき。`/barlinecount` と同じ）。「今の時刻を追いかける」（タイムラインのツールバーか「設定」メニュー。既定で入っている。Ctrl+L で切り替え。ドラッグ・ホイールで送るとやめる）では、今の時刻をいつもパネルの決めた位置（「追いかける位置」。タイムラインのツールバーか「設定」メニュー。左端 0%〜右端 100%、既定は真ん中 50%。editor_layout.ini の `[TMGEditor][View]` に保存）に置き、再生中は時刻と一緒に滑らかに流れます（波形・スペクトログラム・ノーツエディターも同じ時間軸）。小節を移った・再生を始めたなど時刻が跳んだときは、約 0.3 秒かけて滑らかに真ん中へ戻ります。追いかけている間のホイールの拡大・縮小は、今の時刻を真ん中にしたまま。音符を置くのは、次のノーツエディターです
+- **ノーツエディター**（1 次元。`Editor/ChartEditorNotes.cpp`・`Editor/NoteEditing.h`）：タイムラインと同じ時間軸に、音符を大きく、小節ごとの分割の線（拍は長く。詰まりすぎるときは拍だけ・小節線だけ）と一緒に出します。**分割数**（4/4 の 1 小節を何等分した位置に置くか。拍子の違う小節は拍子を掛けた数のマス目：`#MEASURE(3/4)` で 16 分割なら 12 マスで、拍（4 分音符）ごとに長い線。掛けて整数にならなければ、その小節を分割数で等分。`ChartEditor::TicksOf`）は 1〜1536 を自由に入力でき（4・8・12・16・24・32・48 はボタン）、左の「分割数」を押すと **osu! 風の拍の出し方**（「拍」。1 拍を何等分するか：1/4 = 1 小節の 16 等分、1/6 = 24 等分。1 小節を 4 拍として数える。入力も 1/N の N）に切り替わります。**拡大**（時間軸の px/秒。ホイールと同じ。今の時刻の位置を動かさずに変わる）と**音符**（音符の大きさの倍率 ×0.25〜×4）もツールバーで変えられます（分割数の出し方と音符の倍率は editor_layout.ini に保存）。音符は時刻の遅いものから描くので、重なったときは前の音符が手前です（タイムラインも同じ）。種類（ドン・カッ・大ドン・大カッ・連打・大連打・風船）を選んで、左クリックで置き、右クリックで消します。**新しい小節**：ツールバーの「小節を足す」で、最後の小節の後ろに空の小節（`,`。長さは最後の小節と同じ）を足します。最後の小節より後ろをクリックすると、そこまで小節を足して音符を置きます（足す小節は点線の枠で出す。連打・風船は小節を足すだけ。64 小節先まで）。**連打・風船は 2 回続けて置いた間**：1 回目のクリックで片方の端、2 回目でもう片方の端を決めます（どちらが先でも、別の小節でもよい。途中で分割数を変えてもよい。右クリックか Esc でやめる）。始まりに連打・風船の文字、終わりに `8` を書き、間にあった音符は消します（.tmg は連打の間に音符があると、そこで連打が終わるため）。右クリックで消すとき、連打・風船は始まり・終わり・間のどこを押しても、始まりと終わりを一緒に消します。譜面の文をただ 1 つの元にして、その小節の音符の行を書き換えます。**保存はしません**（Ctrl+S で保存したときと、F5 などで再生するとき（保存してから再生する。`ChartEditor::SaveBeforePlay`）に、ゲームが読み直す。テキストの「元に戻す」（Ctrl+Z）で戻せる）。保存していない文は、エディターが裏のスレッドで読み込んでいる譜面のコースについて読み（`ChartLint::ParseCourse`。ゲームの読み込みと同じ解析。乱数で音符を入れ替える RandomRate は 0 にし、曲の前の空白はゲームの譜面に合わせる。`ChartEditor::UpdateDraft`）、ノーツエディターはその読んだもの（文と時刻の対応・音符）で出す・置くので、保存せずに続けて置けます（テキストで書き換えた文も、読み終えるとノーツエディターに出る）。読み終えるまで（小さい譜面なら 1〜2 フレーム）は置けず、書き方の誤りで読めなければ理由を出します。トランスフォーム・インスペクター・タイムラインなどは、今までどおりゲームが読んだ（保存した）譜面を使います。置く位置が今の文字と重なればその文字だけを書き換え、重ならなければ小節の文字の数を分割数との最小公倍数にそろえます（文字ごとに後ろへ `0` を足すので、行の間にある命令も含めて、どの時刻も変わりません。1536 文字を超えるならやめる）。空の小節 `,` には分割数の数の文字を入れます。並べ直した後に文字を減らす（まとめる）ことはしません。**置けないとき**：保存していない文を読んでいる途中・その文に書き方の誤りがある、読み直し中、#INCLUDE 先の行・旧形式の .tja を .tmg に直して読んだ譜面（文と時刻を対応させられない）。小節の中の位置と時刻は、読み込んだときの文字ごとの時刻で行き来します（`ChartSourceMap::Measure::TimeAt`・`FractionAt`。小節の途中で `#BPMCHANGE`・`#DELAY` などがあって等分にならない小節だけ、読み込みのときに `BarlineData::SlotSpans` に残す：`ChartParseCommon::SlotSpanRecorder`。等分の小節は、頭から小節の長さ（`BarlineData::Length`）までの等分。`#DELAY` の飛びの中をクリックしたら、近い方の端の文字）。拍子が負の小節（`#MEASURE(-1/4)` など。時刻を戻る）は、終わりから頭までを範囲にし（`ChartSourceMap::Measure::Low`・`High`）、重なった小節と同じく別の段に出して置けます。**分岐**：**命令の印**：小節の番号の下に、譜面の文に書いてある命令（#START・#END・分岐の段の印を除く。分岐の外と、書き換える分岐のもの）を、効く時刻に出します。6px の中のものは 1 つにまとめ、2 つまでならそのまま、もっと多ければ「最初の命令 +N」と出し、名前は 2 段に重ならないように置きます（入らなければ印だけ。小節の番号も重なるなら出さない）。印にマウスを乗せると、まとめた命令の一覧（行と命令）を印の位置に出します（`DrawCommandList`。マウスには付いて動かない。20 行か画面に入りきらなければ、一覧の中へマウスを動かしてスクロールできる。入りきっていればマウスを受け取らない）。ツールバーの「分岐」で、見る・書き換える分岐（演奏中の分岐・普通・玄人・達人）を選べます（B キーで順に切り替え。分岐の段の小節は段の色を薄く敷き、始まりに段の名前を出す）。「並べて出す」（既定で入っている。譜面に分岐があるとき）では、普通・玄人・達人を 3 段に並べて出し（分岐の外の音符はどの段にも。段の名前は左上、書き換える分岐の段は少し明るい）、マウスのある段の分岐に置く・消します（押した段が、書き換える分岐になる。editor_layout.ini の `NotesParallel`）。分岐の中は、選んだ分岐（`#N`・`#E`・`#M`）の小節に置きます。**キー**（パネルを選んでいて、欄に入力していないとき）：1〜7 で音符の種類（譜面の数字と同じ。1 ドン・2 カッ・3 大ドン・4 大カッ・5 連打・6 大連打・7 風船。命令を置いているときは音符に戻る）
+- **ノーツエディターの命令・表示**：ツールバーの「音符」を「BPM」「拍子」「スクロール」に切り替えると、左クリックでその位置（分割の位置。拍子は小節の頭）に `#BPMCHANGE`・`#MEASURE`・`#SCROLL` を置き（.tmg は `#BPMCHANGE(180)`、.tja は `#BPMCHANGE 180`。値は欄に書く。式も可。BPM が空なら、その時刻の BPM）、右クリックでその位置のすぐ上の同じ命令を消します。位置に文字が無ければ、小節の文字を増やしてから（時刻は変わらない）、その文字の前で行を分けて書きます。すぐ上に同じ命令があれば書き換えます。BPM・拍子・スクロールの変わるところは、小節の番号の下に色付きの文字で出します。**拡大率はほかの時間軸のパネル（波形・タイムラインなど）と別**で（`[TMGEditor][View]` の `NotesPxPerSec`）、送り位置も別に持ちます（追いかけ・追いかける位置は共通）。ツールバーは、入らないところで次の行へ折り返します（置くもの（音符・BPM・拍子・スクロール）と音符の種類のボタンは、いつも 2 行目から）。音符を置いた後は、譜面を読み直している間も前に読んだ譜面（音符・小節・命令の印）を出しておくので、点滅しません（`UpdateNotesSnapshot`）
+- **時間の重なった小節**（ノーツエディター）：小節の範囲（頭から、小節の長さ `BarlineData::Length` まで。`#DELAY` で次の小節が前に来ても、その小節の長さ）が時間の上で重なるときは、段の中を上下に分けます。小節は文の順に、空いている一番上の段へ（長さ 0 の小節は段を増やさない。8 段まで）。音符は、その小節線の `BarlineData::FirstNote`（小節線を置いたときの、次に置くノーツの番号）から次の小節線のものの前までを、その小節の音符とします。マウスのある段の小節に置く・消します（`ChartEditor::MeasureForEdit`）
+- **BPM で流す**（ノーツエディターのツールバー。`[TMGEditor][View]` の `NotesBpmFlow`）：ゲームの画面と同じく、BPM が速いところほど速く流れる（音符の間が広い）ように時間軸を伸び縮みさせます（区間ごとに |BPM| ÷ 最初の BPM の速さ。`Editor/TimeWarp.h`）。拡大率は最初の BPM での 1 秒の幅で、分割の線・置く位置・マウスの時刻もこの伸び縮みに合わせます
+- **トランスフォーム**（2 次元。使い方は EDITOR.md の 6 章。`Editor/ChartEditorTransform*.cpp`・`Editor/ChartEditorProperties.cpp`・`Editor/TransformState.h`）：ゲームが描いた結果をそのまま映し（エディターは音符を描き直さない）、その上に、選んだ音符の道具の取っ手だけを重ねます。
+  - **映す**：`PlayingRenderer::DrawNotesLayer` が、そのフレームに描くノーツ（`plannedNotes_`）を、ノーツを描く範囲（画面の中心から ±DrawRange）の絵にもう一度描き、描いたノーツ（`NoteSprite`。番号 `index` つき）も渡します（`ChartEditor::NotesLayer`。欲しがっているときだけ）。「ゲームの画面」なら、ゲームの画面のテクスチャ（`gfx::ScreenEditorView`）と、画面の外の分のノーツの絵。クリックで選ぶのも、選んでいるものの輪も、描いたノーツの位置・形で決めます。右クリックの「近くのもの」は、`PlayingRenderer::AnswerNearbyQuery` が、出ていないノーツも含めて位置を求めて渡します（番号の順 = 記述順）
+  - **時刻を送る**（`ChartEditor::ScrubTime`）：止めているとき、`PlayingScene::UpdateEditMode` がその時刻を今の時刻にして状態を作ります（SUDDEN・JPOSSCROLL・NOTESPAWN・GRADATION などは、停止中は毎フレーム読み込んだ値から進め直しているので、小節の途中でもそのまま作れる）。小節を送る・再生の位置を決めると、やめます。覚えるのは曲の時刻なので、読み直しても続きます
+  - **値**（`TransformEntry`）：選んだ・変えた音符ごとに、譜面に書いてある値（`loaded`）と変えた値（`desired`）を持ちます（ほかの音符を選んでも残る）。音符は「小節と、その小節の何文字目か」（`TransformKey`）で覚え、読み直したら探し直します（`NoteLocator`。小節線の `FirstNote` から次の小節線の `FirstNote` の前までの、`0` でない音符を、文の `0` でない文字と順に対応させる）。GRADATION は `GradationEdit`（キー・設定・区間）。戻す・やり直すは、この全部（`TransformDraft`）の写し
+  - **後ろの音符にも続ける**（`TransformSettings::carryAll`。既定）：変えていないまとまりは、前の音符で変えた値が続いていればそれに従います（`TransformEntry::Follow`。`shown` と `desired` を、今ゲームに出ている譜面の値に合わせる）。書いてある値と同じ値でも、決めた値（`pinned`）は、前の音符の値が続かないように書きます。Lerp の最初の音符は、値が変わらなくても命令を書きます（`forced`）。Lerp の終わりの値を次の音符に書くとき（`TransformSettings::lerpEnd`）は、次の音符を選ばずに足し（`LerpEndEntry`）、入れたまとまりに印を付けます（`lerped`。書かない設定で掛け直したら、その分だけ元に戻す）
+  - **いくつか選んだとき**（`ApplyTransformField`）：同じ値・足す・少しずつ（Lerp）。つまんでいる間は、つまみ始めたときの値に戻してから変え直します
+  - **命令文を少しずつ変える**（`Editor/CommandLerp.h`・`ChartEditor::ApplyLerpText`）：`#SCROLL(1~2, 0~-1)` のようなひな形を、音符ごとの割合（`TransformRates`。[一番前の音符, 一番後ろの音符の次) を 0〜1 とする）で 1 行の命令にし、`TransformWriter::Read`（`Commands` の逆）で値に直します。値として持っていない命令（`#DELAY` など）は、その行を `TransformEntry::extra` に持ち、音符の前に足します。GRADATION を入れているときは、キーの時刻を割合として、キーの値を変えます
+  - **この時刻の位置**（`ChartEditor::PositionField`）：スクロールを 1 変えると今の時刻の位置が何 px 動くか（`TransformTravel`。スクロール 1 と 0 の位置の差。音符・時刻ごとに違うので、`TransformField::getAt`・`setAt` は音符も受け取る）から、スクロールと位置を互いに直します
+  - **BPM・拍子**：`#BPMCHANGE`・`#MEASURE` を変えると時刻が変わるので、帯・判定の時刻は、今ゲームに出ている譜面の時刻（`TransformEntry::liveTime`）を使います。拍子は小節の途中では変えられないので、`TransformInserts` がほかの値とは別に、小節の頭に書きます（後ろに続けないなら、変えない小節の頭で戻す）
+  - **書く**（`TransformInserts`）：音符の順に、その音符の前で効いている値（すぐ前の音符か、後ろに続ける前の音符で変えた値。間の文が変えるまとまりは、書いてある値）から変えた値にする命令を前に、後ろに続けないまとまりは、次の音符を変えないなら元の値に戻す命令を後ろに入れます（`NoteEditing::InsertCommands`。すぐ上・下の同じ名前の命令は書き換える。間の空の行・コメント・ほかの命令は飛ばす。字下げはそろえる。音符の後ろが `0` と `,` だけなら、行を分けずにその後ろへ）。`#NOTESPAWN` の秒数は命令のあった音符から数えるので、後ろの音符から見た秒数に直して比べます（`NoteTransform::SeenLater`）。`VisibleSpan` は、`#SUDDEN`・`#NOTESPAWN` をまとめた「見える区間」
+  - **ゲームに映す**（`TransformPreview`）：変えるたびに、書いた後の文を裏で読み（`ChartLint::ParseCourse`。ゲームの読み込みと同じ解析・同じ乱数の種）、`PlayingScene::SwapChart` がゲームの譜面の中身と入れ替えます（`ChartData::SwapParsed`。曲・時計・今の時刻などはそのまま。入れ替える前に、進みで書き換わった状態を `NoteTimeline::RestoreInitial` で戻す）。元の譜面は持っておき、やめたら戻します。再生もそのままできます（止めると読み直すので、また映し直す）。0.9MB の譜面で、読むのに約 0.07 秒・入れ替えに約 0.04 秒。映した譜面の値を読み返し、決めた値と違えば知らせます（`CheckTransformResult`）
+  - **適用**：文に入れて保存します。映している譜面が書いた文のものなら、そのまま使います（`AdoptTransformPreview`。読み直さない）。そうでなければ、いつもの読み直し
+  - **`#GRADATION(Set, …)` の 6 つ目（キーの時刻）**：帯でキーの時刻を動かせるように足した書き方です（`GradationData::KeyTimes`。省くと今までどおり等しい間隔。等しい間隔なら書かない）。値の数がキーの時刻の数と違う命令はエラーにします（`TmgChartParser::CheckKeyCount`）
+  - **キーの割り当て**（`Editor/EditorKeys.h`）：エディターが受けるキーを `EditorKeymap` の表にまとめ、プリファレンスの「キー」で変えられるようにしています（`editor_layout.ini` の `[TMGEditor][Keys]` に、既定と違うものだけ「Ctrl+Shift+Z|F12」の形で残す）。テキストの部品が受けるキーも、`TextEditor::TmgKey` の表（`TmgKeyTable`）にして渡します（`cmake/PatchTextEditor.cmake` の `TMG_KEYS` で、キーの並びを `TmgHandleKeys` に置き換え。部品の既定は `TextEditor::DefaultKeyTable`）。動かすキーは Shift を足すと選びながら動きます
+  - **テキストの VS Code と同じ編集**（`cmake/TextEditorBox.inl`）：Ctrl+D（`AddNextOccurrence`）・Ctrl+Shift+L（`SelectAllOccurrences`）、選ばずに写す・切り取ると行ごと（`TmgCopy`・`TmgCut`。行ごと写した文はタブで共有する `lineClipboard_` に覚え、同じ文を選ばずに貼ると行の頭に入れる）。F12 の定義へ移る・Ctrl+H の置換は `ChartEditor::GoToDefinition`・`ReplaceAll`（全部を選んで `ReplaceSelections` で 1 回に）
+  - **`#GRADATION(Set, In~Out~In, …)`（区間ごとの進み方・曲線）**：値と値の間ごとの動き方です（`GradationData::Eases`。1 つずつなら空で、どの区間も `Ease`）。片方だけ並べたときは、もう片方はどの区間も同じ。値の並び・`#VARIABLE(Write, v, a~b)`・キーの時刻の数が、並べた数より 1 つ多くなければエラーにします（`CheckKeyCount`。`EaseList`）。トランスフォームでは `GradationSetting::each`（「区間ごとに決める」）。名前は `Easing::ModeNames`・`CurveNames` にまとめてあります
+  - **差分**（`Editor/LineDiff.h`）：書く前と後の文を比べます（少しの行を足した・消した・書き換えた文のための、近くの同じ行を探すだけの比べ方）
+- **難易度を選び直す**（`ChartEditor::RequestCourse`）：難易度の一覧は、書き方の確かめ（`ChartLint::Check`）がヘッダーから調べたものです（`ChartLint::Course`）。選ぶと、`PlayingScene`（読めなかった譜面を直しているときは `ChartLoader`）が `TakeCourseRequest` で受け取り、`SongSelection::course` と `ChartData::SourceCourse` を変えて読み直します
+- **テキストの矩形選択・複数のカーソル**（`cmake/TextEditorBox.inl`）：ImGuiColorTextEdit には無い（カーソルは 1 つ）ので、`cmake/PatchTextEditor.cmake` で `TextEditor` に足しています（`TMG_BOX`。中身は `TextEditor.cpp` の終わりで読み込む）。動きは VS Code に合わせます。カーソルと選び始めた位置の一覧（`TmgCursor`。宣言は `cmake/TextEditorBoxMembers.inl`）を持ち、2 つ以上ある間だけ（`mTmgBox`）、キー・入力・写す・貼り付け・描画をその一覧で行います（1 つになったら、元の処理に戻す）。矩形（`TmgBoxUpdate`）は、その一覧を作るもので、横の位置は、文字の幅（日本語・タブ）に合わせて画面の位置で決めます。書き換え（`TmgApply`）は、行の範囲を丸ごと 1 つの「元に戻す」の記録にし、前と後のカーソルを記録の番号ごとに覚えます（`mTmgUndoCursors`）。Alt + ↑・↓ の行の移動（`MoveLines`）・Alt + ←・→ の選んだ文の移動（`TmgMoveText`）も、この書き換え（隣の行・隣の 1 文字を、反対側へ移す）で行います
+- **#INCLUDE 先の書き換え**（`Editor/ChartLines.h`）：小節線の `SourceLine` は、#INCLUDE を展開した行の番号です（解析が展開した並びのまま）。エディターも同じように展開した行（`ChartLines`。行ごとに元のファイルと行を覚える。取り込みが無ければファイルの行そのまま）を作り、文と時刻の対応（`ChartSourceMap`）・ノーツエディター・トランスフォームはこの並びで書き換えます。書き換えた後の並びは、元の並びとの差分（Myers の方法）で、消した行は元のファイルから、足した行はすぐ後ろの元の行のファイルに入れて、ファイルごとの文に戻します（`ChartLines::Split`）。取り込むファイルはタブに開いて書き換え（`ChartEditor::CommitIncludedEdit`）、譜面を保存するときに一緒に保存します。保存していない取り込むファイルの文も、書き方の確かめ・ノーツエディターの下書き・ゲームに映す読み込みで読みます（`ChartSource::LoadText` の `texts`）。テキストのカーソル・インスペクター・「テキストの N 行目へ」は、ファイルの行と展開した行を行き来します（`ChartLines::IndexOf`・`ChartEditor::JumpToChartLine`）
+- **テキストのカーソルの位置へ時刻を動かす**（`ChartEditor::SeekToTextCursor`）：カーソルの行・列を `ChartSourceMap::SlotAt` で小節と何文字目かに直し、`SlotTime` の時刻（音符の無い文字は、前後の音符の間を等分）へ `ScrubTo` で送ります。保存していない変更があれば、前後の同じ行から、読み込んだときの行に直します
+- **文と時刻の対応**（`Editor/ChartSourceMap.h`）：譜面を読むとき、小節線（`BarlineData::SourceLine`）にその小節の 1 文字目のファイルの行を覚えておき（演奏には使わない）、読み込んだときのファイルの中身から、各小節の文字の数と `,` の行を数えます。1 行に `1111,2222,` のように小節がいくつかあっても数えます。小節の終わりは、小節線に覚えた小節の長さ（`BarlineData::Length`。小節の最後の文字を置いた後までの時刻の差）から決めます（分からなければ次の小節の頭）
+- **エクスプローラーで作る**：フォルダ・ファイル・一番上のフォルダの右クリックの「新しいフォルダ...」「新しいファイル...」で、名前を入れて作ります（ファイルの右クリックなら、そのファイルと同じフォルダに。使えない文字・もうある名前は作らない。.tmg・.tja なら、ヘッダーを全部書いた譜面のひな形（`Chart/ChartTemplate`。TITLE はファイルの名前、.tmg は `TMGVERSION:1` も）を書き、テキストで開けるファイルはタブに開く）
+- **エクスプローラー**：開いているファイル（テキストで選んでいるタブ。無ければ読み込んでいる譜面。別の譜面を読み込んだ・エディターを開き直したときは、テキストのパネルが隠れていても、その譜面のタブを選ぶ）と同じフォルダを根にして、フォルダと譜面（.tja・.tmg）・音（.ogg・.wav・.mp3・.flac・.opus）・画像（.png・.jpg・.bmp・.webp）を木で出します。タブを選び直すと、そのファイルのフォルダに移ります。「上のフォルダへ」で 1 つ上のフォルダを根にでき（開いているファイルのフォルダまでは初めから開く）、「開いているファイルのフォルダへ」で戻ります（フォルダの中身は開いたときに読み、「最新の状態にする」とエディターを開き直したときに読み直す）。譜面をダブルクリックするとテキストのタブに開きます。譜面を右クリックすると、「テキストのタブに開く」と「この譜面を読み込む」（ゲームでその譜面を読み込む。ファイルを落としたときと同じ。`ChartEditor::TakeLoadRequest` を `SceneDirector` が受ける）を選べます。保存すると譜面を読み直すのは、読み込んでいる譜面のタブだけです。クリックで選び、右クリック（とキー）で、切り取り（Ctrl+X）・コピー（Ctrl+C）・貼り付け（Ctrl+V）・名前を変える（F2）・ごみ箱へ移す（Delete。確かめる。`sys::MoveToTrash`。Windows の SHFileOperation）・エクスプローラーで開く（OS のもの。`sys::RevealInFileManager`）ができます。何も無いところの右クリックは、一番上のフォルダに作る・貼り付け・エクスプローラーで開く・最新の状態にする。行をドラッグしてフォルダ（か一番上のフォルダ）に落とすと移し（Ctrl を押しながらなら写す）、OS からこのパネルに落としたファイル・フォルダは、落とした行のフォルダへ写します（`ui::SetEditorDropZone`・`TakeEditorDrops`。パネルの外に落としたものは今までどおりゲームで開く）。同じ名前があれば「名前 (2)」にし、フォルダをその中へは移しません。読み込んでいる譜面（を含むフォルダ）と未保存の変更があるファイルは、移す・名前を変える・ごみ箱へ移すことができません。移したファイルを開いているタブは、パスを付け替えます。一覧を書き換える操作は、一覧を描き終えてから行います
+- **譜面分岐のパネル**は外しました（TODO：より良い案が出るまで）。分岐はテキストで書き、ノーツエディターの「分岐」「並べて出す」で見る・置きます
+- **プリファレンス**（「設定 → プリファレンス...」）：エディターの設定をまとめた窓です。全般（フォント・文字の大きさ・テキストの文字の大きさ・今の時刻を追いかける・追いかける位置・時間軸の拡大・ホイールで送る量（パネルの幅の割合。Shift で 5 倍。`WheelStep`））、ノーツエディター（分割数・拍で出す・BPM で流す・拡大・音符の大きさの倍率・ホイールで送る量（ノーツエディターだけの値。`NotesWheelStep`））、スペクトログラム（パネルの上の欄と同じもの）、トランスフォーム（スナップ・判定のずれを小節の比で合わせる・何秒先まで出すか・何秒前の位置か・ゲームと同じ見た目・プレビュー・選んだ音符だけ）。パネルの欄・メニューと同じ値を変えます（`editor_layout.ini` と `config.json` に残るもの）
+- **インスペクター**：テキストのカーソル（か「今の小節」：譜面制作モードのカーソルの小節）の前後 80 行の命令を、同じ小節ごとにまとめて（左の列に小節を 1 回だけ。まとまりごとに背景を変える。クリックでその小節へ移る）、1 つずつ 3 段（1 段目：命令文、2 段目：行の番号と時刻（曲の時刻の秒。クリックでテキストのその行へ、右クリックでメニュー）、3 段目：値の欄。引数を取らない命令（#START・#GOGOSTART・#BARLINEOFF・#SECTION・#N など）は値の欄を出さない）で並べます（カーソルに一番近い命令に色を付けて見えるところへ送る）。行の番号をクリックするとテキストのその行へ移ります。値を書き換えて Enter で、その行の値（TJA は命令の後ろ、TMG は括弧の中）を書き換えます（テキストの「元に戻す」で戻せる。保存は Ctrl+S）。引数がいくつもある命令（`#SCROLL` の複素数・極座標、`#JUDGEDELAY`、`#GRADATION`、`#NOTESPAWN`、`#SUDDEN`、`#JPOSSCROLL`、`#BRANCHSTART`、`#COLOR`、`#BARLINESIZE`、`#VARIABLE`、`#FUNCTION`）は、引数ごとに名前の付いた欄にし、種類・進み方・曲線などの決まったものはプルダウンで選びます（種類を変えて引数の数が変わると、欄の数も変わる。末尾の空の引数は書かない。`ArgumentsOf`）。時刻は、読み込んでいる譜面のタブで未保存の変更が無いときだけ出ます（小節の途中の命令の時刻は、その後ろの最初の文字の時刻。`ChartSourceMap::Measure::TimeAt`）
+- **作り**：`Sdl/EditorWindow` がゲームと同じ GPU のデバイスでウィンドウを取り（スワップチェーンは別。MAILBOX、無ければ VSYNC で、画面の裏の画像を待たずに取る）、フレームごとに別のコマンドバッファで描きます（ゲームの画面を出した後に 1 回。画面の更新 1 回に 1 回まで）。`sys::PumpEvents` はイベントをウィンドウの ID で振り分け、エディターのウィンドウのものは Dear ImGui に渡します（落とした譜面はゲームへ）。エディターのウィンドウが入力を受けている間、ゲームからはキーとマウスが押されていないように見えます。エディターの閉じるボタンはエディターだけを閉じ、ゲームのウィンドウを閉じると（エディターが開いていても）終わります。文字入力（IME）はエディターのウィンドウが入力を受けているときだけ有効にします
+- **譜面を閉じたとき**：ゲームで譜面を閉じた（演奏画面・読み込み画面から、選曲画面などへ移った）ら、エディターも閉じます。未保存の変更があれば、閉じるかを 1 回だけ聞きます（「閉じない」を選んだら、開いたまま）
+- **大きな譜面**（3 万行・76 万バイトほど）：毎フレーム全部の行を見ないようにしています。テキストの色分けは、自分で色を決めるとき（`mColorizeRange`）は 1 フレームに 4000 行ずつ（ImGuiColorTextEdit の元は 10 行ずつで、そのたびに #START をさかのぼって探すので重かった）、コメントを探す全文の走査はしません（`cmake/PatchTextEditor.cmake`）。インスペクターは出す範囲の行だけを取り（`TextEditor::GetLineText`）、書き換えた後（入力のたび）と保存は 1 行ずつ同じ入れ物に取り出して比べる・つなぐ（`GetLineTextInto`）、譜面分岐は書いてある分岐と小節ごとの分岐の番号を、文と時刻の対応を作り直したときだけ探します
+- **まだ無いもの**：トランスフォームで、`#VARIABLE` を使った式のまま値を出す・`#VARIABLE` の `a~b` を使った GRADATION を読む・小節線を出していない空の小節を選ぶ。ノーツエディターで、ドラッグで音符を動かす・範囲を選んで写す
+
+## 選曲画面（FreedomBarrierStyle の選曲ロジック）
+
+`FreedomBarrierStyle_Old/Source/System/OldGame/SongSelect.*` のロジックを移植しました。
+- **移動要求の積み上げ**：カッ（または矢印キー・ホイール）を押すたびに `motionDirection_` に移動量を積み、1 段ずつ演出します。1 段の時間は `100ms / 1.125^(残り段数 - 1)` なので、連打するほど速く流れます。操作を待たせることはありません。
+- **13 個の箱を並べる**：選択中の箱を中心に 13 個並べ、選択中の前後に 1 段分の隙間を空けます（隙間も演出に合わせて動きます）。
+- **ジャンル**：`genre.ini` があるフォルダは「ジャンルの箱」になり、ドン（Enter）で開閉します。開いたジャンルの中身はその直後に展開され、各階層ではジャンルを先に、曲を後に並べます。`GenreColor=#RRGGBB` の色は、その箱と中の曲の箱に加算されます。
+- **試聴**：同じ曲に 1 秒止まると、その曲の `WAVE:` をストリーミングでループ再生します。音量は `SONGVOL:` × config の `SongVolume` です。読み込み画面・タイトル（フェード開始時）・コンフィグへ移り始めた時点で止めます。
+- **キー**：Enter はドン、↑←/↓→ はカッと同じです。Esc（または右クリック）で難易度選択 → 曲リスト → タイトルの順に戻ります。
+
+マウス操作
+- ホイール：曲を移動（奥へ回すと前の曲）
+- 箱を左クリック：その箱へ移動。選択中の箱ならドン（箱は重なっているので、手前に描かれている箱を 1 つだけ選ぶ）
+- 難易度選択中：難易度の行をクリックで選択、選択中の行をもう一度クリックで開始。「Return To SongSelect」で曲リストに戻る
+- 右クリック：戻る
+- マウスのボタンはキーと同じく `InputFlag` で状態を持ち、1 回押すと 1 回だけ反応します（旧実装の入力ログ方式では 1 回のクリックが複数回処理されることがあった）。
+
+## 画面に出す言葉（ローカライズ）
+
+- 訳はプロジェクト直下の `Languages/<言語>.json`（ビルドのたびに `x64/<構成>/Languages` へ写す）。設定 `Language`（既定 `ja`。コンフィグ画面の「表示」、`/Language en`）で選び、変えるとすぐ反映します。
+- 形式：`{ "Name": "English", "Strings": { "日本語の文": "訳", … } }`。**鍵は日本語の文そのもの**で、訳が無い（か空の）文は日本語のまま出ます。
+- コード（`Util/Localization`。訳の表は `GameContext::lang`）：
+  - 画面に出す文は `ctx_.lang.Tr("…")`。文を組み合わせるときは穴あきの文を鍵にして `ctx_.lang.Format("{0} を {1} にしました", a, b)`（言葉によって語順が変わるため。`+` でつながない）。
+  - 設定の表などのように、文を一度変数に入れてから出すものは、書くところを `TrKey("…")`（何もしない目印）で囲み、出すところで `Tr` を通す。
+- BPM 推定の選び方を確かめる・学習する：`python tools/TrainTempoModel.py 特徴のファイル…`（`TMG_TEMPO_FEATURES` で曲ごとに書き出したもの）。曲を 1 つずつ外して学習し、外した曲で、譜面の BPM の ±3% の候補を選べた窓の割合を、規則の選び方と比べて出します（numpy などは使わない）。`--write src/Editor/TempoModel.h` で、全部の曲で学習した重みをヘッダーに書きます（`--no-cv` で比べるのを飛ばす。曲ごとの重みをそろえ、L2 正則化 0.05。`--stride 秒` で、曲ごとにその秒数に 1 つの窓だけを使う：既定 0.5。0.1 秒ごとの窓は隣どうしがほとんど同じなので）。`--check src/Editor/TempoModel.h` は、学習せず、書き出したモデルの点が C++ とこのヘッダーで合うかを確かめます。特徴を変えるときは、`TrainTempoModel.py` の `features_of` と `TempoEstimate.cpp` の `ModelScore` を同じにします。
+- 鍵をそろえる：`python tools/UpdateLanguageKeys.py`。ソースから鍵を集め、`ja.json`（全部の鍵。ほかの言語を作るときのひな形）を作り直し、ほかの言語に足りない鍵を空で足します（`--check` で数だけ）。
+- ゴーゴーの始まりの火花の画像を作り直す：`python tools/MakeGogoSplash.py [出力先]`（既定は `Skins/Default/Image/Playing/gogosplash.png`。標準のライブラリだけで PNG を書く）。コマの数・1 コマの秒を変えたら、`gogo_splash.lua` の `FRAMES`・`INTERVAL` も合わせます。
+- 今訳しているのは、コンフィグ画面・コマンドコンソール・タイトル・読み込み画面・設定を変えたときのメッセージなど。譜面の読み込みのエラー・録画のエラーなどの細かいメッセージはまだ日本語のまま。
+
+## Legacy 移行（古い版を Legacy/ に、この版を直下に。2026-11-26 に移した）
+
+- `tools/MigrateLegacy.ps1`（`pwsh tools/MigrateLegacy.ps1 -DryRun` で何をするかだけ表示）。古い版（src・vcxproj・NuGet の packages）を `Legacy/` に移し（出力は `Legacy/<構成>/`）、この版（src・third_party・manifest・cmake・dist・CMakeLists.txt・CMakePresets.json・説明書）を直下に、この README を直下の `REFACTORED.md` に移します（`refactored/` に残ったほかのファイルも直下へ。ビルドの作業場所の `refactored/out` は残す）。slnx・.gitignore・vcxproj の参照も書き換え、手で直す説明文の場所を一覧にします。git のリポジトリなら git mv で移します（コミットはしない）。
+- `CMakeLists.txt` は、直下でも、移す前の `refactored/` の中でも動きます（`math_expr_jit_cpp`・`Resource.rc`・`x64` のあるフォルダを `TMG_ROOT_DIR` として探す）。
+- exe の名前：`x64/<構成>/TaikoManyGimmicks.exe`（CMake のターゲットも `TaikoManyGimmicks`）、古い版は `Legacy/<構成>/TaikoManyGimmicks_Legacy.exe`。移す前の並び（`refactored/` の中）でビルドしたときだけ、同じフォルダに出る古い版とぶつからないように `TaikoManyGimmicks_Refactored.exe`。
+
+## 文字コード（UTF-8 が既定）
+
+- プログラム内の文字列はすべて UTF-8 です。DxLib にも `SetUseCharCodeFormat(DX_CHARCODEFORMAT_UTF8)` で UTF-8 として扱わせています。ソースは BOM 付き UTF-8 で、`/execution-charset:utf-8` によって文字列リテラルも UTF-8 で埋め込まれます。
+- スキンの設定は `skinconfig.json` だけです（`Skin/SkinConfigReader`。旧 `skinconfig.ini` は読みません）。書き方は `SKIN_SCRIPT.md`（exe に同梱）。
+  - `Info`・`Sound`・画面（`Title`・`SongSelect`・`Loading`・`Playing`・`Result`）の `elems` と、演奏の寸法（`Playing.Lane`・`Note`・`Barline`。`SkinMetrics`）だけ。画像・フォント・並べ方・動きは Lua が持つ。
+  - 名前ごとの読み方（`Field`）を並べて読むので、知らない名前は自動で知らせる。JSON として読めないときは、前に読んだスキンのまま（F6 で書き間違えても真っ黒にならない）。コマンドラインから録画するときは、知らせのダイアログを出さない。
+- スキンの要素（`Script/`）：本体には、スキンの絵を描く実装はありません。各シーンは `SkinElements::Draw` を呼ぶだけで、画面に何をどう描くかは `elems` に並べた Lua が決めます（`Render/` に残っているのは、音符（`NoteRenderer`）と、デバッグ表示・グリッドなどスキンと関係ないもの）。
+  - 画面が Lua に渡すもの（`ScreenView`）：演奏画面は、このフレームに描く音符（`PlanNotes`。要素より先に決める）と、それを全部描く関数。選曲画面は箱の並び。読み込み画面は文と進み具合。
+  - 音符は数が多いので、`gfx.notes(画像)` で本体がまとめて描く（`NoteLook`：画像のコマと小節線の色。大きさは `SkinMetrics`）。譜面エディターは、最後に `gfx.notes` に渡された見た目（`LastNoteLook`）で描く。
+  - 叩いたときの演出（爆発・判定文字・足した点・飛んでいく音符）は、叩いた記録（`HitLog`）を受け取る Lua の `hit` が作る。
+  - 選曲画面のクリックは、Lua が `clickable` で決めた範囲（`ClickArea`）を `SongSelectScene::HandleClick` が見る。
+  - Lua（5.4）は FetchContent で取り、**C++ としてコンパイル**する（エラーが例外で飛ぶので、Lua から呼ばれる関数のデストラクターが動く。ヘッダーを `extern "C"` で囲まない）。スキンは人からもらうものなので、`io`・`os`・`package`・`debug` は入れず、テキストだけを読み、メモリと 1 回の呼び出しの命令の数に上限を付け、`__gc` を付けさせない（`ScriptState`）。パスはスキンのフォルダの中だけ（`SkinElements::ResolvePath`）。
+  - Lua の値を作る処理（表・文字列・`luaL_ref` など）は、メモリが足りないとエラー（例外）になるので、必ず `ScriptState::Call` の中（か Lua から呼ばれた関数の中）で行う。外で起こると受け止める所が無く、ゲームごと終わる。
+  - 読める値を増やすときは `ScriptValues.cpp` の表に 1 行足して、`SKIN_SCRIPT.md` にも書く。読み込み画面では譜面の値を読ませない（読み込みのスレッドが書いている途中のため）。
+  - 隠す要素（設定 `HiddenSkinElements`。`スキンのフォルダ|画面|要素` を `;` で区切る。`GameConfig::SkinElementHidden` など）：`SkinElements::RefreshHidden` が、設定の文が変わったときに要素ごとの `hidden` を付け直し、`draw` だけを呼ばない（`start`・`hit`・`update` は呼ぶので、出し直すと続きから動く）。設定画面では、今のスキンの要素の一覧から切り替える（`SettingList::SkinElements`。選んでもプルダウンは閉じない。入力欄をクリックしても直接入力せずに一覧を出す）。
+  - スキンの選び方（設定 `SkinFolderName`。`Skin::List`：Skins の中の、skinconfig.json のあるフォルダ）：要素の `load` は読み込むときに 1 回だけ動くので、変えたらスキンを読み直す（`SettingEffect::Skin` → `GameContext::skinReloadRequested` → `SceneDirector` が次のゲーム処理で `ReloadSkin`。譜面の読み込み中と、設定画面で ←→ を押し続けている間は待つ）。
+  - スキンの設定（skinconfig.json の `Settings`。`Skin/SkinSetting`）：スキンが書いた項目を、`SettingInfo` の形（`field` が `SkinSettingField`：スキンのフォルダと既定値）にして、設定画面の「スキン」のページ（`SettingCategory::Skin`。表の `SkinFolderName`・`HiddenSkinElements` の後ろ）に並べる。値の確かめ・書き方は表の項目と同じ `GameConfig::TryAssign`・`ValueOf`（`SettingInfo::Normalize`）で、値は `GameConfig::SkinSettings`（スキン → 名前 → 値の文字列。config.json の `"SkinSettings"`。使っていないスキンの値も残す。今のスキンで使えない値は既定値として読む）。型は `default`・`choices` で決める（選ぶ・オン・オフ・数。数はすべて整数なら整数）。名前・説明・単位・選択肢の名前は言語ごとに書ける（`SkinText`。設定画面は今の言語の文を入れた `SettingInfo` を、スキンを読み直したか言語を変えたら作り直す：`ConfigScene::RefreshSkinItems`）。Lua は `settings.<名前>`（`ScriptApi` の `LSettingsIndex`。オン・オフは真偽値、数は数、選ぶ設定は値の文字列。無い名前・書き込みはエラー）。「/」コマンドは `/SkinSetting 名前 値`。Default は色（`color`：`1p`・`2p`）を持ち、`layout.color("…png")` で `1pColor`・`2pColor` の画像を選ぶ。前の設定 `SkinColor` は読み飛ばす（`GameConfig::RemovedSettings`）。
+  - 音符の名前（`Play/SeNotes`）：読み込み画面の終わり（と譜面を入れ替えたとき）に、ノーツの番号ごとに決める（`PlaySession::seNotes`。`notes()` の 5 つ目の値）。分岐ごとの並び（共通の音符と、その分岐の音符。共通の音符は普通譜面の並びで決める）を時刻の順にして、面・縁は前後の間隔（16 分音符を 1 とする拍。手前の音符の BPM で測る）で決める（TJAPlayer3・OpenTaiko の `tSenotes_Core_V2` の動きにそろえた）：後ろが 8 分音符まで詰まっていれば「ド」「カ」、まとまりの最後は「ドン」「カッ」。「コ」は前後が空いた 16 分以内の 3 連「ドコドン」・5 連「ドコドコドン」と、8 分の 3 連「ドコドン」（BPM 120 以上）だけ。ダミーには付けない。
+  - 連打・風船の数（`PlaySession::roll`。`RollTally`）：手で叩いた（`NoteJudge`）・オートで叩いた（`AutoPlayer`）連打・風船のノーツの番号と、叩いた数・残りの打数（`TallyRoll`）。`game.roll_count`・`roll_kind`・`rolling`・`balloon_remaining`。
+- .tmg の数式の変数・関数（`#VARIABLE`・`#FUNCTION`。`Util/Formula` の `FormulaScope`）。定義は譜面を読む順（行の順）に効き、値は読み込みのときに計算します（演奏中に計算し直すことはしません）。
+  - `#VARIABLE(Define, 名前 in 型, 初期値)`：型は `int`・`double`・`bool`（省くと `double`。`名前 -> 型` も読む）、初期値は省くと 0。`#VARIABLE(Write, 名前, 式)`：型に合わせて入れる（`int` は 0 の方へ切り捨て、範囲外はエラー。`bool` は 0 以外なら 1）。`#VARIABLE(Undef, 名前)`。1 つ目は `1`・`2`・`0` とも書けます。
+  - `#FUNCTION(Define, 名前(引数 in 型, 引数) -> 型, 式)`：引数の型を省くと double。結果は型に合わせる。引数の数か型が違えば同じ名前で何個でも定義できる（呼ぶときは引数の値がそのまま入る型のものを選ぶ）。`引数 in 型 = 式` で既定の値（作るときに計算する。後ろの引数だけ）を付けると、呼ぶときに省ける（省かずに呼べるものがあれば、そちらを選ぶ）。`#FUNCTION(Undef, 名前)` はすべてのオーバーロードを消す。
+  - `#GRADATION(Set, …)` と `Start` の間の `#VARIABLE(Write, v, a~b)`：v が値の並びを持ち、`#SCROLL(v)` は `#SCROLL(a~b)` と同じ、`#ANGLE(Math.sin(v) * 90)` のような式は演奏中に毎フレーム、その時点の v で計算し直す。値の並びは `#GRADATION(End)` まで残り、Start〜End の間の命令が v を使っていれば、その命令の値を足した同じ GRADATION（時刻は同じ。`TmgChartParser::GradateInSection`）を、そこから後ろの音符に始め直す。
+  - 命令の括弧の中は改行してよい（行の終わりが `( , ~` や演算子、または次の行の始めが演算子・`~`・`)` のとき、つなげて読む）。
+  - 関数の中では、定義した時点で定義済みの変数・関数を使える（変数は呼んだときの値を読む）。同じ名前の変数・関数（組み込みの `PI`・`Math.sin` などを含む）がもうあるとき、定義していない名前を使ったときは読み込みのエラーです。
+  - `NowValue.Scroll` などの定数は、命令の行を読むときに数に置き換えるので、関数の中に書くと定義した時点の値になります。ヘッダー `TMGVERSION:1` 以上の譜面では、`NowValue.…` だけは置き換えず、式の中の名前（`FormulaScope::DefineLiveValue`。式を計算する前に今の値を入れる）として読むので、関数を呼んだときの値になります（式の外の `#LYRIC(NowValue.BPM)` などには数が入らない）。分岐（`#N`・`#E`・`#M`）の中で定義したものも、行の順で後ろなら別の分岐から見えます。
+- .tmg の数式は、TMG ver0.6.6α（元の C++ 版の `StringFormula`。`Util/LegacyFormula` に写した）の読み方とも比べます。0.6.6α と値が違えば今の値を使い、今の書き方では読めず 0.6.6α では読めれば 0.6.6α の値を使って、読み込みの後にまとめて知らせます（20 件まで。録画の書き出し中は出さない）。0.6.6α は演算子を % → / → * → + → − の順に計算し（`1-2+3` は -4）、括弧の前の符号を捨て（`-(1+2)` は 3）、`1e-5` の `-` を引き算にしていました。
+- 譜面の開始時刻：最初のノーツが「見た目で 1 小節分」（普通のスクロールで 240 / (BPM × |SCROLL|) 秒。|SCROLL| は 0.25 で止めるので 4 小節分まで）流れる前に譜面が始まるように、足りなければ曲の前の空白を足して読み直します（`ChartLoader`）。前奏が長い曲を飛ばすことはしません。BMSCROLL・HBSCROLL・極座標のスクロール・`#JUDGEDELAY` の最初のノーツは今までどおり（足さない）。
+- ファイル（譜面・旧 config.ini・旧 keyconfig.ini・genre.ini・#INCLUDE 先）は読み込み時に文字コードを決めて UTF-8 にそろえます（`Encoding::Detect` → `Decode`）。決め方は上から順に:
+  1. **BOM** があればそれ（UTF-8 / UTF-16 LE / UTF-16 BE）
+  2. **TITLE ヘッダー**（`#START` より前の、行頭の `TITLE:` の値。`//` 以降のコメントは除く）に ASCII 以外の文字があれば、その値が UTF-8 として正しいかで UTF-8 / Shift-JIS。英数字だけのタイトルでは決められないので次へ
+  3. **#INCLUDE 先**は、読み込み元のファイルが TITLE で決めた文字コードを引き継ぐ（取り込むファイルにはふつう TITLE が無いため。取り込むファイルに BOM か自分の TITLE があればそちらが優先）
+  4. ファイル全体が UTF-8 として正しいかで UTF-8 / Shift-JIS（今までの決め方。TITLE の無い設定ファイルなどもこれ）
+  - UTF-8 と決まったのに UTF-8 として正しくないところ（コメントに紛れた壊れたバイトなど）は、そこだけ置換文字（U+FFFD）にする。今までは 1 バイトでも正しくないとファイル全体を Shift-JIS とみなしていたので、日本語のタイトルの UTF-8 の譜面でも全体が文字化けしていた
+  - `TITLE:` `:` `//` 改行は Shift-JIS の 2 バイト文字の 2 バイト目には現れないので、変換前のバイト列のまま探せる
+  - 確認: `x64/Debug/Songs` の全 20 譜面の解析結果は、今までの決め方と完全に一致した。合成した譜面で、UTF-8 の譜面に壊れたバイトが混ざっていてもタイトル・サブタイトルが正しく読めること、#INCLUDE 先が読み込み元の文字コードを引き継ぐこと、TITLE の後ろのコメントは判定に使わないこと、Shift-JIS・英数字だけのタイトル・BOM 付きは今までどおりに読めることを確かめた。TITLE が UTF-8 でほかの行が Shift-JIS という混在したファイルでは、TITLE が優先されるのでほかの日本語は置換文字になる
+- 変換はメモリ上だけで行い、元のファイルは書き換えません。ただし TJA→TMG 変換で書き出す `.tmg` は UTF-8 になります。
+- パスも UTF-8 で扱います。`std::filesystem` には `Encoding::ToPath` / `FromPath` を通して渡し、メッセージボックスは `Dialog::Show`（MessageBoxW）で出します。
+- **マニフェスト**：`manifest/ActiveCodePageUTF8.manifest`（`<activeCodePage>UTF-8</activeCodePage>`）を exe に埋め込みます（CMakeLists.txt。MSVC ではマニフェストのファイルをソースに入れる）。Windows 10 1903 以降では、プロセスの ANSI コードページが UTF-8 になり、C ランタイムや `*A` 系 API も UTF-8 で動きます（互換レイヤー・SDL2 は UTF-8 のまま扱う）。C ランタイムも `setlocale(LC_ALL, ".UTF-8")` で UTF-8 にしています。
+
+## 元コードとの対応表
+
+| 元 | 新 |
+|---|---|
+| `main.cpp` `WinMain` の初期化・終了 | `App/Application.cpp` |
+| `main.cpp` `WinMain` のメインループ | `SceneDirector::Run` / `DrawFrame` |
+| `sub.cpp` `ProcessThread` | `SceneDirector::Proc`（同じスレッドで交互に実行） |
+| `ProgressFlag` | `GameContext::scene`（`SceneState`） |
+| `FL`（`FileLoad`） | `GameConfig` + `KeyConfig` + `Skin` + `SongLibrary` |
+| `CD`（`ChartData`） | `GameContext::session.chart` |
+| `AnimationTime[]` | `session.anim`（`AnimationTimers`）。選曲画面用の分は `SongSelectScene::motionDirection_` |
+| `HitNoteDatas[]` / `AddHitNoteData` | `session.hits`（`HitLog`。叩いた記録。演出はスキンの Lua が作る） |
+| `FeedPal` / `FeedInBack` | `FadeController` + `SceneState::FadeTo` |
+| `KeyBuf` / `KeyInt` / `KeyProcess` / `KeyLongProcess` | `KeyboardInput::Triggered` / `IsDown`（`InputFlag` で毎ティック更新） |
+| `for (i<10) { KeyProcess(LD[i]) ... }` | `KeyConfig::FirstTriggered`（走査順も同じ） |
+| `SongSelector` / `CourseSelector` / `CourseSelect` | `GameContext::selection`（`SongSelection`） |
+| `DragFilePath` | `GameContext::dragFilePath` |
+| `DrawRange*` / `NoteDrawRate` / `Note_ox,oy` / `GetTJANotePos` / `GetTMGNotePos` | `PlayField` |
+| `TitleProcess` / `TitleDraw` | `TitleScene` |
+| `SongSelectProcess` / `SongSelectDraw` | `SongSelectScene` |
+| `ChartLoadProcess` | `ChartLoader`（流れ）+ `ChartSource` + `ChartInfoReader` + `TjaChartParser` + `TjaToTmgConverter` + `TmgChartParser` |
+| `LoadTJAChartData` / `LoadTMGChartData`（ヘッダ） | `SongLibrary::ReadSong`（`ChartInfoReader` を使う） |
+| `LoadDivGraph` / `LoadSoundMem` / `CreateFontToHandle` / `MakeScreen` / `MakeKeyInput` と `Delete*` / `Init*` | `Texture` / `Sound` / `Font` / `RenderTarget` / `KeyInput`（`Dx/DxHandle.h`）、`TextureSheet`（分割画像。コマの周りに余白を付けて並べ直した 1 枚の一部。`Dx/TextureSheet.h`） |
+| `ChartLoadDraw`, `LoadScreen`, `LoadMotion` | `ChartLoadScene` |
+| `PlayingProcess` | `PlayingScene`（+ `NoteProgress` / `BranchDirector` / `AutoPlayer` / `NoteJudge`） |
+| `PlayingDraw` | `PlayingRenderer`（+ `NoteRenderer` / `NoteInspector`。背景・枠・演出などはスキンの Lua） |
+| `ResultProcess` / `ResultDraw` | `ResultScene`（`TitleScene.h` 内） |
+| `ConfigProcess` / `ConfigDraw` | `ConfigScene`（項目名・説明・設定処理を 1 つの表に統合） |
+| `ChartNoteHitProc`（TJA/TMG 2 つ） | `NoteJudge::TryHit<Note>` |
+| `ChartSubProc`（2 つ） | `NoteProgress::AdvanceNote<Note>` |
+| `ChartDrawProc`（2 つ） | `NoteTimeline::UpdateNote` |
+| `HitNoteProcDisp_*` | スキンの Lua（`Skins/Default/Elements/hit_back.lua` / `hit_front.lua`） |
+| `OriginalDrawGraph` / `DrawScore` / `DrawCombo` / `DrawResultValue` / `DrawStringandBG` | スキンの Lua（`ScriptApi`）・`LabelText` |
+| `StringFormula` | `Formula::Evaluate` |
+| `strtrim` / `split` / `getnumstring` / `stob` など | `Text::*` |
+| `LoadFileTEXT` / `WriteFileTEXT` | `TextFile::*`（難読化形式の `LoadBinaryFileTEXT` / `WriteBinaryFileTEXT` は使われていないので削除） |
+| `GetEasingRate` | `Easing::Rate` |
+
+### TJA と TMG の違い
+
+.tmg の書き方（ヘッダー・命令・数式など）は [TMG_FORMAT.md](TMG_FORMAT.md) にまとめています。
+
+採点・演出・オートプレイは同じです（「可」の加点は「良」の半分 `(AddScore * 10) / 2`、連打・風船でスコア表示が跳ねる、オートプレイは左右交互で大音符は両手）。
+違うのは譜面の書き方から来るものだけです。
+
+| 項目 | TJA | TMG |
+|---|---|---|
+| ダミーノーツ（`#DUMMYSTART`） | なし | 判定・不可・オートの対象外 |
+| 描画上の分岐 | `IsBranch` | `DrawBranch`（`SetBranch` で両方そろえる） |
+
+## 元の挙動から意図的に変えた点
+
+挙動はできるだけ元のままにしましたが、次の点だけ変えています。
+
+**削除したもの（使われていない、または Windows ビルドでは無効なコード）**
+- `#ifdef __ANDROID__` の分岐（vcxproj は Windows 専用のため）
+- F2 の `ScreenFlipFlag`（どこからも読まれていなかった）
+- F3 のグリッド設定（`GridConfig` / `NowGridConfigFlag`。処理が空だった）
+- 未使用の変数 `DeployMotion`、`binaryflag`、`PlaySongPath`、`LoadMotion.end()` の空呼び出し
+
+**修正したバグ**
+- ドラッグ&ドロップした `.tja` を `.tmg` に変換すると、ドロップしたファイルではなく選曲中の曲のファイルをリネームし、曲リストを上書きしていた → ドロップしたファイルを変換するようにした
+- 曲が 0 曲のときに譜面読み込みへ進むと範囲外アクセスになっていた → 選曲画面に戻すようにした
+- デバッグ用のノーツ情報表示で、前の譜面の選択番号が残っていると範囲外アクセスになっていた → 番号を範囲内に収めるようにした
+- コンフィグで数値以外を入力したとき `DeleteKeyInput` が呼ばれず、入力ハンドルが残っていた → 必ず解放するようにした
+- キー設定の値が 0～255 の範囲外だと配列の範囲外アクセスになっていた → 範囲外のキーは無視するようにした
+
+**内部の作りだけ変えたもの（見た目の挙動は同じ）**
+- フェードは、別スレッドで `FeedPal` を書き続けるのをやめ、「開始時刻・方向・長さ」から描画側がその場で濃さを計算する方式にした
+- 判定幅の補正（Good ≤ Ok ≤ Bad）と効果音の再生速度の設定は、メインループ開始前に行うようにした
+- 演奏画面で使うタイトルの幅は、譜面読み込み直後に計算するようにした（旧実装では読み込み画面の描画中に計算していたため、読み込みが速いと計算されないことがあった）
+
+**第 2 段階で直した元の挙動**
+- `SONGVOL:` が無い（または `ChartHeaderSound` が false）ときは 100 として扱う。TJA/TMG 共通で、config の `SongVolume` を掛ける。旧実装では TJA は音量 0、TMG は `SongVolume` を無視していた
+- ドラッグ&ドロップした譜面は、TJA/TMG ともドロップ時に決めた Oni を基準にコースを切り出し、演奏中のコース表示も Oni のままにする。旧実装では TMG だけ Easy 基準だった
+- TMG の定数置換は単語単位で行う（`NowValue.Scroll` が `NowValue.Scrolli` を壊さない）
+- `BranchScore` は「良」「可」で `Score` と同じだけ加算し、`#SECTION` でリセットする。これでスコア条件の分岐（`#BRANCHSTART s`）が働く
+- オートプレイは常に「良」として、手で「良」を出したときと同じく `Good` / `Score` / `HitNote` とその分岐用の値（`BranchGood` / `BranchScore` / `BranchHitNote`）をすべて加算する。旧実装の `GetRand(100) < 100` による「可」扱いは削除した
+- コンフィグの値入力は Esc で取り消せるようにした（旧実装では Esc でも入力内容が設定されていた）
+
+**第 4 段階で変えた点**
+- **DxLib ハンドルのラッパー**（`Dx/DxHandle.h`）：画像・音・フォント・描画先・文字入力欄を、ハンドルを 1 つ所有するクラス（コピー不可・ムーブ可、破棄時に自動解放）にした。BaseTaikoProject の `DxHandle` と同じ考え方。`Skin` の `ImageData::frames` / `FontData::font` / `SoundData::sound`、曲（`ChartData::Song`）、試聴、読み込み画面の回転ノーツ、/ コマンドとコンフィグの入力欄がこれを使う。終了時は `InitGraph` などで一括解放せず、持ち主を `DxLib_End` の前に破棄する
+- **譜面パーサー**（BaseTaikoProject の `TJAReader` の作り）:
+  1. `ChartSource::Load` がファイルを行に分ける（.tmg は `#INCLUDE` をここで展開し、各行の元のファイル・行番号を覚える）
+  2. `ChartInfoReader::Read` が `#START`～`#END` の外を読み、ヘッダ（`ChartInfo`）とコースごとの情報・範囲（`CourseInfo`）を求める。ヘッダ・コースの項目は「名前 → 処理」の表で引く
+  3. `TjaChartParser` / `TmgChartParser::Parse` が、選んだコースの範囲だけを読む。命令も「命令名 → メンバ関数」の表（`CommandTable`）で引く
+  4. 書き方の誤りは例外ではなく `ChartResult`（`ChartDiagnosis`: ファイル・行・文字位置・内容）で返し、`ChartLoader` がそのままダイアログに出す（`#INCLUDE` 先の誤りも、そのファイルの行番号で出る）
+  - 選曲画面の一覧（`SongLibrary`）も同じ `ChartInfoReader` でヘッダを読むようになったので、選曲画面と演奏でコースの解釈が食い違わない
+  - ノーツの時刻の計算（小節の頭で `,` までのノーツ数を数えて等分する）と各命令の効果は旧実装のまま
+  - これに伴って直った点: `BALLOON:` が他のコースの分まで足し合わされていた → コースごとにした / `#BMSCROLL` などが他のコースにも効いていた → コースごとにした / `.tmg` に `#INCLUDE` があるとコースの開始行がずれていた / `COURSE:5` など未対応の番号で範囲外アクセスになっていた → 無視する / 引数が足りない命令で範囲外アクセスになっていた → エラー表示 / ドロップした譜面に Oni が無いと空の譜面になっていた → 最後に書かれたコースを使う / `#N` と `#NOTESPAWN`、`#M` と `#MEASURE` のような命令名の取り違え → 命令名の直後が英大文字なら別の命令とみなす
+  - `BPM:` が無い譜面は 120 として扱う（旧実装は 0 で、時刻が計算できなかった）。数値の空欄（`SONGVOL:` だけ等）は未指定として扱う
+- **飛んでいくノーツ**：FreedomBarrierStyle 旧実装（`Playing.cpp`）と同じ円弧移動にした。判定枠と魂の位置の垂直二等分線上（半径 280 だけずらした点）を中心に 500ms で回る。黄色く光って消える演出は無し。大連打は頭のコマ（8）、連打は連打ノーツ自体が飛ぶ。FBS は終点を `{800, -90}` に固定していたが、ここではスキンの魂の位置を使う（既定スキンではほぼ同じ）。そのため skinconfig の `hitheight` は使わなくなった
+- **リザルト画面にスコアを表示**：`Image:GAME_RESULT_NUMBER_SCORE` と `Config:SKIN_RESULT_NUMBER_SCORE {compressionrate}` を追加（既定スキンにも追記済み: 右端 x=390, y=200）。スキンに無ければ「良」の数字画像で同じ位置に描く
+- **読み込み画面の回転ノーツ**は、起動時ではなく読み込み画面が始まる直前（`OnEnter`）に作り、画面を出るときに解放する
+- **隠し設定 `Error` を削除**（config.ini の `Error:Error`、文字化け表示、ビープ音）
+
+**第 5 段階で変えた点**
+- **画面切り替え中もロジックを止めない**（上の「フェード」を参照）。フェードイン後に入力を止める処理もなくした
+- `/` コマンドの別名 `TJACreateMode` を削除し、`ChartCreateMode` に一本化した
+- **譜面制作モードの小節送り**：選曲画面と同じ動き（`Core/StepMotion`）。カーソルはすぐ動き、表示が 1 小節ずつ追いかける。積み上げるほど 1 小節が速くなり（100ms / 1.125^(残り-1)）、ティックが粗くても遅れない。Home/End のような大きな移動も同じ
+- **譜面制作モードのノーツの状態**：停止中は判定を行わず、カーソルの小節を境に「前は通過済み・以降は未判定」と毎回決め直す。カーソルを戻せばノーツも元に戻り、Space で再生すると前のノーツは不可にならない
+- 追加の修正:
+  - フェードアウトが終わった瞬間に、切り替え前の画面が 1 フレーム素の明るさで描かれていたのを直した（黒のまま次の画面へ）。切り替えた画面は同じティックのうちに `OnEnter` する
+  - `/` コマンドの入力中もゲームの処理を止めない（入力だけ止める）
+  - 譜面制作モードの小節送りをマウスホイールでもできるようにした（奥へ回すと前の小節。ノーツの中身の一覧を開いているときはそちらのスクロール）
+  - 小節番号の範囲外アクセスを直した（譜面制作モードで読み直して小節が減ったときなど）。`ChartData::CurrentBarlineTime()` は範囲外でも読める
+  - 譜面制作モードの BMSCROLL/HBSCROLL: BPM 変化の旗（`BpmchangeFlag`）を下ろさず、表示している時刻から毎回作り直すようにした（カーソルを戻すと見え方が戻らなかった）。表示時刻ちょうどのノーツも通過済みにするので、小節の頭で負の BPM・負の MEASURE に変わる場合も、その小節を表示した時点で新しい BPM の向きで流れる
+  - **GRADATION の区間番号**：値が n 個なら区間番号を必ず 0～n-2 に収める（区間の境目ちょうど・時間 0・NaN のとき n-1 以上になり、値の配列の外を読んでいた）。演奏中に変化し終えた GRADATION は Flag を Null にせず `Finished` で止める（Null にすると次の GRADATION の開始ノーツが範囲の区切りにならず、変化中の前の GRADATION が後ろの範囲まで書き換えていた）。譜面制作モードでは、時刻を戻すと開始前の値・途中の値に戻る
+  - その他の範囲外アクセス：数字画像で負の値を描くとき、満タンの魂の画像が 1 コマしか無いとき（0 で割っていた）、式の `%` で 0 を指定したとき
+- 第 5 段階の追加 (2):
+  - **飛んでいくノーツをリングバッファで管理**（`Core/RingBuffer.h`）：容量固定の FIFO（`std::array` 1 つ、ヒープを使わない、満杯なら一番古いものを上書き）。飛んでいくノーツは判定演出から分けて `FlyingNote`（叩いた時刻・コマ番号）として積む。寿命（500ms）がすべて同じなので、終わったものは必ず先頭に並び、先頭から捨てるだけで済む。飛び始めは「最初に描いた時刻」ではなく「叩いた時刻」。判定演出（爆発・判定文字・加算スコア）も同じリングバッファにし、古い順に描く（後から叩いたものが手前）
+  - **譜面読み込み画面で止まらない**：曲を非同期で読むようにした（上の「譜面読み込み」を参照）。解析が終われば、曲を読んでいる間も読み込み画面とフェードが動く
+  - **メモリの断片化対策**：
+    - 毎フレーム組み立てる表示用の文字列（デバッグ表示・小節番号・グリッドの目盛り・ノーツの中身の一覧・難易度の★・Tips）を、`std::string` の連結からスタック上の固定長バッファ（`Core/FixedText.h`、printf 形式）に変えた。Tips の一覧は毎フレーム `std::string` を作らず、文字列リテラルを指すだけにした。曲名なども描くたびにコピーしない
+    - 毎ティック作っていた作業用の配列（選曲画面の箱の並び、譜面制作モードの BPM 変化の作り直し）を、固定長の配列やメンバに持って使い回すようにした
+    - 歌詞をノーツごとの `std::string` から `ChartData::Lyrics` の添字（`LyricIndex`）に変えた（旧実装は歌詞が付いた後のノーツすべてが歌詞の文字列をコピーして持ち、毎フレーム現在の歌詞を文字列でコピーしていた）
+    - 譜面を読む前に、ノーツ文字と小節の数からノーツ・小節線の配列を確保しておく（`ReserveFor`）。譜面を読み直すときは `ChartData::Reset()` で配列の中身だけ捨てて領域を使い回す。.tmg の行は 1 つの文字列を使い回して読む
+- 第 5 段階の追加 (3):
+  - **譜面の解析を読み込み用のスレッドへ**：計測すると、曲の非同期読み込みは効いていて、止まっていたのは譜面の解析（Debug ビルドで 70ms 程度）だった。解析もワーカースレッドで行うようにし、読み込み中にロジックのティックが長く止まらないことを確認した（最大 2.5ms）
+  - **現在時刻の取り方を FBS の `_Playing::ChartNowTime` と同じにした**（`Core/Clock.h` の `ChartClock`）。演奏開始時点から測り、再生速度を掛ける。判定などのロジックは実時間（`NowMs()`）、ノーツの描画は `StableVSyncFlag` のとき経過フレーム数から求める（`NowMs(true, FastDrawRate)`：経過時間をフレーム数に切り捨て、表示までの `FastDrawRate` フレームを足して時刻に戻す）。旧 `ChartData::GetNowTime` と `GameContext::vsyncFrame` は無くなった
+- 第 5 段階の追加 (4) — ノーツ判定と描画の最適化:
+  - **処理時間の表示**（`Core/PerfMeter.h`）：演奏画面のデバッグ表示に、ロジック（ノーツの進行・分岐・判定/オート、1 ティックあたり）と描画（演出状態の更新・BMSCROLL の時刻・ノーツの描画、1 フレームあたり）の処理時間（平均/最大 ms）を出す
+  - **ノーツの索引**（`Play/NoteIndex`）：読み込み後に、全ノーツの時刻順の一覧、分岐ごとの時刻順の一覧、種類ごとの一覧（連打・風船、SUDDEN、JPOSSCROLL、NOTESPAWN、GRADATION の開始、ゴーゴー・LEVELHOLD）を作る。分岐が決まると `IsBranch` が書き換わるので、`ChartData::BranchRevision` が変わったら分岐ごとの一覧を作り直す
+  - 旧実装はノーツの進行・判定・オート・演出状態の更新のどれも「全ノーツを配列の先頭から順に」処理していた。新しい実装は、そのティック/フレームで**何かが起こりうるノーツだけを索引で集め、配列の順に並べ直してから、旧実装と同じ 1 ノーツ分の処理を行う**。それ以外のノーツは旧実装でも何も変わらないので、結果は同じになる:
+    - `NoteProgress`（演奏中）：前のティックから今までに時刻を過ぎたノーツ・不可の幅を過ぎたノーツ（時刻順の一覧を読み進めるだけ）と、連打・風船すべて。演奏を始めた最初のティック・分岐が決まった後・譜面制作モードから再生したときは、旧実装どおり全ノーツを処理する
+    - `NoteJudge`：判定幅の中のノーツを時刻順の一覧で探し、条件を満たすもののうち配列でいちばん前のもの（= 旧実装が判定して止まるノーツ）を求め、それより前の連打・風船とそのノーツだけを配列の順に処理する
+    - `AutoPlayer`：叩ける分岐の時刻順の一覧で、時刻を過ぎたまだ叩いていない音符と、連打・風船すべて
+    - `NoteTimeline`：種類ごとの一覧だけを更新する。BPM・歌詞・HiSpeed は「配列でいちばん後ろの通過済みノーツ」の値なので、時刻順の一覧の先頭からの最大のノーツ番号で求める
+  - **ノーツの描画**：1 ノーツの位置（x と y）を 1 回の計算で求め（`PlayField::NoteOffsets`）、小節線・連打の始点などでは同じ値を使い回す（今までは同じ計算を最大 6 回していた）。画面外のノーツを飛ばす処理（カリング）は、GRADATION などで位置が動くため今回は入れていない
+  - **画面外のノーツを除く（カリング）**（`Render/NoteCuller`）：通常スクロールのノーツの判定枠からの距離は「|ノーツの時刻 − 現在時刻| × k」（k = 1 小節の px × BPM / 240 × |スクロール|。TMG は JUDGEDELAY の時刻と x, y のずれを含める）なので、判定枠から描画範囲のいちばん遠い角までの距離より遠いノーツは描画範囲に入らない。k を 2 のべき乗ごとに分けた時刻順の一覧を作り、毎フレーム「入りうる時刻の範囲」だけを二分探索で取り出して、旧実装と同じ判定（`InRange` など）に通す。連打・風船、SUDDEN、GRADATION の範囲、TMG の小節線、時刻や速さが有限でないノーツは毎フレーム必ず候補に入れる。BMSCROLL/HBSCROLL の譜面はカリングしない。テストプログラムで、283 譜面の全コース・ランダムな時刻と判定枠の位置 54 万回について、描画範囲に入るノーツが候補から漏れないことを確認した（範囲をわざと狭めると漏れが見つかることも確認）
+  - **飛んでいくノーツ**は、最初に描いた時刻から飛び始めるように戻した（FBS と同じ）
+  - **カリングの対象を広げた**（今まで毎フレーム必ず位置を計算していたもの）:
+    - SUDDEN：止まっている間（`SuddenFlag == 1`）だけ位置が時刻で決まらないので、`NoteTimeline` が毎フレーム集めた「止まっているノーツ」だけを必ず候補にし、それ以外は通常どおり一覧で探す（出現前は描かれない）
+    - TJA の連打・風船：始点と終点の両方の時刻を一覧に入れる（どちらかが描画範囲に入れば描かれる）。叩いている間（`RollFlag` / `BalloonFlag == 1`）は旗を毎フレーム見て必ず候補にする
+    - GRADATION の範囲：スクロール・JUDGEDELAY などが「指定した値の間をイージングで」動くので、イージングのはみ出し（Back・Elastic など）も含めた値の範囲から、速さの下限・時刻のずれ・位置のずれの上限を求めて一覧に入れる
+    - TMG の小節線：位置に関係なく描かれるが、画面の外に完全に出ていれば映らないので、画面の範囲で探す（小節線の長さ・太さ・ノーツ画像の大きさ・分岐アニメのずれを余白に含める）
+    - 残る「必ず候補」: TMG の連打・風船、始点か終点に SUDDEN が付いた TJA の連打・風船、速さが 0 になりうるもの。BMSCROLL/HBSCROLL の譜面はカリングしない
+    - テスト: 283 譜面と、これらの要素を詰め込んだ合成譜面 24 個で、ランダムな状態（SUDDEN・連打の旗・GRADATION の途中）と「特別なノーツを描画範囲/画面の端ぎりぎりに置く」配置で、描かれる（映る）ノーツが候補から漏れないこと、GRADATION の値が見積もりの範囲に収まることを確認した。止まっている SUDDEN を渡さない・連打の旗を見ない・GRADATION を無視する・分岐アニメのずれを除く・イージングのはみ出しを除く、のそれぞれをわざと入れるとテストが失敗することも確認した
+  - **デバッグ表示を「情報」と「当たり枠（Bound）」に分けた**：DebugScreen キー（既定 2）で情報（FPS・処理時間・ノーツの中身など）、Shift + DebugScreen キーで当たり枠を切り替える。config.ini / `/` コマンド / コンフィグ画面の `DebugBound` でも切り替えられる
+  - **差分テストで確認**：最適化前の実装をそのまま残したもの（参照）と新しい実装を、同じ譜面・同じ入力で並べて動かし、毎ティック全ノーツと成績・演出のタイマー・判定演出を比べるテストプログラムを作った（ゲームのソースには含めていない）。旧 TMG の曲フォルダ 283 譜面（分岐・GRADATION・NOTESPAWN・JPOSSCROLL・SUDDEN・BMSCROLL/HBSCROLL・風船を含む）の全コースで、手動（ランダムに叩く）・オート・譜面制作モードから再生 の各パターン、判定幅も途中で変えながら 1448 回・約 2960 万ティック動かし、不一致は 0。テスト側がずれを見つけられることも、わざと誤りを入れて確認した
+- 第 5 段階の追加 (5) — `#INCLUDE` を大量に使った重い譜面（例: 2,513 個の `#INCLUDE` で展開後 162 万行・38.6 万ノーツ・GRADATION の開始 32 万個）:
+  - **`TextFileReader`**（`Util/TextFileReader`。libarrier の `TextfileReader` が元）：ファイル全体を 1 つの文字列に読み、各行はその中を指す `std::string_view` で表す（行ごとに文字列を作らない）。改行の区切り方は旧 `TextFile` と同じ（LF で区切り、行末の CR を 1 つ除く。改行コードが混在していても読める）。`TextFile::LoadRaw` もこれを使う
+  - **`ChartSource`**：同じファイルは何度 `#INCLUDE` しても 1 回だけ読み、展開した結果は「どのファイルの何行目から何行」という区間の並びで持つ（行の配列を作らない）。行は `std::string_view` で返し、コメント・前後の空白を除いた行も元の本文の一部分を指すだけ。前から順に読むときは直前の区間を覚えているので速い
+  - **曲リストはヘッダだけ読む**（`ChartSource::Includes::Skip`）：`#INCLUDE` 先は読まない（BaseTaikoProject と同じくヘッダとコースの情報だけ使う）。演奏するときは全部展開する
+  - `ChartInfoReader` も行ごとに文字列を作らないようにした。.tmg の定数の置き換えは `.` の無い行では何もしない
+  - 解析: 命令は行の先頭の「`#` + 英大文字・`_` の並び」で表から引く（命令名がすべて `#` + 英大文字なので、1 つずつ比べた場合と結果は同じ）。符号と数字・`.` だけの式は `std::stod` を直接使う（式の処理を通しても同じ結果になる）。`#GRADATION(End)` で開始ノーツの GRADATION を複製しない。ノーツを置くとき、すぐ空に戻す NOTESPAWN・GRADATION の配列は複製せずに移す
+  - Debug ビルドでは、文字列の処理が多い解析がまだ遅い（上の譜面で 30 秒ほど。Release では約 1 秒）。重い譜面は Release ビルドで試すのがよい
+  - **GRADATION**：範囲内のノーツへの書き込みを、ノーツを読む直前（`NoteTimeline::Materialize`。描くノーツ・連打の終点・ノーツの中身の一覧）にまとめた。毎フレーム計算するのも「変化の途中の範囲」と「前のフレームから開始・終了時刻をまたいだ範囲」だけにした（最初・分岐が決まった後・譜面制作モードとの切り替えでは全部計算する）
+  - カリングの準備でイージングの値の範囲を種類ごとに 1 回だけ計算する。描画ループでは、非表示（NOTESPAWN）・出現前の SUDDEN のノーツを位置の計算の前に除く
+  - 結果（Release、上の譜面）: 読み込みの展開 694ms → 16ms、ヘッダ 173ms → 11ms、解析 1.9s → 1.1s、カリングの準備 5.0s → 0.2s、演出状態の更新 平均 11.6ms → 0.09ms／フレーム。実際に最後まで演奏して、いちばん密な所でも 120FPS を保った
+  - 確認: 書き換えの前に、全譜面（283 + 合成 24 + `x64/Debug/Songs`）の全コースの解析結果（全ノーツの全項目・ヘッダ・コースの範囲・曲リストの項目）の指紋を取り、書き換え後と完全に一致することを確かめた。判定・進行・演出状態の新旧の比較とカリングの確認も、すべて通った
+- 第 5 段階の追加 (6) — **yt-dlp による音源の取得（WAVEURL:）**:
+  - 譜面ヘッダに `WAVEURL:https://...` を書くと、`WAVE:` のファイルが無いときだけ、その URL の音源を yt-dlp で取得して使う（`WAVE:` のファイルがあればそちらが優先。他のシミュレーターとの互換を保つため `WAVE:` はそのまま）
+  - 取得した音源は ogg（yt-dlp の `-x --audio-format vorbis`。変換に ffmpeg を使う）にして、作業フォルダの `Cache\Audio\<URL のハッシュ>.ogg` に保存する。2 回目からは取得せずにキャッシュを読む。一時フォルダ（`Cache\Audio\tmp`）に作ってから移すので、途中で止めても壊れたファイルはキャッシュに残らない
+  - 取得は読み込み画面で行う（専用のスレッド。画面は止まらない）。進み具合を表示し、**Esc で中止**して選曲画面へ戻れる。取得できなかったときはメッセージを出し、`WAVE:` のファイルが無いときと同じく曲なしで演奏する
+  - 選曲画面の試聴は、取得済み（キャッシュにある）のときだけ鳴らす
+  - URL は `http://` / `https://` で始まり、`"` や制御文字を含まないものだけ受け付ける（コマンドの組み立てを悪用されないように）。値は元の行から読む（`//` 以降をコメントとして消す処理で `https://` が切れないように。行頭か空白の直後の `//` だけをコメントとみなす）
+  - 設定（config.json / `/` コマンド）: `YtDlpPath`（既定 `yt-dlp` = PATH から探す）、`FfmpegPath`（空なら yt-dlp に任せる）
+  - 仕組み: `Util/ChildProcess`（外部コマンドをウィンドウを出さずに起動し、出力を 1 行ずつ読む。ジョブオブジェクトに入れるので、中止すると yt-dlp が起動した ffmpeg も終わる）、`Song/AudioFetcher`（取得・変換・キャッシュ）、`ChartLoader` の取得の段階（`FetchingSong`）
+- 第 5 段階の追加 (7) — **読み込みの進み具合の表示**（`Chart/LoadProgress.h`）:
+  - 読み込み画面に「今何をしているか」と経過時間を出す: 譜面ファイルの読み込み（読んだファイル数・展開した行数）→ ヘッダとコースの読み取り → 譜面の解析（割合・行数・ノーツ数。進捗バー付き）→ 譜面の後処理 → 音源の取得（yt-dlp。割合と進捗バー）→ 曲の読み込み
+  - 読み込み用のスレッド（`ChartSource`・パーサー）が atomic な値に書き、読み込み画面が読む。パーサーは 4096 行ごとにしか書かないので、解析の速さにはほとんど影響しない（解析結果が変わらないことも確認済み）
+- 第 5 段階の追加 (8):
+  - **演奏画面の録画**（`Record/`。ffmpeg で動画にする）:
+    - **演奏データ**（`Record/Replay`。ファイル `.tmgreplay`）：普通に演奏するたびに（譜面制作モードを除く）、叩いた打面と時刻（判定に使った譜面上の時刻）・オート演奏の切り替え（演奏中のショートカットキーでの切り替えも）を記録し、曲が終わったら結果（スコア・良・可・不可・連打・コンボ）と一緒に `Replays\last.tmgreplay` に保存する。譜面のファイル・コース・解析に使った乱数の種・譜面ファイルの指紋と、解析・判定に効く設定（`SongPlaySpeed` `SongBlankTime` `SongOffset` `ConstantSCROLL` `ConstantBPM` `AddSCROLL` `RandomRate` `EnvironmentMode` `JudgeGood` `JudgeOk` `JudgeBad` `JudgeOffset` `RollSpeed`）も入れる（旧版の `TaikojiroEnvironmentFlag` は読み替える）。途中で Esc で抜けた演奏と、最初から最後までオート演奏だった演奏は保存しない。保存したことは結果画面の下に出す
+    - `/SaveReplay 名前`：最後の演奏データに名前を付けて `Replays\名前.tmgreplay` に残す（名前を省くと「曲名 日時」。同じ名前があれば上書きしない）
+    - `/Record`：**最後の演奏データを書き出す**。`/Record 名前` で名前を付けて残した演奏データを書き出す（`.tmgreplay` のファイルをウィンドウや exe にドロップしても同じ）。書き出すときは、譜面を演奏したときと同じコース・同じ乱数の種で読み直し、解析・判定に効く設定を一時的に演奏したときの値にして（書き出しが終わる・やめると元に戻す）、記録した出来事を同じ時刻に起こす。判定・分岐・スコアが演奏どおりに再現され、書き出しの終わりに、曲が終わった時点の成績が演奏と同じだったかを表示する。譜面ファイルが演奏したときから変わっていれば注意を出す
+    - `/Record auto`：次の演奏を**オート演奏でその場で書き出す**（実時間を待たない。演奏はしない）。`/Record off` で予約を取り消す。譜面制作モードでは録画しない（予約は次の普通の演奏まで残る）
+    - 起動時の引数: `TaikoManyGimmicks.exe --record 譜面.tja`（オート演奏で書き出す）、`TaikoManyGimmicks.exe 演奏データ.tmgreplay`（その演奏データを書き出す）
+    - 書き出し: 1 フレームずつ「時刻を決める → その時刻までゲーム処理を進める（実時間 0.5ms ごと。記録した入力はその時刻ちょうど）→ 演奏画面を描く → 画面を読み取って ffmpeg の標準入力へ送る」を繰り返す。画面の読み取りは GPU に頼むだけで待たず、3 フレーム後に受け取る（その間に次のフレームを描く。受け渡しのバッファは使い回し、画素は R, G, B のまま `rgb0` として送る。`gfx::AsyncCapture`）。画面には最後に描いたフレームと進み具合・**生成 FPS**（直近 0.5 秒と平均。動画の何倍の速さで作れているかも）を出し、Esc で中止できる（書きかけのファイルは消す）。書き終えたら、かかった時間と平均の生成 FPS も表示する
+    - 音声は**曲＋叩いた音**: 曲・効果音は鳴らさずに、鳴らしたはずの時刻を記録し（効果音は `Skin::PlaySe` が `SeLog` に記録する）、最後に DxLib のソフトサウンドで読んだ波形を混ぜて WAV にする。再生速度（`SongPlaySpeed`）・音量（`SONGVOL` / `SEVOL` / `SongVolume` / `SEVolume`）・効果音を同時に鳴らせる数はゲームと同じにし、大きすぎるところだけをなめらかに抑える。映像（一時ファイル .mkv）と音声を ffmpeg でまとめて出力する
+    - 設定（config.json / `/` コマンド / コンフィグ画面）: `FfmpegPath`（ffmpeg の exe かそのフォルダ。空なら PATH の ffmpeg）、`RecordFolder`（既定 `Recordings`）、`RecordFps`（既定 60）、**`RecordEncoder`**（映像のエンコーダ。既定 `Auto`：この環境で使えるもののうち速いもの（NVIDIA・Intel・AMD の GPU の H.264、無ければ `libx264`）。使えるかは、録画の前とコンフィグ画面の ▼ を開いたときに、ffmpeg で小さな画を試しにエンコードして調べる（`Record/VideoEncoders`）。`h264_nvenc`・`hevc_nvenc`・`h264_qsv` などの名前も書ける。`vulkan_h264` は ffmpeg ではなく Vulkan Video で H.264 にする（`Record/VulkanVideoEncoder`。引数は `-qp 28 -g 120 -quality 0`。音声とまとめるときだけ ffmpeg を使う。速いが、同じ大きさなら NVENC のほうがきれい））、`RecordEncoderArgs`（既定 `Auto`：エンコーダごとのおすすめ。例：`libx264` は `-preset veryfast -crf 18 -pix_fmt yuv420p`、`h264_nvenc` は `-preset p4 -rc vbr -cq 26 -b:v 0 -pix_fmt yuv420p`。コンフィグ画面の ▼ でエンコーダを選び直すと `Auto` に戻す。前の既定値（`libx264` と `-preset veryfast -crf 18 -pix_fmt yuv420p`）のままの設定は、読み込むときに両方 `Auto` にする）、`RecordAudioEncoder`（既定 `aac`）、`RecordAudioArgs`（既定 `-b:a 192k`）、`RecordExtension`（既定 `mp4`）。ffmpeg のエンコードのログ（起動したコマンド・入出力の形式・エンコーダの設定・最後の集計・警告・エラー）は、録画ごとに動画と同じ名前の `<曲名> <日時>.ffmpeg.log` に書き、失敗したときはその最後の数行を表示する。結果（保存先・演奏と同じ成績だったか・失敗の理由）は保存先の `record.log` にも 1 行ずつ残す
+    - 確認: 115 秒の譜面を 36 秒、38.6 万ノーツの重い譜面（4 分 29 秒）を読み込み込みで 88 秒で書き出せた（1280×720・60fps・libx264）。曲の位置が譜面の時刻どおりで、最初から最後までずれないこと（再生速度 1.5 倍でも）、ノーツの無いところでは曲だけになり（差 -36dB）叩いた音が入っていることを、出力を波形で比べて確かめた。実際にキーを送って遊び（TJA・TMG のギミック譜面。同時押しと、途中でのオート演奏の切り替え 2 回を含む）、`/SaveReplay` で残した演奏データを `/Record` で書き出した結果が演奏と同じ成績（良・可・不可・連打・スコア）になることを確かめた（生成は平均 250～300fps）。書き出しの前に `SongPlaySpeed` を変えておいても演奏したときの速さで書き出され、終わると元の値に戻ることも確かめた。読み込んだ譜面が演奏データと違う（ファイルか乱数の種が違う）ときは書き出さない。Esc で中止すると一時ファイルが残らないこと、エンコーダの名前を間違えると ffmpeg のエラー（Encoder not found）が理由として出ることも確かめた
+  - **同時押しが効かなかった**のを直した：今の入力は「押した瞬間」のティックでしか分からないのに、1 ティックに 1 つの打面しか判定していなかった。押した打面をすべて、旧実装と同じ順（割り当て番号ごとに 左ドン・右ドン・左カ・右カ）で判定する
+  - **加算スコア・判定文字の動き**：旧実装は動いている区間でしか値を更新しなかったので、描くタイミングが区間の端からずれると途中の値（半透明・途中の位置）のまま残っていた。経過時間だけで値を決めるようにした（加算スコアは右から滑り込み、少し止まって、スコア欄へ下りながら消える）
+  - **カリングの自己確認**（`Render/CullCheck`、設定 `DebugCullCheck`）：毎フレーム、候補に入らなかったノーツにも描画と同じ判定をかけ、描かれる（TMG の小節線は画面に映る）のに漏れたノーツを数えて `CullCheck.log` に書く。描くかどうかの判定は描画ループと共通の関数（`PlanTjaNote` / `PlanTmgNote`）にした。画面に映るかは、描く形（ノーツの四角・小節線の太い線・連打の胴体）と画面の重なりで調べる（`NoteRenderer::Footprint`）。`x64/Debug/Songs` の全 20 譜面を、オートと「叩かない（ノーツが判定枠を過ぎて流れていく）」の両方で最後まで動かし、漏れは 0 だった
+  - **曲と演奏のタイマーのずれの補正**（`Play/SongSync`、設定 `SongSyncThreshold`。既定 10ms、0 で無効）：演奏中、曲の再生位置（`BlankTime` + 再生位置 / 周波数）と演奏の時計を 100ms ごとに比べ、実時間で設定値以上ずれたら**曲の再生位置を時計に合わせる**（時計を戻すと判定済みのノーツと食い違い、進めるとノーツを飛ばすので、時計は動かさない）。合わせた直後 500ms は測らない。デバッグ表示にずれと合わせた回数を出す。普段のずれは ±5ms 以内（再生位置の細かさ）だった
+  - **起動時の引数で譜面を開く**：exe のアイコンに譜面をドロップする（引数に譜面のパスを渡す）と、ウィンドウへのドロップと同じく鬼のコースで読み込む
+  - **config.ini の空の値**：値が空の行を「INT32_MAX」として読んでいたため、空の文字列の設定（`FfmpegPath:` など）が `2147483647` になっていた。数値・真偽値だけ従来どおりにし、文字列は空のまま読む
+  - **画面座標のコメント**：画面座標はトップダウン（左上が (0, 0)、右下が (1, 1)、y は下へ増える）なので、それに合わせてコメントを直した（上の「方針」も参照）。向きを取り違えていたもの（加算スコアは「上へ」ではなくスコア欄へ下りながら消える、難しい段への分岐は新しい段が上から下りてくる、TJA→TMG 変換の虚部は画面の y と同じ向き）を直し、「上側/下側の爆発」は重ねる順（奥/手前）だと分かる書き方にした
+- 第 5 段階の追加 (9):
+  - **文字コードの判定を TITLE ヘッダーから**行うようにした（上の「文字コード」を参照）
+  - **NOTESPAWN で消える小節線・ノーツが判定枠を数 px 過ぎてから消えていた**のを直した（例: 小節の頭の小節線と最初のノーツに `#NOTESPAWN(2,0)`＝判定の時刻で消す、が付いている譜面）。カリングではなく、表示・非表示を決める時刻と位置を決める時刻の違いだった: 消すかどうかはゲーム処理の時刻（`chart.NowTime`）で、位置は描画の時刻（`NoteClock`。フレーム単位にそろえて `FastDrawRate` 分を足した時刻）で決めていたので、描画の時刻のほうが少し進んでいるフレームでは「判定枠を過ぎた位置に描かれるのにまだ消えていない」ことがあった（旧実装も同じ作り）。表示だけに効く出来事（**NOTESPAWN** の表示・非表示、**SUDDEN** の出現・動き出し）は位置と同じ描画の時刻で決めるようにした（`NoteTimeline::UpdateTja/UpdateTmg(drawMs)`）。SUDDEN の動き出しで位置が一瞬跳ぶことも無くなる。成績・分岐に効くもの（ゴーゴー・LEVELHOLD・BPM）、JPOSSCROLL、GRADATION（JUDGEDELAY を動かしうる）は今までどおりゲーム処理の時刻のまま。録画の書き出しでは 2 つの時刻は同じなので、書き出しの結果は変わらない
+    - 確認: 修正前は小節線が判定枠の中心を 0.2～3px 過ぎた位置まで描かれてから消えていた。修正後は最後に描かれる位置がすべて判定枠の中心より手前（0.1～4.3px 手前）になった（序盤 16 秒の小節線 18 本を記録して確かめた）。新旧の判定・進行・演出状態の比較（描画の時刻＝ゲーム処理の時刻として）とカリングの確認も通った
+  - **`JiroBPMDelayFlag`（太鼓さん次郎の BPMCHANGE によるズレの再現）を作り直し、`TaikojiroEnvironmentFlag`（太鼓さん次郎の環境の再現）に改名した**（`TjaChartParser::ApplyJiroBpmDelay`。第 6 段階で `EnvironmentMode = Taikojiro` に変えた）。旧名の別名は置かない（config.ini の `JiroBPMDelayFlag` は読まれず、オフになる）。旧実装は「小節の中に BPMCHANGE があるか」を数える旗を持っていたが、条件が `>= 0`（常に真）になっていたため、オンにすると BPMCHANGE の有無に関係なく**全小節**の長さをミリ秒未満で切り捨てていた（BPMCHANGE の無い譜面もずれ、小節の数だけずれがたまる）
+    - 次郎 Ver.2.92 の検証記事（[太鼓さん次郎 Ver.2.92 の内部仕様雑記](https://note.com/lime_5137/n/n672c0a41495d)）によると、次郎は #BPMCHANGE のたびに「BPMCHANGE が掛かった最初の 1 小節の長さ」と「次の BPMCHANGE までの残りの小節をまとめた長さ」を、それぞれミリ秒未満を切り捨てて計算しているらしい（1 回につき 0～2ms 早くなる。記事の例: BPM220・BPMCHANGE 2 回・各 4 小節 → (1090 + 3272) × 2 = 8724ms。正しくは 8727.27ms。記事も「要確認」としている）
+    - これに合わせて、BPMCHANGE が掛かった位置から区間を始め、最初のかたまり（BPMCHANGE が小節の頭なら 1 小節、小節の途中ならそこから小節の終わりまで）を置き終えたところでその長さの端数を、次の区間が始まるところで残りのかたまりの長さの合計の端数を、それぞれ以降の時刻から引く（直前のノーツの間隔も合わせて縮める）。小節の途中の BPMCHANGE もその位置で区切るので、1 小節に何回も BPMCHANGE がある譜面（ソフランなど）ではそのたびにずれる。最初の BPMCHANGE より前はずらさない。譜面分岐では分岐の始まりの状態に戻してから各分岐を読む
+    - 確認: 記事の例の譜面で、2 つ目の区間の始まりまで 4362ms、3 つ目の BPMCHANGE まで 8724ms と記事の値に一致した。BPMCHANGE の無い譜面はずれない。小節の途中の BPMCHANGE・分岐の中の BPMCHANGE でも、ノーツの時刻と間隔のつながりが崩れないことを確かめた。オフのときの解析結果は `x64/Debug/Songs` の全譜面で前と同じ
+  - `TaikojiroEnvironmentFlag` では、太鼓さん次郎が**秒数を小数点以下 3 桁（10 進。1ms）までしか持てない**ことも再現する（`TjaChartParser::JiroSeconds`。4 桁目から下を 0 の方へ切り捨てる）。対象は秒数で書くヘッダの `OFFSET:` と `#DELAY`（と、下のノーツの時刻）。10 進では 3 桁に収まる値（1.001 など）が 2 進の誤差で 1.0009999… になっても 1.001 のまま扱う。秒数ではない値（`BPM:` `#BPMCHANGE` `#SCROLL` `#MEASURE` `#BRANCHSTART` の条件値）は切り捨てない（次郎でも 3 桁に限られない）
+    - 確認: `BPM:150.0009` `OFFSET:-0.0016` `#BPMCHANGE 133.33339` `#DELAY 0.0016` `#MEASURE 3.0001/4` の譜面で、OFFSET は -0.001・DELAY は 0.001 として、ほかはそのままの値で計算され、小節線の時刻が手計算と一致した。オフのときの解析結果は前と同じ
+  - `TaikojiroEnvironmentFlag` では、太鼓さん次郎が**時刻も秒の小数点以下 3 桁（1ms）までしか持てない**ことも再現する（`TjaChartParser::QuantizeJiroTimes`。解析の終わりに行う）
+    - 小節（小節の途中に BPMCHANGE があればそこで区切ったかたまり）の i 文字目（0 から）のノーツは、かたまりの頭から **floor(小節の時間 × (i / N))** ms に置く（N は小節の文字数。`JiroDelay::chunkSlots` で文字を数え、切り捨てる 1ms 未満をノーツごとに覚えておく）。切り捨ては 1 個ずつなので、後ろのノーツほどずれがたまることは無い（「切り捨てた間隔 × 何個目か」だと、小節の終わりから次の小節の頭までだけ間隔が広がって見える）。間隔が 1ms 未満の小節では、いくつかのノーツが同じ時刻に重なる。かたまりの頭（＝次の小節の位置）は切り捨ての影響を受けず、BPMCHANGE によるズレのとおりに決まる
+    - その上で、ノーツ・小節線・分岐の時刻を**曲の頭からの 1ms 単位**に 0 の方へ切り捨てる。原点は曲が鳴り始める時刻（`BlankTime`。演奏者の補正の `SongOffset` の分も除く）で、OFFSET はこの原点に対する値なので、次郎と同じ時刻の数え方になる。切り捨ては時刻ごとに 1 回で、切り捨てた時刻を積み上げることはしない（積み上げると記事の値からずれる）
+    - 次のノーツまでの間隔（`RelaTime`。BMSCROLL/HBSCROLL の位置に使う）は、前後のノーツの時刻を動かした差だけ直すので、時刻とのつながりは崩れない（分岐の切り替わりや DELAY のところも元のずれ方を保つ）
+    - 確認: BPM140 の 16 分（間隔 107.14ms）は 107ms と 108ms の間隔になり、小節の最後のノーツから次の小節の頭（1726ms。切り捨て前 1726.59ms）までも 107ms。`#MEASURE 1/1000`（1.7ms）の 4 個は 0・0・0・1ms、BPM240 の `#MEASURE 1/1000`（1ms）の 4 個は同じ時刻に重なり、`#MEASURE 3/1000`（5.1ms）は 0・1・2・3ms になった。小節の途中の BPMCHANGE・分岐・DELAY を含む譜面でも、すべてのノーツの時刻が曲の頭からの整数 ms になり、時刻と間隔のつながりも崩れない。記事の例は 8724ms のまま。`x64/Debug/Songs` の全 .tja でも同じことを確かめ、オフのときの解析結果は前と同じ
+  - `TaikojiroEnvironmentFlag` では、BMSCROLL/HBSCROLL の位置も太鼓さん次郎と同じく**区間ごとに画素単位で切り捨てて積み上げる**（`Chart/JiroEnvironment.h`、`TjaChartParser::MeasureJiroScrollSegments`、`NoteTimeline::RebuildBmTime`、`PlayField::NoteOffsets`）。太鼓さん次郎は論理画面（幅 512px。1 小節 = 420px）の上で、BPMCHANGE で区切った区間ごとに長さ（区間の時間 ms × BPM × 420 / 240000 × そのノーツのスクロール）を 0 の方へ切り捨てて足していく。譜面はこのずれが溜まった状態で作られているので、切り捨てないと逆走式ダミーなどの位置がずれる
+    - 区間の途中（最後の区切りからノーツまで、今いる区間の進んだ分）は切り捨てない。区切りは BPMCHANGE（同じ BPM への変更も区切りになる）。負の長さの区間は 0 の方へ（-0.105px → 0px）。逆走の往復（+BPM で進んで -BPM で戻る）は、行きも帰りも正の長さとして足す。スクロールは区間のものではなく、位置を求めるノーツ自身のものを区間ごとに掛けてから切り捨てる
+    - BMTime の作り直し（今の BPM で流れたとした場合の時刻。毎フレーム）を `PlayingRenderer` から `NoteTimeline::RebuildBmTime` に移し、その中で「通過したノーツ（積み上げの起点）からノーツまでの間にある区切りで終わる区間の切り捨てのずれ」を求める。ずれはノーツのスクロールで変わるので、使ったスクロールの値ごとに区切りごとのずれの累積を作っておき、差を引くだけにしている（BPMCHANGE 6431 個の譜面でも数万個の数値）
+    - 確かめ方: 太鼓さん次郎 Ver.2.92 を実際に動かし、区間の数・長さ・スクロールを変えた検証用の譜面でノーツの間隔を測った（1/48 小節 8.75px × 24 区間: 区切りが BPMCHANGE なら 297px = 105 + 24 × 8、区切りが無ければ 315px のまま。極小の小節 100 個: 135px。1 小節の中の 7・13 文字目: 61・113px。BPM100 の 1/7 小節（342ms）: 59.85px → 59px。負の区間: 0px。スクロール 2・1.3: 区間ごとに 17.22 → 17px・11.19 → 11px。途中の区間だけスクロール 2: 影響なし）
+    - **正の `#DELAY` は停止**（`JiroEnvironment::ScrollDelay` / `StopTime`）：BMSCROLL/HBSCROLL では、正の DELAY は距離にも区間の長さにも入らず、DELAY を持つノーツ（DELAY の直前のノーツ）が判定枠を過ぎてから DELAY の間、後ろのノーツが止まる（`NoteTimeline::RebuildBmTime` で鎖の起点の時刻を今の時刻に合わせる）。負の DELAY は今までどおり距離に入る。DELAY は区間の区切りにはならない
+      - 確かめた方法: 1/8 小節おきのノーツの間に DELAY 0.25 → 間隔は 52.5px のまま、DELAY -0.1 → 31.5px。47ms × 2 の区間 12 個の真ん中に DELAY +0.01 → 333px、-0.01 → 309px（太鼓さん次郎と一致）
+    - **命令の行の文字数の制限**：太鼓さん次郎は `#BPMCHANGE`・`#MEASURE` の行を先頭の 18 文字まで（`#DELAY` は 16 文字まで）しか読まない（`#MEASURE -2/2000000`（19 文字）は `-2/200000` として効く。`JiroEnvironment::CommandLineChars`・`DelayLineChars`）。引数の先頭の数を読み、数の後ろは見ない・読めなければ無視する。次郎で作った譜面は、この読み方で見え方を合わせてあるので再現する
+    - 確認: 逆走式ダミーのあるギミック譜面で、譜面の後ろにある逆走式ダミーの位置を太鼓さん次郎と比べた（0.25 倍速で録画し、同じ譜面時刻のコマで比べた。太鼓さん次郎はノーツを判定より約 14ms 遅れて描くので、その分ずらして比べた）。前半（250 コマ）は二乗平均で 0.8 論理 px、後半の判定枠から広がっていくノーツ（スクロール 426〜1707 なので距離の誤差が数百倍になる）は 6 個のうち 4 個が 2 論理 px 以内、2 個が約 7 論理 px 左。DELAY の扱いを直す前は、後半のノーツは 1700〜7000 論理 px 右（画面の外）にあった。オフのときは前と同じ
+  - **HBSCROLL の逆走式ダミーの表示がたまに崩れていた**のを直した。BMSCROLL/HBSCROLL のノーツの位置は「通過したら自分の BPM で流れる」(BMFlag)・「逆走区間の前に戻ってくるノーツを先に出す」(BpmSpawnFlag)・今の BPM で決まるが、これらはゲーム処理の時刻で、位置は描画の時刻で決めていた（旧実装も同じ）。逆走式ダミーのように BPM が極端（60000 BPM など）だと 1ms の違いで位置が何小節分も変わるので、2 つの時刻が少しずれたフレームではノーツがとんでもない位置に描かれていた。これらは位置にしか効かないので、描画の時刻で時刻の順に決めるようにした（`NoteTimeline::UpdateBmScroll`。今の BPM・HiSpeed・歌詞も描画の時刻）。判定・成績は変わらない
+    - 確認: `x64/Debug/Songs/gimmicks` の HBSCROLL の 13 譜面で、ゲーム処理の時刻を描画の時刻から ±3ms ずらしながら 1 フレームずつ位置を求めて、ずらさない場合と比べた。修正前は 1 曲あたり 2～30 フレームでノーツが最大 2000 小節分ずれた位置に描かれていたが、修正後はすべての譜面で 0 フレームになった。ゲーム処理の間隔を 0.2ms ごととランダム（0.5～17ms）にして比べても、表示の状態は変わらないことも確かめた（処理の順番による違いは無い）
+- **分割画像の隣のコマの画素が混ざっていた**のを直した（`TextureSheet::Load`）。スキンの分割画像（ノーツ・数字・爆発など）は `LoadDivGraph` で読んでいたので、各コマが 1 枚のテクスチャに隙間なく並んだ一部になっていた。バイリニア（`DX_DRAWMODE_BILINEAR`）で拡大縮小・小数座標・連打の胴体の引き伸ばしをすると、コマの縁の画素を補間するときに隣のコマの画素まで読んでしまい、ノーツの縁に隣のコマの色が混ざっていた（旧実装も同じ）。連打を長く引き伸ばすと、混ざる範囲も「半画素 × 倍率」に広がるので、胴体の両端が数十 px にわたって半透明になっていた
+  - 2 コマ以上の画像は、**コマの周りに 2px の余白を付けて並べ直した画像**（`TextureSheet::atlas`。`MakeScreen`）を作り、各コマをその一部（`DerivationGraph`）にする。余白にはコマの縁の列・行（四隅は角の画素）を引き伸ばして描くので、補間で縁の外側を読んでも、1 枚だけの画像を描いたときと同じ縁になる。余白は描く範囲には入らない（各コマの大きさ・位置は今までどおり）。補間で読むのは縁の外側 1 画素までなので 2px で足りる（DxLib の 2D の描画はミップマップを使わない）。各コマは 1 枚のテクスチャを共有するので、続けて描くと DxLib がまとめて描ける（コマごとに別の画像にするより速い）。1 コマの画像は今までどおりファイルから読む
+  - 並べ直す画像には、元の画像を `LoadGraph` で読んで `DrawRectGraph` / `DrawRectExtendGraph` で描く。描くときは `DX_BLENDMODE_SRCCOLOR`（アルファも含めて元の値で上書き。`NOBLEND` でもアルファ付きの画像はアルファブレンドになり、半透明の画素の色とアルファが 2 乗されてしまう）・補間なし・アルファテストなし（透明な画素の色もそのまま）。透過色の扱いは `LoadGraph` のとおりで `LoadDivGraph` と同じ
+  - `MakeScreen` の画像はデバイスロスト（フルスクリーンとの切り替え・GPU のリセットなど）で中身が消えるので、**`GraphRestorer`**（`Dx/GraphRestorer`）に描き直す手順を登録する。DxLib の `SetRestoreGraphCallback` は引数の無い関数を 1 つしか登録できないので、手順を `GraphRestorer` に集め、1 つの関数からすべて呼ぶ。登録は `GraphRestorer::Registration`（破棄すると登録が外れる。描き直す画像と一緒に持ち、画像より後に宣言する）。呼ぶ順番は登録した順（`std::map` に番号で持つ。読み込み画面の回転する連打ノーツはノーツの各コマを使って描くので、コマの後に描き直す必要がある）。描き直す手順はゲームの描画の途中で呼ばれるので、描画の設定（描画先・ブレンド・補間・明るさ・アルファテスト）は `DrawSettingsScope` で覚えて戻す
+  - 復元の関数から `GraphRestorer` へは、DxLib のメインウィンドウのプロパティ（`SetPropW` / `GetPropW`）に持たせたアドレスでたどる。静的変数・グローバル変数は使わないが、実質的にはメインウィンドウに結び付いた共有の状態（ウィンドウ 1 つにつき `GraphRestorer` は 1 つ）。`GameContext::graphs` が持ち、`DxLib_Init` の後に `Install`、破棄するときに外す。読み込み画面の回転する連打ノーツ（`ChartLoadScene::spinner_`。`MakeScreen` に 1 回描いて使い回す）も登録して描き直す
+  - スキンを読む前に描画先を裏画面にする（`Application::Initialize`）。`DxLib_Init` 直後の描画先は表画面で、表画面から描画先を切り替えると画面の更新を待つため、並べ直す画像 1 枚ごとに 5～7ms かかっていた
+  - 確認: 各コマを別々の不透明な単色にした note.png のスキンで、同じ場面を可逆圧縮で書き出して比べた。`LoadDivGraph` ではノーツの縁の 1 列が隣のコマの色と混ざっていた（例: 黄のコマの縁が黄 51%・紫 49%）が、修正後は 609 画素すべてがそのコマの色だけになった。Default スキンの分割画像 20 枚を並べ直した画像は、コマは元の画像と、余白はコマの縁の画素と RGBA まですべて一致した。全体を別の色で塗りつぶしてから描き直すと、すべての画素が元に戻り、描画の設定も呼ぶ前に戻った。`#SCROLL 12` の 2 小節の連打で、修正前は胴体の尻尾側の端が約 45px にわたって半透明（背景が透ける）だったが、修正後は不透明になった。Default スキンの分割画像の読み込みは `LoadDivGraph` 77ms に対して 91ms。本物のデバイスロスト（フルスクリーンとの切り替え）は画面の解像度が変わるので試していない（`SetGraphMode` で画面を作り直すと `MakeScreen` の中身は消えるが、DxLib は復元の関数を呼ばなかった。既定では画面モードの変更でグラフィックスの仕組みごと作り直す〈`SetChangeScreenModeGraphicsSystemResetFlag`〉ため、デバイスロストとは別の扱いらしい。このゲームは起動後に画面モードを変えない）
+- **連打の尻尾の手前に 0～1px の筋（隙間のような線）が見えていた**のを直した（`NoteRenderer::DrawRoll`、読み込み画面の回転する連打ノーツも同じ）。尻尾の画像は平らな辺のすぐ外側にアンチエイリアスの半透明の画素（アルファ 1・5 の黒）があり、胴体の後に尻尾を描いていたので、それが胴体の上に乗って 1 列だけ約 2% 暗くなっていた。描く順番を尻尾 → 胴体 → 頭にした（胴体は尻尾の中心より 2px 先まで伸びているので、尻尾の平らな辺の縁は胴体の下に隠れる）
+  - 確認: 連打の尻尾のつなぎ目の列が、修正前は周りより暗かった（255 → 250）が、修正後は周りと同じになった
+- **風船に重なった小節線**：風船を叩いている間（判定枠に留まっている間）も、小節線はそのノーツ本来の位置を流れていく
+- **デバッグ表示**：タイトル画面のスキン情報と、FPS・TPS の表示を、デバッグ表示（`DebugScreen`）のときだけ右上に出すようにした
+- **文字入力の Esc**：入力欄を Esc で取り消せるようにした（`MakeKeyInput` の CancelValidFlag を有効にした）
+- **TJA → TMG 変換**（`TjaToTmgConverter`）を作り直した。旧 C# 版 `Main.cs` が .tja の追加命令をどう読んでいたかをそのまま再現する:
+  - 引数は「命令名の後の空白 1 つを除いて ' ' で区切る（空の要素も残す）」「数値に読めなければ 0」（C# の `float.TryParse` と同じ）
+  - `#SCROLL` の複素数・極座標は旧版と同じ計算で実部・虚部にしてから `#SCROLL(実部, 虚部)` にする
+  - `#GRADATION start 秒 type1 type2` → 変化前の命令 → `#GRADATION end` → 変化後の命令 → ノーツ を、次のノーツの時刻の「秒」前から変化する `#GRADATION(Set, …)` `#SCROLL(前~後)` … `#GRADATION(Start)` にする。start 側で設定していない種類の命令は end 側でも普通に設定される（旧版と同じ）。`#GRADATION init` は `#GRADATION(End)` に加えて、旧版どおり変化前の値に戻す命令を足す
+  - 譜面分岐で旧版が戻さなかった値（JUDGEDELAY・SIZE・COLOR・ANGLE）は、`#E`/`#M` の後に前の分岐の終わりの値を設定する命令を足す
+  - `#JPOSSCROLL` の向き（0 以外は右）、`#SUDDEN`（出現時間 0 のときだけ無効）、`default` の大文字小文字を旧版に合わせた。`#ROTATE` は .tmg に無いのでコメントにする
+  - 旧変換の不具合（`#GRADATION end` の後の値が揃わないと以降の行を全部消していた、start と end の間の他の命令を消していた、`1+i` のように虚部の数字が無いと変換後に読めなかった など）は作り直しで無くなった
+  - 旧版の `#DELAY (秒)` 形式（時刻を壊すだけだった）は無視する。`#LYRIC` の `,` は .tmg では区切りになるため、その後ろは表示されない
+- **内部の時刻を ms から秒にした**（上の「方針」を参照）。.tmgreplay は版 2（時刻が秒）で書き、版 1（時刻が ms）も読める。デバッグ表示の処理時間・曲のずれは ms のまま表示する
+  - 確認: ギミックの多い 4 譜面（太鼓さん次郎の再現のものを含む）をオート演奏で可逆圧縮の動画に書き出し、ms のときの動画とコマごとに比べた。ノーツの位置は同じで、違いはオート演奏が叩く瞬間が 1 ティック（0.5ms）前後することによる演出のずれだけ（ノーツの時刻が書き出しのコマの時刻とちょうど同じとき、ms では等しく、秒では 2 進の丸めでわずかに前になる）。最終成績は 3 譜面で同じ。版 1 の演奏データ（281 打）を書き出すと演奏と同じ成績になった
+  - 1 譜面だけ最終成績が変わった（620 → 617 コンボ）。この譜面は `#MEASURE 1/99999999999999`（約 2e-14 秒）のような極小の差でノーツの順番を決めつつ、`#DELAY -200000` で時刻が一度 -20 万秒まで振れるため、その間の double の精度（約 3e-11 秒）より細かい差は ms でも秒でも丸め誤差になり、同じ時刻のノーツの前後が入れ替わる。ms のときの結果もたまたまのもの。分岐の確定を時刻で区切る今の方式は大次郎（群ごとに確定する）とも違うので、大次郎の環境の再現で扱う（第 8 段階: .tja の時刻を補償つきの和にし、大次郎モードでは選んだ分岐の音符を後の分岐で消さないようにして、参考動画と同じ 620 コンボになった）
+
+**第 6 段階で変えた点**
+
+- **DxLib をやめ、Windows でも SDL2 の互換レイヤー（`dxsdl/`）を使う**（第 7 段階で、SDL3 を直接包んだ `src/Sdl/` に置き換えた）。ミドルウェアを OS ごとに分けないため。ビルドは CMake に一本化し、`TaikoManyGimmicks.Refactored.vcxproj`（.filters / .user）と `packages.config` を削除して、`TaikoManyGimmicks.slnx` からも外した（元の版の vcxproj と DxLib の NuGet パッケージはそのまま）。32 bit（Win32）の構成は用意していない
+- **設定を config.json の 1 つにまとめた**（`Config/SettingsFile`。nlohmann::json で読み書きする）。`"Config"` が旧 config.ini、`"KeyConfig"` が旧 keyconfig.ini の内容（打面のキーは 16 個までの配列 (割り当てた分だけ。設定画面の ＋ で足し、外すと詰める)、ショートカットは数）。項目の名前・検証・既定値は今までと同じで、書き出す並びも同じ。// と /* */ のコメントを書ける。真偽値・数は JSON の型で書くが、読むときは文字列（`"30"` など）も受け付ける
+  - config.json が無ければ、旧 config.ini と keyconfig.ini を読んで（あれば）config.json を作る。旧ファイルは消さない
+  - config.json が JSON として読めなければ、既定の設定で起動してメッセージを出し、ファイルは書き換えない（第 7 段階で変更: 読める所まで読み、上書きする前に `config.json.bak` へ写しを残す。B-08）
+- **`TaikojiroEnvironmentFlag` を `EnvironmentMode` にした**（`GameEnvironment`: `None` / `Taikojiro` / `Taikodaijiro` / `TJAPlayer`。1 つだけ選ぶ。既定は `None`）。`Taikojiro` は今までの `TaikojiroEnvironmentFlag = true` と同じ動き、`None` は `false` と同じ動き。`Taikodaijiro` と `TJAPlayer` の再現はまだ無く、今は `None` と同じ動き（環境ごとの動きは `config.Reproduces(GameEnvironment::…)` で分ける）。旧 config.ini の `TaikojiroEnvironmentFlag` と、旧版の演奏データ（.tmgreplay の `Setting TaikojiroEnvironmentFlag=…`）は読み替える
+- **譜面の数式を `../math_expr_jit_cpp`（math_expr）のインタプリタで評価する**（`Util/Formula`）。書き方は今までと同じにするため、math_expr に次を足した: `%`・`^`（`operator%` / `operator^` の名前で登録した関数を呼ぶ）、単項の `+`（符号の連続は再帰せずに数える）、`Math.sin` のようなドットを含む名前、`+ - * /` を登録した関数で置き換える仕組み（`operator+` など。登録が無ければ今までどおり組み込みの計算で、JIT もそのまま）。Formula は、今までと同じ名前の関数・定数と、途中の値が数でない（無限大・NaN）か 0 で割ったらエラーにする演算子を登録する。math_expr の階乗（`x!`）は今までの書き方に無いので使えないようにしている
+  - 確認: 旧 Formula と新しい Formula に、手で選んだ式と、乱数で作った 100 万個の式（関数・定数・演算子・符号・括弧の組み合わせ）を与え、値（ビット単位）とエラーになるかどうかが全部一致した
+
+**第 7 段階で変えた点**（2026-11-17）
+
+- **SDL3 を直接包んだ `src/Sdl/` に移した**（上の「ビルドと SDL3 のラッパー」）。`dxsdl/`（DxLib の互換レイヤー）と `src/Dx/`（DxLib のハンドルの持ち主クラス・`GraphRestorer`）は削除し、`TextureSheet` は `Render/` に移した。描画は SDL_GPU（Direct3D 12 / Vulkan）、時刻は `std::chrono`
+- **設定画面を作り直した**（`Scenes/ConfigScene`）。設定の定義は `GameConfig::Settings()` の 1 つの表にまとめ、設定画面と「/」コマンドの両方がそれを使う（`App/SettingActions`）。ページはゲーム・判定・音・表示・スキン・録画・その他・キー・ショートカット（譜面エディターの設定 EditorFont・EditorFontSize は出さない。エディターのプリファレンスと「/」コマンドで変える）。変えた値はすぐ反映して config.json に保存する。**譜面のフォルダ（SongFolders）**は ▼ のプルダウンで、足してあるフォルダを外し（無いフォルダには「(ありません)」）、「＋ フォルダを選んで足す…」で OS のフォルダを選ぶ窓から足し（ゲームのフォルダの中なら相対パスで。`sys::PickFolder`）、「↻ 曲の一覧を読み直す」も選べる。曲の一覧は、設定画面にいる間は読み直さず、閉じるときに 1 回読み直す。一覧の送り（ホイール・↑↓・PageUp など）はなめらかに動き（出している位置を送った位置へ寄せる。当たり判定も同じ位置）、上・下にまだ項目があるときは、その端をぼかし、背景には奥ほどゆっくり動く輪の模様（ページ・一覧の送り・マウスに合わせて動く。行・左の欄は少し透かす）。キーのページの打面の名前（左ドンなど）も訳す。**叩いたノーツを飛ばす**（HitNoteDisplay）：叩いたノーツが魂ゲージへ飛んでいくのを見せるか（旧スキンの `SKIN_PLAYING_HITNOTE` の `displayflag`。スキンに書いてあっても読まない）
+- **ショートカットキーを設定できるようにした**（KeyConfig の `…Input`。Shift・Ctrl との組み合わせも書ける）
+- **録画は映像と音声を別のスレッドで作り、最後に 1 つにまとめる**（`Record/RecordSession`）。取り消すとすぐ戻る
+- **外部コマンドはシェルを通さずに起動する**（`Util/ChildProcess`。引数の配列）
+- **math_expr は再帰しない作りにした**（解析・評価・破棄・JIT）。引数は 512 個まで
+- **数の読み書きはロケールに依らない `Util/NumberParse`**（`std::from_chars` / `std::to_chars`）
+- そのほか `bug.md` の不具合（演奏・譜面・設定・曲・スキンなど）を直した
+
+**EnvironmentMode の再現**（2026-11-17）
+
+- .tja を読んで演奏するときだけ効く。読み込みでは `config.Reproduces(GameEnvironment::…)`、演奏中は `ChartData::Environment` で分ける
+- `TJAPlayer`: 虚部の向き（`TjaChartParser::Scroll`）、小節線の回転（`NoteSprite::barlineTheta`）、通過後の HB/BMSCROLL（`NoteTimeline::RebuildBmTime`・`PlayField::NotePosition`）、JPOSSCROLL のデルタタイム（`NoteTimeline::UpdateTja`）、SUDDEN の虚部（`PlayField::NoteOffsets`）
+- `Taikodaijiro`: 重なりの組を読み込みで作り（`TjaChartParser::BuildDaijiroSlots`・`ChartData::DaijiroSlots`）、描画で見えているものを決める（`PlayingRenderer::UpdateDaijiroOverlap`）。分岐は `#BRANCHSTART` の直前の小節線で書かれた順に決め、確定はその `#BRANCHSTART` に書かれたノーツについてだけ行う（開始より前のダミーも含めて `BranchDirector::SettleDaijiroGroup`）。値と決まりは `Chart/DaijiroEnvironment.h`
+
+## 検証
+
+第 7 段階:
+- Linux（Ubuntu 24.04、GCC 13。描画は Vulkan（lavapipe））と Windows（MinGW-w64 GCC 13 のクロスビルドを Windows 上で実行。描画は Direct3D 12 と Vulkan の両方）でビルドし、どちらも警告・エラーなし。MSVC でのビルドはしていない
+- SDL3 のラッパーの試験プログラムで、同じ絵が Linux（Vulkan）・Windows（Direct3D 12・Vulkan）で描けること（Direct3D 12 と Vulkan の画面は画素単位でほぼ一致）、音の読み込み・ストリーミング・取りやめ・読めないときの動きを確かめた
+- Linux と Windows で起動し、演奏（オート）→ リザルトまで画面を保存して確かめた。新しい設定画面での操作と config.json への保存も確かめた
+- 本物の ffmpeg での録画はしていない（この環境に ffmpeg が無いため。引数・流れ・取り消しは偽の ffmpeg で確かめた）
+
+第 6 段階:
+- Linux（Ubuntu 24.04、GCC 13、システムの SDL2・FreeType）と Windows（MinGW-w64 GCC 13 のクロスビルド。SDL2・FreeType は CMake が取ってきてビルド）でビルドし、どちらも警告・エラーなし。MSVC でのビルドはしていない（この環境に無いため）
+- Linux（WSLg）と Windows で起動し、タイトル → 選曲 → 演奏（オート）→ リザルトまで画面を保存して確かめた。Windows では GPU で 165 fps、日本語のフォント（MS ゴシック）も出ることを確かめた
+- config.json: 旧 config.ini・keyconfig.ini からの移行（`TaikojiroEnvironmentFlag` の読み替えを含む）、無効な値の無視、文字列の数、コメント、BOM、日本語の値、壊れた JSON を書き換えないこと、書き出して読み直すと同じになることを、Linux と Windows で確かめた
+- `/EnvironmentMode` の Tab 補完と、変えたときに config.json に保存されることを確かめた
+- math_expr: 付属のセルフテスト（JIT とインタプリタの比較 600 件）と、`%`・`^` と演算子の置き換えを JIT とインタプリタの両方で確かめた
+
+第 2～第 4 段階（疑似マルチスレッド、/ コマンド、挙動修正、FBS 選曲画面、UTF-8 化、マウス操作、DxLib ラッパー、パーサーの作り直し、飛んでいくノーツなど）はビルドまでの確認です。実行しての動作確認はしていません。
+- マニフェストが exe に埋め込まれていること（`activeCodePage` = UTF-8）は確認済み
+
+- Debug/Release × x64/Win32 のビルドで警告・エラーなし（警告レベル 3）
+- obj ファイルのシンボルを調べ、自作コード由来のグローバル変数・関数内 static・グローバル関数（`WinMain` を除く）が無いことを確認した
+- 第 1 段階の時点で、元版と新版を同じキー操作で動かし、画面を比較した（タイトル → 選曲 → 難易度 → オート演奏 → デバッグ表示 → 終了）
+  - TJA の実曲: 同じ画面になった（コンボ数・デバッグ表示の値も一致）
+  - TMG のギミック譜面（複素数/極座標スクロール、GRADATION、SIZE/COLOR/ANGLE/ALPHA、JUDGEDELAY、DUMMY、NOTESPAWN、HISPEED、JPOSSCROLL、RESETCOMMAND、数式）: 同時刻で魂ゲージ・成績・描画が一致した
+- TJA→TMG 変換は、変換処理だけを取り出したテストプログラムで、GRADATION・複素数/極座標 SCROLL・譜面分岐・JPOSSCROLL などを含む .tja を変換し、出力が旧版の解釈と一致することを確認した（ゲーム上での動作は未確認）
+- 未検証: 譜面制作モード、キーコンフィグ画面での変更、譜面分岐を含む譜面

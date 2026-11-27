@@ -1,0 +1,1172 @@
+﻿// 譜面エディター: エクスプローラー (譜面のフォルダのファイル) とインスペクター (カーソルの近くの命令)
+#include "Editor/ChartEditor.h"
+#include "App/GameContext.h"
+#include "Editor/ChartEditorUi.h"
+#include "Util/Text.h"
+#include "Chart/ChartSource.h"
+#include "Chart/ChartTemplate.h"
+#include "Editor/CommandHelp.h"
+#include "Editor/NoteLocator.h"
+#include "Sdl/System.h"
+#include "Util/FileIo.h"
+
+#if TMG_EDITOR
+#include "Editor/EditorKeys.h"
+#include <imgui.h>
+#include <cwctype>
+#include <misc/cpp/imgui_stdlib.h>
+#include <TextEditor.h>
+
+namespace tmg {
+
+namespace {
+
+// エクスプローラーのファイルの種類 (拡張子。小文字。1: 譜面・2: 音・3: 画像・4: 文。ほかは 5: そのほか)
+class FileKind {
+public:
+	const wchar_t* extension;
+	int kind;
+};
+constexpr FileKind kFileKinds[] = {
+	{ L".tja", 1 }, { L".tmg", 1 },
+	{ L".ogg", 2 }, { L".wav", 2 }, { L".mp3", 2 }, { L".flac", 2 }, { L".opus", 2 },
+	{ L".png", 3 }, { L".jpg", 3 }, { L".jpeg", 3 }, { L".bmp", 3 }, { L".webp", 3 },
+	{ L".txt", 4 }, { L".lua", 4 }, { L".json", 4 }, { L".md", 4 }, { L".ini", 4 }, { L".csv", 4 }, { L".xml", 4 }, { L".yaml", 4 }, { L".yml", 4 }, { L".log", 4 }, { L".cfg", 4 },
+};
+constexpr int kTextKind = 4, kOtherKind = 5;
+constexpr ImVec4 kKindColors[] = {
+	ImVec4(0.86f, 0.80f, 0.55f, 1), // フォルダ
+	ImVec4(0.61f, 0.86f, 1.00f, 1), // 譜面
+	ImVec4(0.78f, 0.62f, 1.00f, 1), // 音
+	ImVec4(0.55f, 0.85f, 0.60f, 1), // 画像
+	ImVec4(0.85f, 0.85f, 0.85f, 1), // 文
+	ImVec4(0.60f, 0.60f, 0.60f, 1), // そのほか
+};
+
+int KindOf(const std::filesystem::path& path) {
+	std::wstring extension = path.extension().wstring();
+	for (wchar_t& c : extension) { c = (wchar_t)std::towlower(c); }
+	for (const FileKind& kind : kFileKinds) {
+		if (extension == kind.extension) { return kind.kind; }
+	}
+	return kOtherKind;
+}
+
+// 命令の引数の名前と、選ぶもの (引数ごと)。名前は訳す文
+class ArgumentSpec {
+public:
+	const char* label;
+	std::vector<const char*> choices; // (空なら自由に書く)
+};
+// 命令の引数の並び (count: 引数の数。first: 1 つ目の引数 (種類)。合うものが無ければ空)
+std::vector<ArgumentSpec> ArgumentsOf(std::string_view name, size_t count, std::string_view first, bool tmg) {
+	using A = ArgumentSpec;
+	const std::vector<const char*> easeModes(std::begin(Easing::ModeNames), std::end(Easing::ModeNames));
+	const std::vector<const char*> easeCurves(std::begin(Easing::CurveNames), std::end(Easing::CurveNames));
+	if (name == "#SCROLL" && tmg) {
+		if (count == 2) { return { A{ TrKey("実部"), {} }, A{ TrKey("虚部 (上が正)"), {} } }; }
+		if (count == 3) { return { A{ TrKey("半径"), {} }, A{ TrKey("分割数"), {} }, A{ TrKey("角度"), {} } }; }
+	}
+	if (name == "#JUDGEDELAY") {
+		std::vector<A> args{ A{ TrKey("種類"), { "Init", "Sec", "Pos", "Sec_Pos" } } };
+		if (first == "Sec" || first == "1") { args.push_back(A{ TrKey("秒"), {} }); }
+		if (first == "Pos" || first == "2") { args.insert(args.end(), { A{ "X", {} }, A{ "Y", {} } }); }
+		if (first == "Sec_Pos" || first == "3") { args.insert(args.end(), { A{ TrKey("秒"), {} }, A{ "X", {} }, A{ "Y", {} } }); }
+		return args;
+	}
+	if (name == "#GRADATION") {
+		if (first == "Set") { return { A{ TrKey("操作"), { "Set", "Start", "End" } }, A{ TrKey("進み方"), easeModes }, A{ TrKey("曲線"), easeCurves }, A{ TrKey("始める秒数"), {} }, A{ TrKey("掛ける秒数"), {} } }; }
+		return { A{ TrKey("操作"), { "Set", "Start", "End" } } };
+	}
+	if (name == "#NOTESPAWN") {
+		if (first == "Init" || first == "0") { return { A{ TrKey("種類"), { "Init", "Spawn", "Vanish" } } }; }
+		return { A{ TrKey("種類"), { "Init", "Spawn", "Vanish" } }, A{ TrKey("秒"), {} } };
+	}
+	if (name == "#SUDDEN") { return { A{ TrKey("出る (秒前)"), {} }, A{ TrKey("動き出す (秒前)"), {} } }; }
+	if (name == "#JPOSSCROLL") {
+		if (tmg) { return { A{ TrKey("秒"), {} }, A{ "X", {} }, A{ "Y", {} } }; }
+		return { A{ TrKey("秒"), {} }, A{ TrKey("距離"), {} }, A{ TrKey("向き (0 左・1 右)"), { "0", "1" } } };
+	}
+	if (name == "#BRANCHSTART") { return { A{ TrKey("条件"), { "p", "r", "s" } }, A{ TrKey("玄人"), {} }, A{ TrKey("達人"), {} } }; }
+	if (name == "#COLOR") { return { A{ "R", {} }, A{ "G", {} }, A{ "B", {} } }; }
+	if (name == "#BARLINESIZE") { return { A{ TrKey("太さ"), {} }, A{ TrKey("長さ"), {} } }; }
+	if (name == "#VARIABLE") {
+		if (first == "Undef" || first == "0") { return { A{ TrKey("操作"), { "Define", "Write", "Undef" } }, A{ TrKey("名前"), {} } }; }
+		return { A{ TrKey("操作"), { "Define", "Write", "Undef" } }, A{ TrKey("名前"), {} }, A{ TrKey("値"), {} } };
+	}
+	if (name == "#FUNCTION") { return { A{ TrKey("操作"), { "Define", "Undef" } }, A{ TrKey("定義"), {} }, A{ TrKey("式"), {} } }; }
+	return {};
+}
+
+// 引数を取らない命令 (値の欄を出さない)
+bool TakesNoArgument(std::string_view name) {
+	const CommandHelp* help = CommandHelp::Find(name);
+	return help != nullptr && help->noArgument;
+}
+
+// 引数の文を分ける (.tmg・TJA の #BRANCHSTART: 括弧の外の ','。TJA の #SUDDEN・#JPOSSCROLL: 空白)。separator に区切りを返す
+std::vector<std::string> SplitArguments(const std::string& value, bool spaces, std::string& separator) {
+	std::vector<std::string> args;
+	if (spaces) {
+		separator = " ";
+		std::string current;
+		for (char c : value) {
+			if (c == ' ' || c == '\t') {
+				if (!current.empty()) { args.push_back(current); }
+				current.clear();
+			}
+			else { current += c; }
+		}
+		if (!current.empty()) { args.push_back(current); }
+		return args;
+	}
+	separator = ", ";
+	int depth = 0;
+	bool quoted = false;
+	std::string current;
+	for (char c : value) {
+		if (c == '"') { quoted = !quoted; }
+		if (!quoted && c == '(') { ++depth; }
+		if (!quoted && c == ')') { --depth; }
+		if (!quoted && depth == 0 && c == ',') {
+			args.push_back(Text::Trim(current));
+			current.clear();
+			continue;
+		}
+		current += c;
+	}
+	args.push_back(Text::Trim(current));
+	return args;
+}
+
+// 命令の行を、名前・値 (TJA は名前の後ろ、TMG は括弧の中)・値の前と後ろに分ける。命令でなければ false
+class CommandLine {
+public:
+	std::string name;   // #BPMCHANGE など
+	std::string value;
+	std::string before; // 値の前 (名前と空白か "(")
+	std::string after;  // 値の後ろ (")" とコメント)
+
+	bool Parse(const std::string& line) {
+		size_t p = 0;
+		while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) { ++p; }
+		if (p >= line.size() || line[p] != '#') { return false; }
+		size_t q = p + 1;
+		while (q < line.size() && (std::isalnum((unsigned char)line[q]) != 0 || line[q] == '_')) { ++q; }
+		name = line.substr(p, q - p);
+		const size_t comment = (std::min)(line.find("//", q), line.size());
+		size_t v = q;
+		while (v < comment && (line[v] == ' ' || line[v] == '\t')) { ++v; }
+		if (v < comment && line[v] == '(') {
+			// TMG: 括弧の中 (最後の ')' まで)
+			const size_t close = line.rfind(')', comment == line.size() ? std::string::npos : comment);
+			const size_t end = close != std::string::npos && close > v ? close : comment;
+			before = line.substr(0, v + 1);
+			value = line.substr(v + 1, end - v - 1);
+			after = line.substr(end);
+			return true;
+		}
+		size_t end = comment;
+		while (end > v && (line[end - 1] == ' ' || line[end - 1] == '\t')) { --end; }
+		before = v > q ? line.substr(0, v) : line.substr(0, q) + " ";
+		value = line.substr(v, end - v);
+		after = line.substr(end);
+		return true;
+	}
+};
+
+} // namespace
+
+// ------------------------------------------------------------
+// エクスプローラー
+// ------------------------------------------------------------
+
+const std::vector<ChartEditor::FolderEntry>& ChartEditor::FolderEntries(const std::string& path) {
+	if (auto it = folders_.find(path); it != folders_.end()) { return it->second; }
+	std::vector<FolderEntry> entries;
+	std::error_code error;
+	for (auto it = std::filesystem::directory_iterator(Encoding::ToPath(path), std::filesystem::directory_options::skip_permission_denied, error);
+		!error && it != std::filesystem::directory_iterator(); it.increment(error)) {
+		FolderEntry entry;
+		entry.folder = it->is_directory(error);
+		entry.kind = entry.folder ? 0 : KindOf(it->path());
+		if (entry.kind < 0) { continue; }
+		entry.name = Encoding::FromPath(it->path().filename());
+		entry.path = Encoding::FromPath(it->path());
+		entries.push_back(std::move(entry));
+	}
+	std::sort(entries.begin(), entries.end(), [](const FolderEntry& a, const FolderEntry& b) {
+		if (a.folder != b.folder) { return a.folder; }
+		return a.name < b.name;
+	});
+	return folders_.emplace(path, std::move(entries)).first->second;
+}
+
+void ChartEditor::DrawFolder(const std::string& path, int depth) {
+	const Document* active = ActiveDocument();
+	// 開いているファイルのフォルダ (上のフォルダへ移ったときに、そこまでのフォルダを初めから開いておく)
+	const std::string fileFolder = Encoding::FromPath(Encoding::ToPath(explorerFile_).parent_path());
+	for (const FolderEntry& entry : FolderEntries(path)) {
+		ImGui::PushStyleColor(ImGuiCol_Text, kKindColors[(size_t)entry.kind]);
+		if (entry.folder) {
+			const size_t length = entry.path.size();
+			const bool onPath = fileFolder.starts_with(entry.path) && (fileFolder.size() == length || fileFolder[length] == '/' || fileFolder[length] == '\\');
+			if (onPath) { ImGui::SetNextItemOpen(true, ImGuiCond_Once); }
+			const ImGuiTreeNodeFlags folderFlags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth |
+				(explorerSelected_ == entry.path ? ImGuiTreeNodeFlags_Selected : 0);
+			const bool open = ImGui::TreeNodeEx((entry.name + "###" + entry.path).c_str(), folderFlags);
+			ImGui::PopStyleColor();
+			ExplorerEntryItem(entry.path, path, true);
+			if (open) {
+				if (depth < 8) { DrawFolder(entry.path, depth + 1); }
+				ImGui::TreePop();
+			}
+			continue;
+		}
+		ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+		if ((active != nullptr && active->path == entry.path) || explorerSelected_ == entry.path) { flags |= ImGuiTreeNodeFlags_Selected; }
+		ImGui::TreeNodeEx((entry.name + "###" + entry.path).c_str(), flags);
+		ImGui::PopStyleColor();
+		const bool rowHovered = ImGui::IsItemHovered();
+		ExplorerEntryItem(entry.path, path, false);
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+			const bool text = entry.kind == 1 || entry.kind == kTextKind;
+			ImGui::SetTooltip("%s", (entry.path + "\n" + ctx_.lang.Tr(text ? "ダブルクリックでテキストのタブに開く" : "ダブルクリックで、OS の既定のアプリで開く")).c_str());
+		}
+		// ダブルクリック: 譜面・文はテキストのタブに、ほかは OS の既定のアプリで開く
+		if (rowHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+			if (entry.kind == 1 || entry.kind == kTextKind) {
+				std::string error;
+				if (OpenDocument(entry.path, true, error) == nullptr) { SetStatus(error, true); }
+			}
+			else { sys::OpenWithDefaultApp(entry.path); }
+		}
+		// 右クリック: テキストのタブに開く・ゲームで読み込む (演奏画面で、この譜面に切り替える)・同じフォルダに新しく作る
+		if (ImGui::BeginPopupContextItem(("##menu:" + entry.path).c_str())) {
+			if (entry.kind == 1 || entry.kind == kTextKind) {
+				if (ImGui::MenuItem(EditorUi::Label(ctx_.lang.Tr("テキストのタブに開く"), "openTab").c_str())) {
+					std::string error;
+					if (OpenDocument(entry.path, true, error) == nullptr) { SetStatus(error, true); }
+				}
+			}
+			if (ImGui::MenuItem(EditorUi::Label(ctx_.lang.Tr("既定のアプリで開く"), "openDefault").c_str())) { sys::OpenWithDefaultApp(entry.path); }
+			if (entry.kind == 1) {
+				if (ImGui::MenuItem(EditorUi::Label(ctx_.lang.Tr("この譜面を読み込む"), "loadChart").c_str())) {
+					if (TransformHasChanges()) {
+						SetStatus(ctx_.lang.Tr("トランスフォームで変えた値があります。適用するか元に戻してから、ほかの譜面を読み込んでください"), true);
+					}
+					else {
+						loadRequest_ = entry.path;
+						SetStatus(ctx_.lang.Format("{0} を読み込みます", entry.name));
+					}
+				}
+				ImGui::Separator();
+			}
+			EntryMenuItems(entry.path, path, false);
+			ImGui::EndPopup();
+		}
+	}
+}
+
+void ChartEditor::DrawExplorerPanel() {
+	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Explorer).c_str(), &panelOpen_[(size_t)Panel::Explorer])) {
+		ImGui::End();
+		return;
+	}
+	const Localization& lang = ctx_.lang;
+	// 開いているファイル (選んでいるタブ。無ければ読み込んでいる譜面) と同じフォルダを出す。タブを選び直したら、そのファイルのフォルダに移る
+	const Document* active = ActiveDocument();
+	const std::string& file = active != nullptr ? active->path : ctx_.session.chart.SourcePath;
+	if (file.empty()) {
+		ImGui::TextDisabled("%s", lang.Tr("ファイルを開いていません").c_str());
+		ImGui::End();
+		return;
+	}
+	const std::string fileFolder = Encoding::FromPath(Encoding::ToPath(file).parent_path());
+	if (file != explorerFile_) {
+		explorerFile_ = file;
+		explorerRoot_ = fileFolder;
+	}
+	// 上のフォルダへ・読み直す・(上へ移っているときだけ) 開いているファイルのフォルダへ戻る
+	const std::filesystem::path rootPath = Encoding::ToPath(explorerRoot_);
+	const bool hasParent = rootPath.has_parent_path() && rootPath.parent_path() != rootPath;
+	ImGui::BeginDisabled(!hasParent);
+	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("上のフォルダへ"), "up").c_str())) { explorerRoot_ = Encoding::FromPath(rootPath.parent_path()); }
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("最新の状態にする"), "refresh").c_str())) { folders_.clear(); }
+	if (explorerRoot_ != fileFolder && ImGui::SmallButton(EditorUi::Label(lang.Tr("開いているファイルのフォルダへ"), "home").c_str())) { explorerRoot_ = fileFolder; }
+	ImGui::Separator();
+	const std::string root = explorerRoot_;
+	const std::string rootName = Encoding::FromPath(Encoding::ToPath(root).filename());
+	explorerRows_.clear();
+	ImGui::PushStyleColor(ImGuiCol_Text, kKindColors[0]);
+	const bool open = ImGui::TreeNodeEx(((rootName.empty() ? root : rootName) + "###root:" + root).c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen);
+	ImGui::PopStyleColor();
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", (root + "\n" + lang.Tr("右クリックで、新しいフォルダ・ファイルを作る")).c_str()); }
+	explorerRows_.push_back(ExplorerRow{ ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y, root });
+	// (一番上のフォルダにも、ドラッグしたものを落とせる)
+	if (ImGui::BeginDragDropTarget()) {
+		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("TMG_EXPLORER_ENTRY")) {
+			explorerAction_ = ExplorerAction{ ImGui::GetIO().KeyCtrl ? ExplorerAction::Kind::Copy : ExplorerAction::Kind::Move, std::string((const char*)payload->Data), root };
+		}
+		ImGui::EndDragDropTarget();
+	}
+	if (ImGui::BeginPopupContextItem("##rootMenu")) {
+		NewEntryMenuItems(root);
+		ImGui::Separator();
+		if (ImGui::MenuItem(EditorUi::Label(lang.Tr("貼り付け"), "pasteRoot").c_str(), keys_->Name(EditorKey::Paste).c_str(), false, !explorerClip_.path.empty())) { explorerAction_ = ExplorerAction{ ExplorerAction::Kind::Paste, {}, root }; }
+		if (ImGui::MenuItem(EditorUi::Label(lang.Tr("OS のエクスプローラーで開く"), "revealRoot").c_str())) { sys::RevealInFileManager(root, false); }
+		ImGui::EndPopup();
+	}
+	if (open) {
+		DrawFolder(root, 0);
+		ImGui::TreePop();
+	}
+	// 空いた所の右クリック: 一番上のフォルダに作る・貼り付ける・OS のエクスプローラーで開く・最新の状態にする
+	if (ImGui::BeginPopupContextWindow("##explorerBlank", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+		NewEntryMenuItems(root);
+		ImGui::Separator();
+		if (ImGui::MenuItem(EditorUi::Label(lang.Tr("貼り付け"), "pasteBlank").c_str(), keys_->Name(EditorKey::Paste).c_str(), false, !explorerClip_.path.empty())) { explorerAction_ = ExplorerAction{ ExplorerAction::Kind::Paste, {}, root }; }
+		if (ImGui::MenuItem(EditorUi::Label(lang.Tr("OS のエクスプローラーで開く"), "revealBlank").c_str())) { sys::RevealInFileManager(root, false); }
+		if (ImGui::MenuItem(EditorUi::Label(lang.Tr("最新の状態にする"), "refreshBlank").c_str())) { folders_.clear(); }
+		ImGui::EndPopup();
+	}
+	// 空いた所を左クリック: 選ぶのをやめる
+	if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { explorerSelected_.clear(); }
+	// OS から持ってきたファイル: 落とす先のフォルダの行を囲む。落としたら写す
+	{
+		const ImVec2 windowMin = ImGui::GetWindowPos();
+		const ImVec2 windowMax(windowMin.x + ImGui::GetWindowWidth(), windowMin.y + ImGui::GetWindowHeight());
+		ui::SetEditorDropZone(windowMin.x, windowMin.y, windowMax.x, windowMax.y);
+		float x = 0, y = 0;
+		if (ui::EditorDragPosition(x, y) && x >= windowMin.x && x < windowMax.x && y >= windowMin.y && y < windowMax.y) {
+			const ExplorerRow* target = &explorerRows_.front();
+			for (const ExplorerRow& row : explorerRows_) {
+				if (y >= row.top && y < row.bottom) { target = &row; }
+			}
+			for (const ExplorerRow& row : explorerRows_) {
+				if (row.folder == target->folder) { ImGui::GetWindowDrawList()->AddRect(ImVec2(row.left, row.top), ImVec2(row.right, row.bottom), IM_COL32(90, 170, 255, 255), 2, 0, 2); }
+			}
+			ImGui::SetTooltip("%s", lang.Format("{0} へ写す", target->folder).c_str());
+		}
+	}
+	AcceptExplorerDrops(root);
+	ExplorerShortcuts(root);
+	RunExplorerAction();
+	DrawNewEntryPopup();
+	DrawRenamePopup();
+	DrawTrashPopup();
+	ImGui::End();
+}
+
+void ChartEditor::ExplorerEntryItem(const std::string& path, const std::string& parent, bool folder) {
+	// 選ぶ (左・右クリック)
+	if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) { explorerSelected_ = path; }
+	explorerRows_.push_back(ExplorerRow{ ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y, folder ? path : parent });
+	// 切り取ったものは薄く (名前の上に、背景の色を薄く重ねる)
+	if (explorerClip_.cut && explorerClip_.path == path) {
+		ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(30, 30, 30, 140));
+	}
+	// ドラッグで移す (Ctrl を押しながら落とすと写す)
+	if (ImGui::BeginDragDropSource()) {
+		ImGui::SetDragDropPayload("TMG_EXPLORER_ENTRY", path.c_str(), path.size() + 1);
+		ImGui::TextUnformatted(Encoding::FromPath(Encoding::ToPath(path).filename()).c_str());
+		ImGui::TextDisabled("%s", ctx_.lang.Tr("フォルダに落とすと移す (Ctrl を押しながらなら写す)").c_str());
+		ImGui::EndDragDropSource();
+	}
+	if (ImGui::BeginDragDropTarget()) {
+		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("TMG_EXPLORER_ENTRY")) {
+			explorerAction_ = ExplorerAction{ ImGui::GetIO().KeyCtrl ? ExplorerAction::Kind::Copy : ExplorerAction::Kind::Move, std::string((const char*)payload->Data), folder ? path : parent };
+		}
+		ImGui::EndDragDropTarget();
+	}
+	// 右クリック (フォルダ。ファイルは、譜面の項目を足して DrawFolder が出す)
+	if (folder && ImGui::BeginPopupContextItem(("##folderMenu:" + path).c_str())) {
+		EntryMenuItems(path, parent, true);
+		ImGui::EndPopup();
+	}
+}
+
+void ChartEditor::EntryMenuItems(const std::string& path, const std::string& parent, bool folder) {
+	const Localization& lang = ctx_.lang;
+	const std::string pasteFolder = folder ? path : parent;
+	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("切り取り"), "cutEntry").c_str(), keys_->Name(EditorKey::Cut).c_str())) { explorerClip_ = ExplorerClip{ path, true }; }
+	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("コピー"), "copyEntry").c_str(), keys_->Name(EditorKey::Copy).c_str())) { explorerClip_ = ExplorerClip{ path, false }; }
+	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("貼り付け"), "pasteEntry").c_str(), keys_->Name(EditorKey::Paste).c_str(), false, !explorerClip_.path.empty())) { explorerAction_ = ExplorerAction{ ExplorerAction::Kind::Paste, {}, pasteFolder }; }
+	ImGui::Separator();
+	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("名前を変える..."), "renameEntry").c_str(), "F2")) {
+		rename_ = RenameState{ path, Encoding::FromPath(Encoding::ToPath(path).filename()), {}, true };
+	}
+	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("ごみ箱へ移す..."), "trashEntry").c_str(), "Delete")) {
+		trashRequest_ = path;
+		trashOpenRequested_ = true;
+	}
+	ImGui::Separator();
+	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("OS のエクスプローラーで開く"), "revealEntry").c_str())) { sys::RevealInFileManager(path, true); }
+	ImGui::Separator();
+	NewEntryMenuItems(pasteFolder);
+}
+
+void ChartEditor::ExplorerShortcuts(const std::string& root) {
+	// (エクスプローラーを選んでいて、欄に入力していないとき: 選んでいるものに)
+	const ImGuiIO& io = ImGui::GetIO();
+	if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) { return; }
+	const std::string& selected = explorerSelected_;
+	std::error_code error;
+	const bool selectedFolder = !selected.empty() && std::filesystem::is_directory(Encoding::ToPath(selected), error);
+	const std::string pasteFolder = selected.empty() ? root : selectedFolder ? selected : Encoding::FromPath(Encoding::ToPath(selected).parent_path());
+	const EditorKeymap& keys = *keys_;
+	if (keys.Pressed(EditorKey::Cut) && !selected.empty()) { explorerClip_ = ExplorerClip{ selected, true }; }
+	else if (keys.Pressed(EditorKey::Copy) && !selected.empty()) { explorerClip_ = ExplorerClip{ selected, false }; }
+	else if (keys.Pressed(EditorKey::Paste) && !explorerClip_.path.empty()) { explorerAction_ = ExplorerAction{ ExplorerAction::Kind::Paste, {}, pasteFolder }; }
+	else if (keys.Pressed(EditorKey::ExplorerRename) && !selected.empty()) { rename_ = RenameState{ selected, Encoding::FromPath(Encoding::ToPath(selected).filename()), {}, true }; }
+	else if (keys.Pressed(EditorKey::ExplorerTrash) && !selected.empty()) {
+		trashRequest_ = selected;
+		trashOpenRequested_ = true;
+	}
+}
+
+void ChartEditor::RunExplorerAction() {
+	ExplorerAction action = std::move(explorerAction_);
+	explorerAction_ = ExplorerAction();
+	switch (action.kind) {
+	case ExplorerAction::Kind::Paste:
+		if (TransferEntry(explorerClip_.path, action.folder, !explorerClip_.cut) && explorerClip_.cut) { explorerClip_ = ExplorerClip(); }
+		break;
+	case ExplorerAction::Kind::Move: TransferEntry(action.path, action.folder, false); break;
+	case ExplorerAction::Kind::Copy: TransferEntry(action.path, action.folder, true); break;
+	case ExplorerAction::Kind::Trash: TrashEntry(action.path); break;
+	case ExplorerAction::Kind::None: break;
+	}
+}
+
+namespace {
+
+// 比べるためのパス (絶対パスにして、. と .. を除く。選曲画面の譜面は相対パス、落とした譜面は絶対パスなので、そろえてから比べる)
+std::filesystem::path ComparablePath(const std::filesystem::path& path) {
+	std::error_code error;
+	const std::filesystem::path full = std::filesystem::absolute(path, error);
+	return (error ? path : full).lexically_normal();
+}
+
+// パスの 1 段の名前が同じか (Windows は大文字小文字を区別しない)
+bool SameName(const std::filesystem::path& a, const std::filesystem::path& b) {
+#ifdef _WIN32
+	const std::wstring& x = a.native();
+	const std::wstring& y = b.native();
+	return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](wchar_t p, wchar_t q) { return std::towlower(p) == std::towlower(q); });
+#else
+	return a == b;
+#endif
+}
+
+// path が folder そのものか、その中か
+bool PathWithin(const std::filesystem::path& path, const std::filesystem::path& folder) {
+	const std::filesystem::path a = ComparablePath(path), b = ComparablePath(folder);
+	auto ai = a.begin();
+	for (auto bi = b.begin(); bi != b.end(); ++bi, ++ai) {
+		if (bi->empty()) { continue; } // (終わりの区切り)
+		if (ai == a.end() || !SameName(*ai, *bi)) { return false; }
+	}
+	return true;
+}
+
+// フォルダ・ファイルの名前に使えるか (使えなければ error に理由)
+bool CheckEntryName(const std::string& name, const Localization& lang, std::string& error) {
+	if (name.empty() || name == "." || name == ".." || name.find_first_of("\\/:*?\"<>|") != std::string::npos) {
+		error = lang.Tr("名前に使えない文字があります (\\ / : * ? \" < > | は使えません)");
+		return false;
+	}
+	return true;
+}
+
+// folder の中の、name と同じ名前が無い名前 (あれば「名前 (2).拡張子」「名前 (3)」…)
+std::filesystem::path FreeName(const std::filesystem::path& folder, const std::filesystem::path& name) {
+	std::error_code error;
+	std::filesystem::path target = folder / name;
+	for (int n = 2; std::filesystem::exists(target, error) && n < 1000; ++n) {
+		target = folder / (name.stem().native() + std::filesystem::path(" (" + std::to_string(n) + ")").native() + name.extension().native());
+	}
+	return target;
+}
+
+} // namespace
+
+bool ChartEditor::EntryLocked(const std::string& path, std::string& reason) const {
+	const Localization& lang = ctx_.lang;
+	const std::filesystem::path target = Encoding::ToPath(path);
+	if (!ctx_.session.chart.SourcePath.empty() && PathWithin(Encoding::ToPath(ctx_.session.chart.SourcePath), target)) {
+		reason = lang.Tr("読み込んでいる譜面は、移す・名前を変える・ごみ箱へ移すことができません (別の譜面を読み込んでから)");
+		return true;
+	}
+	for (const auto& doc : docs_) {
+		if (doc->dirty && PathWithin(Encoding::ToPath(doc->path), target)) {
+			reason = lang.Format("{0} に未保存の変更があります (保存するか、タブを閉じてから)", EditorUi::FileNameOf(doc->path));
+			return true;
+		}
+	}
+	return false;
+}
+
+void ChartEditor::RepointDocuments(const std::string& from, const std::string& to) {
+	const std::filesystem::path source = ComparablePath(Encoding::ToPath(from)), destination = Encoding::ToPath(to);
+	for (auto& doc : docs_) {
+		const std::filesystem::path current = ComparablePath(Encoding::ToPath(doc->path));
+		if (!PathWithin(current, source)) { continue; }
+		const std::filesystem::path relative = current.lexically_relative(source);
+		doc->path = Encoding::FromPath(relative == "." ? destination : destination / relative); // ("." はそのものを移した)
+	}
+}
+
+bool ChartEditor::TransferEntry(const std::string& from, const std::string& folder, bool copy) {
+	const Localization& lang = ctx_.lang;
+	const std::filesystem::path source = Encoding::ToPath(from), destinationFolder = Encoding::ToPath(folder);
+	std::error_code error;
+	if (from.empty() || !std::filesystem::exists(source, error)) {
+		SetStatus(lang.Tr("移す・写すものが見つかりません"), true);
+		return false;
+	}
+	if (PathWithin(destinationFolder, source)) {
+		if (!copy && source.lexically_normal().parent_path() == destinationFolder.lexically_normal()) { return false; } // (同じフォルダ: 何もしない)
+		SetStatus(lang.Tr("フォルダを、そのフォルダの中へは移せません"), true);
+		return false;
+	}
+	if (!copy && source.lexically_normal().parent_path() == destinationFolder.lexically_normal()) { return false; } // (同じフォルダ: 何もしない)
+	std::string reason;
+	if (!copy && EntryLocked(from, reason)) {
+		SetStatus(reason, true);
+		return false;
+	}
+	const std::filesystem::path target = FreeName(destinationFolder, source.filename());
+	if (copy) {
+		std::filesystem::copy(source, target, std::filesystem::copy_options::recursive, error);
+	}
+	else {
+		std::filesystem::rename(source, target, error);
+		if (error == std::errc::cross_device_link) {
+			// (ドライブが違うと rename できない: 写してから消す。ほかの失敗 (中のファイルをほかのソフトが開いているなど) では写さない:
+			//  写せても元を消し切れず、移しかけのフォルダが両方に残る)
+			error.clear();
+			std::filesystem::copy(source, target, std::filesystem::copy_options::recursive, error);
+			if (!error) { std::filesystem::remove_all(source, error); }
+			else {
+				// (写せなかった: 写しかけを片づけて、元のままにする)
+				std::error_code ignored;
+				std::filesystem::remove_all(target, ignored);
+			}
+		}
+		if (!error) { RepointDocuments(from, Encoding::FromPath(target)); }
+	}
+	folders_.clear();
+	if (error) {
+		const std::string name = Encoding::FromPath(source.filename());
+		SetStatus(copy ? lang.Format("{0} を写せませんでした ({1})", name, error.message()) : lang.Format("{0} を移せませんでした ({1})", name, error.message()), true);
+		return false;
+	}
+	explorerSelected_ = Encoding::FromPath(target);
+	const std::string name = Encoding::FromPath(source.filename()), where = Encoding::FromPath(destinationFolder);
+	SetStatus(copy ? lang.Format("{0} を {1} へ写しました", name, where) : lang.Format("{0} を {1} へ移しました", name, where));
+	return true;
+}
+
+bool ChartEditor::RenameEntry(const std::string& path, const std::string& name, std::string& error) {
+	const Localization& lang = ctx_.lang;
+	const std::string trimmed = Text::Trim(name);
+	if (!CheckEntryName(trimmed, lang, error)) { return false; }
+	std::string reason;
+	if (EntryLocked(path, reason)) {
+		error = reason;
+		return false;
+	}
+	const std::filesystem::path source = Encoding::ToPath(path);
+	const std::filesystem::path target = source.parent_path() / Encoding::ToPath(trimmed);
+	if (target == source) { return true; }
+	std::error_code code;
+	// (大文字・小文字だけを変えるときは、同じものがあることになる)
+	if (std::filesystem::exists(target, code) && !std::filesystem::equivalent(source, target, code)) {
+		error = lang.Format("{0} はもうあります", trimmed);
+		return false;
+	}
+	std::filesystem::rename(source, target, code);
+	folders_.clear();
+	if (code) {
+		error = lang.Format("名前を変えられませんでした ({0})", code.message());
+		return false;
+	}
+	RepointDocuments(path, Encoding::FromPath(target));
+	if (explorerSelected_ == path) { explorerSelected_ = Encoding::FromPath(target); }
+	if (explorerClip_.path == path) { explorerClip_.path = Encoding::FromPath(target); }
+	SetStatus(lang.Format("{0} を {1} にしました", Encoding::FromPath(source.filename()), trimmed));
+	return true;
+}
+
+bool ChartEditor::TrashEntry(const std::string& path) {
+	const Localization& lang = ctx_.lang;
+	std::string reason;
+	if (EntryLocked(path, reason)) {
+		SetStatus(reason, true);
+		return false;
+	}
+	std::string error;
+	if (!sys::MoveToTrash(path, error)) {
+		SetStatus(lang.Format("{0} をごみ箱へ移せませんでした ({1})", EditorUi::FileNameOf(path), error), true);
+		return false;
+	}
+	folders_.clear();
+	// (中のファイルを開いていたタブは閉じる。未保存の変更は無い: EntryLocked)
+	const std::filesystem::path target = Encoding::ToPath(path);
+	for (size_t i = docs_.size(); i-- > 0;) {
+		if (PathWithin(Encoding::ToPath(docs_[i]->path), target)) { CloseDocument(*docs_[i]); }
+	}
+	if (explorerSelected_ == path) { explorerSelected_.clear(); }
+	if (explorerClip_.path == path) { explorerClip_ = ExplorerClip(); }
+	SetStatus(lang.Format("{0} をごみ箱へ移しました", EditorUi::FileNameOf(path)));
+	return true;
+}
+
+// 名前を変える窓 (Enter・「変える」で変える。Esc・「やめる」でやめる)
+void ChartEditor::DrawRenamePopup() {
+	const Localization& lang = ctx_.lang;
+	RenameState& r = rename_;
+	if (r.openRequested) {
+		ImGui::OpenPopup("###renameEntry");
+		r.openRequested = false;
+	}
+	if (!ImGui::BeginPopupModal((lang.Tr("名前を変える") + "###renameEntry").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) { return; }
+	ImGui::TextDisabled("%s", r.path.c_str());
+	if (ImGui::IsWindowAppearing()) { ImGui::SetKeyboardFocusHere(); }
+	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20);
+	const bool entered = ImGui::InputText("##renameName", &r.name, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+	if (!r.error.empty()) { ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", r.error.c_str()); }
+	if (ImGui::Button(EditorUi::Label(lang.Tr("名前を変える"), "doRename").c_str()) || entered) {
+		r.error.clear();
+		if (RenameEntry(r.path, r.name, r.error)) {
+			r.path.clear();
+			ImGui::CloseCurrentPopup();
+		}
+	}
+	ImGui::SameLine();
+	if (ImGui::Button(EditorUi::Label(lang.Tr("やめる"), "cancelRename").c_str()) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+		r.path.clear();
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::EndPopup();
+}
+
+// ごみ箱へ移してよいかの確かめ
+void ChartEditor::DrawTrashPopup() {
+	const Localization& lang = ctx_.lang;
+	if (trashOpenRequested_) {
+		ImGui::OpenPopup("###trashEntry");
+		trashOpenRequested_ = false;
+	}
+	if (!ImGui::BeginPopupModal((lang.Tr("ごみ箱へ移す") + "###trashEntry").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) { return; }
+	ImGui::TextUnformatted(lang.Format("{0} をごみ箱へ移しますか？", EditorUi::FileNameOf(trashRequest_)).c_str());
+	ImGui::TextDisabled("%s", trashRequest_.c_str());
+	if (ImGui::Button(EditorUi::Label(lang.Tr("ごみ箱へ移す"), "doTrash").c_str()) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
+		explorerAction_ = ExplorerAction{ ExplorerAction::Kind::Trash, trashRequest_, {} };
+		trashRequest_.clear();
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::SameLine();
+	if (ImGui::Button(EditorUi::Label(lang.Tr("やめる"), "cancelTrash").c_str()) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+		trashRequest_.clear();
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::EndPopup();
+}
+
+void ChartEditor::AcceptExplorerDrops(const std::string& root) {
+	for (const ui::EditorDrop& drop : ui::TakeEditorDrops()) {
+		// (落とした位置の行のフォルダ。行の外なら一番上のフォルダ)
+		std::string folder = root;
+		for (const ExplorerRow& row : explorerRows_) {
+			if (drop.y >= row.top && drop.y < row.bottom) { folder = row.folder; }
+		}
+		TransferEntry(drop.path, folder, true);
+	}
+}
+
+void ChartEditor::NewEntryMenuItems(const std::string& folder) {
+	const Localization& lang = ctx_.lang;
+	const bool makeFolder = ImGui::MenuItem(EditorUi::Label(lang.Tr("新しいフォルダ..."), "newFolder").c_str());
+	const bool makeFile = ImGui::MenuItem(EditorUi::Label(lang.Tr("新しいファイル..."), "newFile").c_str());
+	if (!makeFolder && !makeFile) { return; }
+	newEntry_.folder = folder;
+	newEntry_.isFolder = makeFolder;
+	newEntry_.name = makeFolder ? lang.Tr("新しいフォルダ") : "new.tmg";
+	newEntry_.error.clear();
+	newEntry_.openRequested = true;
+}
+
+// 新しいフォルダ・ファイルの名前を入れる窓 (Enter・「作る」で作る。Esc・「やめる」でやめる)
+void ChartEditor::DrawNewEntryPopup() {
+	const Localization& lang = ctx_.lang;
+	NewEntryState& n = newEntry_;
+	if (n.openRequested) {
+		ImGui::OpenPopup("###newEntry");
+		n.openRequested = false;
+	}
+	const std::string title = (n.isFolder ? lang.Tr("新しいフォルダ") : lang.Tr("新しいファイル")) + "###newEntry";
+	if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) { return; }
+	ImGui::TextDisabled("%s", n.folder.c_str());
+	if (ImGui::IsWindowAppearing()) { ImGui::SetKeyboardFocusHere(); }
+	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20);
+	const bool entered = ImGui::InputText("##newName", &n.name, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+	if (!n.isFolder) { ImGui::TextDisabled("%s", lang.Tr("(.tmg・.tja なら、譜面のひな形を書いて作ります)").c_str()); }
+	if (!n.error.empty()) { ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", n.error.c_str()); }
+	if (ImGui::Button(EditorUi::Label(lang.Tr("作る"), "create").c_str()) || entered) {
+		if (CreateNewEntry()) {
+			n.folder.clear();
+			ImGui::CloseCurrentPopup();
+		}
+	}
+	ImGui::SameLine();
+	if (ImGui::Button(EditorUi::Label(lang.Tr("やめる"), "cancelNew").c_str()) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+		n.folder.clear();
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::EndPopup();
+}
+
+bool ChartEditor::CreateNewEntry() {
+	const Localization& lang = ctx_.lang;
+	NewEntryState& n = newEntry_;
+	const std::string name = Text::Trim(n.name);
+	if (!CheckEntryName(name, lang, n.error)) { return false; }
+	const std::filesystem::path target = Encoding::ToPath(n.folder) / Encoding::ToPath(name);
+	std::error_code error;
+	if (std::filesystem::exists(target, error)) {
+		n.error = lang.Format("{0} はもうあります", name);
+		return false;
+	}
+	if (n.isFolder) {
+		if (!std::filesystem::create_directory(target, error)) {
+			n.error = lang.Format("{0} を作れませんでした", name);
+			return false;
+		}
+	}
+	else {
+		// 譜面なら、ひな形を書く (ヘッダーを全部。TITLE はファイルの名前。UTF-8・BOM なし)
+		const auto format = ChartFormatOf(target);
+		std::string text;
+		if (format) { text = ChartTemplate::Text(*format, Encoding::FromPath(target.stem())); }
+		std::filesystem::path temp = target;
+		temp += ".tmgedit.tmp";
+		if (!FileIo::WriteFileAtomic(target, text, temp)) {
+			n.error = lang.Format("{0} を作れませんでした", name);
+			return false;
+		}
+	}
+	folders_.clear(); // (一覧を読み直す)
+	SetStatus(lang.Format("{0} を作りました", Encoding::FromPath(target)));
+	if (!n.isFolder && KindOf(target) == 1) {
+		std::string openError;
+		if (OpenDocument(Encoding::FromPath(target), true, openError) == nullptr) { SetStatus(openError, true); }
+	}
+	return true;
+}
+
+// ------------------------------------------------------------
+// インスペクター
+// ------------------------------------------------------------
+
+void ChartEditor::JumpToLine(Document& doc, int line) {
+	for (size_t i = 0; i < docs_.size(); ++i) {
+		if (docs_[i].get() == &doc) { selectDoc_ = (int)i; }
+	}
+	doc.text->SetSelection(TextEditor::Coordinates(line, 0), TextEditor::Coordinates(line, (std::numeric_limits<int>::max)()));
+	doc.text->SetCursorPosition(TextEditor::Coordinates(line, 0));
+	panelOpen_[(size_t)Panel::Text] = true; // (隠していれば出す)
+	ImGui::SetWindowFocus(EditorUi::PanelWindowName(ctx_.lang, Panel::Text).c_str());
+}
+
+void ChartEditor::JumpTextToBarline(int barline) {
+	Document* doc = ChartDocument();
+	const ChartSourceMap::Measure* measure = map_.MeasureOfBarline(barline);
+	if (doc == nullptr || measure == nullptr || !MapUsable(*doc)) {
+		SetStatus(ctx_.lang.Tr("その小節の行が分かりません (譜面のテキストを保存して読み直すと分かります)"), true);
+		return;
+	}
+	JumpToChartLine(mapSource_, measure->firstLine);
+	SetStatus(ctx_.lang.Format("小節 {0} の行 ({1} 行目) へ移りました", barline, ChartLineLabel(mapSource_, measure->firstLine)));
+}
+
+int ChartEditor::LoadedCourse() {
+	// (選んだコースが無ければ、最後に書かれたコースを読む: ChartLoader::SelectCourse)
+	const int course = loadError_.active ? loadError_.course : ctx_.session.chart.SourceCourse;
+	const Document* doc = CourseDocument();
+	if (doc == nullptr || doc->courses.empty()) { return course; }
+	const bool written = std::any_of(doc->courses.begin(), doc->courses.end(), [course](const ChartLint::Course& item) { return item.course == course; });
+	return written ? course : doc->courses.back().course;
+}
+
+const ChartLint::Course* ChartEditor::CourseOfLine(const Document& doc, int line) {
+	for (const ChartLint::Course& item : doc.courses) {
+		if (item.startLine >= 0 && line <= item.endLine) { return &item; }
+	}
+	return nullptr;
+}
+
+void ChartEditor::RequestCourse(int course, bool moveText) {
+	const Localization& lang = ctx_.lang;
+	Document* doc = CourseDocument();
+	const bool playing = ctx_.config.ChartCreateMode && ctx_.scene.Is(SceneId::Playing);
+	if (doc == nullptr || (!playing && !loadError_.active)) {
+		SetStatus(lang.Tr("難易度を選び直せるのは、譜面制作モードで譜面を開いているときだけです"), true);
+		return;
+	}
+	if (TransformHasChanges()) {
+		SetStatus(lang.Tr("トランスフォームで変えた値があります。適用するか元に戻してから、難易度を選び直してください"), true);
+		return;
+	}
+	// 保存していない変更は、保存してから読み直す (F5 と同じ)
+	if (ChartDirty() && !Save(*doc)) { return; }
+	(loadError_.active ? retryRequested_ : reloadRequested_) = true;
+	courseRequest_ = course;
+	mapStale_ = true;
+	// トランスフォームで選んでいた音符は、前の難易度のもの
+	TransformState& t = transform_;
+	t.picks.clear();
+	t.draft = TransformDraft();
+	t.undo.clear();
+	t.redo.clear();
+	FinishTransformPicks();
+	ClearScrub();
+	SetStatus(lang.Format("難易度 {0} を読み込みます", EditorUi::CourseName(course)));
+	if (!moveText) { return; }
+	// テキストのカーソルが、その難易度の外なら、#START へ (同じ難易度がいくつかあれば、読み込む一番後ろのもの)
+	const ChartLint::Course* target = nullptr;
+	for (const ChartLint::Course& item : doc->courses) {
+		if (item.course == course && item.startLine >= 0) { target = &item; }
+	}
+	if (target != nullptr && CourseOfLine(*doc, doc->text->GetCursorPosition().mLine) != target) { doc->text->SetCursorPosition(TextEditor::Coordinates(target->startLine, 0)); }
+}
+
+// 読み込んでいる難易度 (メニューバーに出す)。開くと、文に書いてある難易度から選び直せる
+void ChartEditor::DrawCourseMenu() {
+	const Localization& lang = ctx_.lang;
+	const Document* doc = CourseDocument();
+	const int loaded = LoadedCourse();
+	std::string label = EditorUi::CourseName(loaded);
+	if (doc != nullptr) {
+		for (const ChartLint::Course& item : doc->courses) {
+			if (item.course == loaded) { label = std::string(EditorUi::CourseName(loaded)) + " ★" + std::to_string(item.level); }
+		}
+	}
+	if (!ImGui::BeginMenu((lang.Format("難易度: {0}", label) + "###course").c_str(), doc != nullptr)) { return; }
+	if (doc->courses.empty()) { ImGui::TextDisabled("%s", lang.Tr("(難易度を調べています)").c_str()); }
+	for (int course = 0; course < SongData::kCourseCount; ++course) {
+		const ChartLint::Course* found = nullptr;
+		for (const ChartLint::Course& item : doc->courses) {
+			if (item.course == course) { found = &item; }
+		}
+		if (found == nullptr) { continue; }
+		const std::string name = std::string(EditorUi::CourseName(course)) + " ★" + std::to_string(found->level) + (found->startLine >= 0 ? "  " + lang.Format("({0} 行目)", found->startLine + 1) : std::string());
+		if (ImGui::MenuItem(EditorUi::Label(name, ("course" + std::to_string(course)).c_str()).c_str(), nullptr, course == loaded) && course != loaded) { RequestCourse(course, true); }
+	}
+	ImGui::EndMenu();
+}
+
+double ChartEditor::SlotTime(int barline, int slot) const {
+	const ChartData& cd = ctx_.session.chart;
+	const TransformPreview& preview = transform_.preview;
+	const ChartSourceMap::Measure* measure = (preview.active ? preview.map : map_).MeasureOfBarline(barline);
+	if (measure == nullptr) { return cd.NowTime; }
+	double time = measure->start;
+	cd.ForEachNoteList([&](const auto& notes) {
+		const NoteLocator locator = LiveLocator();
+		auto at = [&](int index, double& out) {
+			const int note = locator.NoteOf(notes, barline, index);
+			if (note >= 0) { out = notes[(size_t)note].AbsTime; }
+			return note >= 0;
+		};
+		int before = slot, after = slot + 1;
+		double from = measure->start, to = measure->end;
+		while (before > 0 && !at(before, from)) { --before; }
+		if (before == 0) { from = measure->start; }
+		if (before == slot) {
+			time = from;
+			return;
+		}
+		while (after < measure->slots && !at(after, to)) { ++after; }
+		if (after >= measure->slots) { to = measure->end; }
+		time = from + (to - from) * (slot - before) / (after - before);
+	});
+	return time;
+}
+
+void ChartEditor::SeekToTextCursor() {
+	const Localization& lang = ctx_.lang;
+	const ChartData& cd = ctx_.session.chart;
+	// (選んでいるタブが、取り込むファイルなら、そのカーソル)
+	const Document* doc = ActiveDocument() != nullptr && IsChartFile(ActiveDocument()->path) ? ActiveDocument() : ChartDocument();
+	if (!CanScrub()) {
+		SetStatus(lang.Tr("時刻を送れるのは、譜面制作モードで止めているときだけです"), true);
+		return;
+	}
+	if (doc == nullptr || !map_.Valid() || mapStale_ || reloadRequested_ || !IsChartFile(doc->path)) {
+		SetStatus(lang.Tr("カーソルの位置の時刻が分かりません (譜面のテキストを保存して読み直すと分かります)"), true);
+		return;
+	}
+	const TextEditor::Coordinates cursor = doc->text->GetCursorPosition();
+	int line = cursor.mLine;
+	size_t column = EditorUi::IndexOfColumn(doc->text->GetLineText(line), cursor.mColumn, doc->text->GetTabSize());
+	if (doc->dirty) {
+		// 保存していない変更がある: 読み込んだとき (保存した文) の行に直す (変えたところの中なら、変え始めた行)
+		const std::vector<std::string> now = doc->text->GetTextLines();
+		const std::vector<std::string> loadedLines = ChartLines::SplitText(doc->savedText);
+		auto same = [&](size_t a, size_t b) {
+			std::string_view loaded = loadedLines[b];
+			if (loaded.ends_with('\r')) { loaded.remove_suffix(1); }
+			return now[a] == loaded;
+		};
+		const size_t common = (std::min)(now.size(), loadedLines.size());
+		size_t head = 0, tail = 0;
+		while (head < common && same(head, head)) { ++head; }
+		while (tail < common - head && same(now.size() - 1 - tail, loadedLines.size() - 1 - tail)) { ++tail; }
+		if ((size_t)line >= now.size() - tail) { line += (int)loadedLines.size() - (int)now.size(); }
+		else if ((size_t)line >= head) {
+			line = (int)head;
+			column = 0;
+		}
+	}
+	int barline = 0, slot = 0;
+	if (!map_.SlotAt(mapSource_.lines, mapSource_.IndexOf(doc->path, line), column, barline, slot)) {
+		SetStatus(lang.Tr("カーソルの位置の時刻が分かりません (譜面のテキストを保存して読み直すと分かります)"), true);
+		return;
+	}
+	const double time = SlotTime(barline, slot) - cd.BlankTime;
+	ScrubTo(time);
+	panelOpen_[(size_t)Panel::Timeline] = true; // (隠していれば出す)
+	if (axisWidth_ > 0) { viewStart_ = time - axisWidth_ / pxPerSec_ * followAt_; }
+	SetStatus(lang.Format("小節 {0} の {1} 文字目 ({2} 秒) へ移りました", barline, slot + 1, EditorUi::Seconds(time)));
+}
+
+void ChartEditor::ReplaceLine(Document& doc, int line, const std::string& text) {
+	doc.text->ReplaceRange(TextEditor::Coordinates(line, 0), TextEditor::Coordinates(line, (std::numeric_limits<int>::max)()), text);
+	AfterProgrammaticEdit(doc);
+}
+
+bool ChartEditor::InspectorField(const std::string& key, const std::string& original, std::string& value) {
+	// (下書きがあれば、それを出す。元の値が変わっていたら捨てる)
+	auto it = inspectorDrafts_.find(key);
+	if (it != inspectorDrafts_.end() && it->second.original != original) {
+		inspectorDrafts_.erase(it);
+		it = inspectorDrafts_.end();
+	}
+	std::string text = it != inspectorDrafts_.end() ? it->second.text : original;
+	const bool drafted = it != inspectorDrafts_.end();
+	if (drafted) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.35f, 1.0f)); }
+	ImGui::InputText("##field", &text);
+	if (drafted) { ImGui::PopStyleColor(); }
+	const bool entered = ImGui::IsItemDeactivatedAfterEdit() && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter));
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+		ImGui::SetTooltip("%s", (drafted ? ctx_.lang.Tr("まだ書き換えていない下書きです (Enter で書き換え、Esc で元の値に戻す)") : ctx_.lang.Tr("Enter で書き換える (テキストの「元に戻す」で戻せます)")).c_str());
+	}
+	// (Esc は Dear ImGui が欄を元の文に戻す。元の値と同じなら下書きは消す)
+	if (entered || text == original) {
+		inspectorDrafts_.erase(key);
+	}
+	else {
+		inspectorDrafts_[key] = InspectorDraft{ original, text };
+	}
+	if (entered) { value = text; }
+	return entered;
+}
+
+bool ChartEditor::InspectorSetValue(Document& doc, int line, const std::string& value) {
+	CommandLine command;
+	if (line < 0 || line >= doc.text->GetTotalLines() || !command.Parse(doc.text->GetLineText(line))) { return false; }
+	ReplaceLine(doc, line, command.before + value + command.after);
+	SetStatus(ctx_.lang.Format("{0} 行目を書き換えました (Ctrl+S で保存)", line + 1));
+	return true;
+}
+
+void ChartEditor::DrawInspectorPanel() {
+	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Inspector).c_str(), &panelOpen_[(size_t)Panel::Inspector])) {
+		ImGui::End();
+		return;
+	}
+	const Localization& lang = ctx_.lang;
+	Document* doc = ActiveDocument();
+	if (doc == nullptr) {
+		ImGui::TextDisabled("%s", lang.Tr("ファイルを開いていません").c_str());
+		ImGui::End();
+		return;
+	}
+	const ChartData& cd = ctx_.session.chart;
+	const bool isChart = IsChartFile(doc->path);
+	if (ImGui::RadioButton(EditorUi::Label(lang.Tr("テキストのカーソル"), "byCursor").c_str(), !inspectorFollowsTimeline_)) { inspectorFollowsTimeline_ = false; }
+	ImGui::SameLine();
+	if (ImGui::RadioButton(EditorUi::Label(lang.Tr("今の小節"), "byBarline").c_str(), inspectorFollowsTimeline_)) { inspectorFollowsTimeline_ = true; }
+
+	// 真ん中の行
+	int center = doc->text->GetCursorPosition().mLine;
+	if (inspectorFollowsTimeline_ && isChart) {
+		// (今の小節の行が、このファイルの行なら)
+		if (const ChartSourceMap::Measure* m = map_.MeasureOfBarline(cd.BarlineIndex); m != nullptr && MapUsable(*doc) && mapSource_.FileIndex(doc->path) == mapSource_.files[(size_t)m->firstLine]) { center = mapSource_.FileLineOf(m->firstLine); }
+	}
+	const bool usable = isChart && MapUsable(*doc);
+	if (!usable) {
+		ImGui::TextColored(ImVec4(1, 0.7f, 0.4f, 1), "%s", (isChart ? lang.Tr("時刻は、保存して読み直した後に出ます") : lang.Tr("時刻は、読み込んでいる譜面のファイルだけに出ます")).c_str());
+	}
+
+	constexpr int kAround = 80; // 真ん中から前後何行の命令を出すか
+	const int first = (std::max)(0, center - kAround), last = (std::min)(doc->text->GetTotalLines() - 1, center + kAround);
+	// (出す範囲の行だけを取る。大きな譜面で、毎フレーム全部の行を写すと重い)
+	std::vector<std::string> window;
+	for (int i = first; i <= last; ++i) { window.push_back(doc->text->GetLineText(i)); }
+	auto lineAt = [&](int i) -> const std::string& { return window[(size_t)(i - first)]; };
+	const bool centerChanged = center != inspectorCenter_;
+	inspectorCenter_ = center;
+	int nearest = -1; // 真ん中の行の近くの命令の行
+	for (int i = first; i <= last; ++i) {
+		CommandLine command;
+		if (!command.Parse(lineAt(i))) { continue; }
+		if (i <= center || nearest < 0) { nearest = i; }
+	}
+
+	const ImGuiTableFlags flags = ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp;
+	// 同じ小節の命令をまとめて、左に小節を 1 回だけ出す。1 つの命令は右に 3 段で出す:
+	//   小節 N   命令文 (命令の行そのもの)
+	//            L 行目  S 秒 (クリックでテキストのその行へ)
+	//            値 (書き換える欄。引数を取らない命令は出さない)
+	if (ImGui::BeginTable("##commandsByMeasure", 2, flags)) {
+		ImGui::TableSetupScrollFreeze(0, 1);
+		ImGui::TableSetupColumn(lang.Tr("小節").c_str(), ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize(lang.Format("小節 {0}", 99999).c_str()).x);
+		ImGui::TableSetupColumn(lang.Tr("命令").c_str(), ImGuiTableColumnFlags_WidthStretch);
+		ImGui::TableHeadersRow();
+		const ImVec4 commandColor(0.77f, 0.53f, 0.75f, 1);
+		int groupBarline = std::numeric_limits<int>::min(); // (今のまとまりの小節。分からなければ -1)
+		int groups = 0;
+		for (int i = first; i <= last; ++i) {
+			CommandLine command;
+			if (!command.Parse(lineAt(i))) { continue; }
+			int barline = 0;
+			double time = 0;
+			const bool known = usable && map_.PositionOfLine(mapSource_.lines, mapSource_.IndexOf(doc->path, i), barline, time);
+			const int key = known ? barline : -1;
+			const bool groupStart = key != groupBarline;
+			if (groupStart) {
+				groupBarline = key;
+				++groups;
+			}
+			ImGui::TableNextRow();
+			ImGui::PushID(i);
+			// (まとまりごとに背景を変える。真ん中の行の近くの命令は青く)
+			ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, groups % 2 == 0 ? IM_COL32(255, 255, 255, 8) : IM_COL32(0, 0, 0, 0));
+			if (i == nearest) {
+				ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(0, 122, 204, 70));
+				if (centerChanged) { ImGui::SetScrollHereY(0.4f); }
+			}
+			// 左: 小節 (まとまりの初めだけ。クリックでその小節へ移る)
+			ImGui::TableNextColumn();
+			if (groupStart) {
+				if (known) {
+					if (ImGui::Selectable(lang.Format("小節 {0}", barline).c_str(), false)) { barMoveRequest_ = barline; }
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("クリックでその小節へ移る (譜面制作モード)").c_str()); }
+				}
+				else { ImGui::TextDisabled("%s", lang.Tr("小節 -").c_str()); }
+			}
+			// 右: 1 段目は命令文、2 段目は行と秒、3 段目は値
+			ImGui::TableNextColumn();
+			std::string text = lineAt(i);
+			const size_t start = text.find_first_not_of(" \t");
+			text = start == std::string::npos ? std::string() : text.substr(start);
+			ImGui::PushStyleColor(ImGuiCol_Text, commandColor);
+			ImGui::TextUnformatted(text.c_str());
+			ImGui::PopStyleColor();
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && ImGui::CalcTextSize(text.c_str()).x > ImGui::GetContentRegionAvail().x) { ImGui::SetTooltip("%s", text.c_str()); }
+			const std::string where = known ? lang.Format("{0} 行目   {1} 秒", i + 1, EditorUi::Short(std::round((time - cd.BlankTime) * 1000) / 1000)) : lang.Format("{0} 行目", i + 1);
+			ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+			const bool jump = ImGui::Selectable(where.c_str(), false);
+			ImGui::PopStyleColor();
+			if (jump) { JumpToLine(*doc, i); }
+			if (ImGui::BeginPopupContextItem("##lineMenu")) {
+				if (ImGui::MenuItem(EditorUi::Label(lang.Tr("テキストのその行へ"), "jumpLine").c_str())) { JumpToLine(*doc, i); }
+				if (ImGui::MenuItem(EditorUi::Label(lang.Tr("この命令の小節から再生"), "playLine").c_str(), nullptr, false, isChart)) {
+					if (ChartDirty()) { SetStatus(lang.Tr("譜面のテキストに未保存の変更があります (保存すると書き換えられます)"), true); }
+					else { RequestPlayAtLine(doc->path, i); }
+				}
+				if (ImGui::MenuItem(EditorUi::Label(lang.Tr("命令の行をコピー"), "copyLine").c_str())) { ImGui::SetClipboardText(lineAt(i).c_str()); }
+				ImGui::EndPopup();
+			}
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("クリックでその行へ (右クリックでメニュー)").c_str()); }
+			// 引数を取らない命令は、値の欄を出さない
+			if (TakesNoArgument(command.name) && Text::Trim(command.value).empty()) {
+				ImGui::PopID();
+				continue;
+			}
+			// 3 段目: 値 (引数がいくつもある命令は、引数ごとに名前の付いた欄。選ぶものはプルダウン)
+			const bool tmgLine = command.before.find('(') != std::string::npos;
+			const bool spaced = !tmgLine && (command.name == "#SUDDEN" || command.name == "#JPOSSCROLL");
+			std::string separator;
+			std::vector<std::string> args = SplitArguments(command.value, spaced, separator);
+			const std::vector<ArgumentSpec> specs = ArgumentsOf(command.name, args.size(), args.empty() ? std::string_view() : std::string_view(args[0]), tmgLine);
+			if (!tmgLine && !spaced && command.name == "#BRANCHSTART") { separator = ","; }
+			auto commit = [&](const std::string& value) {
+				if (value == command.value) { return; }
+				InspectorSetValue(*doc, i, value);
+			};
+			// (下書きの鍵: 文書・行・何番目の引数)
+			const std::string draftKey = doc->path + "#" + std::to_string(i) + "#";
+			if (specs.empty() || (specs.size() == 1 && specs[0].choices.empty())) {
+				std::string value;
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				if (InspectorField(draftKey + "value", command.value, value)) { commit(value); }
+			}
+			else {
+				// (足りない引数は空で足す。種類を変えて引数の数が変わったら、次に描くときに欄の数も変わる)
+				args.resize((std::max)(args.size(), specs.size()));
+				bool changed = false;
+				if (ImGui::BeginTable("##args", 2, ImGuiTableFlags_SizingStretchProp)) {
+					ImGui::TableSetupColumn("##argName", ImGuiTableColumnFlags_WidthFixed);
+					ImGui::TableSetupColumn("##argValue", ImGuiTableColumnFlags_WidthStretch);
+					for (size_t a = 0; a < args.size(); ++a) {
+						ImGui::PushID((int)a);
+						ImGui::TableNextRow();
+						ImGui::TableNextColumn();
+						ImGui::AlignTextToFramePadding();
+						ImGui::TextDisabled("%s", a < specs.size() ? lang.Tr(specs[a].label).c_str() : lang.Format("引数 {0}", (int)a + 1).c_str());
+						ImGui::TableNextColumn();
+						ImGui::SetNextItemWidth(-FLT_MIN);
+						// (選ぶもの。#GRADATION の進み方・曲線の並び (In~Out~In) は、文のまま書く)
+						if (a < specs.size() && !specs[a].choices.empty() && args[a].find('~') == std::string::npos) {
+							if (ImGui::BeginCombo("##arg", args[a].c_str())) {
+								for (const char* choice : specs[a].choices) {
+									if (ImGui::Selectable(choice, args[a] == choice)) {
+										args[a] = choice;
+										changed = true;
+									}
+								}
+								ImGui::EndCombo();
+							}
+						}
+						else if (std::string entered; InspectorField(draftKey + std::to_string(a), args[a], entered)) {
+							args[a] = entered;
+							changed = true;
+						}
+						ImGui::PopID();
+					}
+					ImGui::EndTable();
+				}
+				if (changed) {
+					// (末尾の空の引数は書かない)
+					while (args.size() > 1 && Text::Trim(args.back()).empty()) { args.pop_back(); }
+					std::string joined;
+					for (size_t a = 0; a < args.size(); ++a) { joined += (a > 0 ? separator : "") + args[a]; }
+					commit(joined);
+				}
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	ImGui::End();
+}
+
+} // namespace tmg
+
+#endif

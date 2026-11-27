@@ -1,0 +1,257 @@
+﻿#pragma once
+#include "Platform.h"
+#include "Chart/ChartTypes.h"
+#include "Chart/DaijiroEnvironment.h"
+#include "Config/GameConfig.h"
+#include "Core/Clock.h"
+
+namespace tmg {
+
+// 演奏中の譜面と演奏状態 (旧グローバル CD)。メンバ名は旧ソースと同じ。
+class ChartData {
+public:
+	// ---- 譜面の種類・モード ----
+	SCROLLType ScrollType = SCROLLType::Normal;
+	bool TJAChartFlag = false;
+	bool TMGChartFlag = false;
+	bool NowChartConvert = false;
+	bool ChartCreateMode = false; // 譜面制作モードで「停止中(小節送り)」のとき true
+	int BarlineIndex = 0;
+
+	// ---- 曲 ----
+	SoundData Song;
+	std::string SongPath;          // 曲のファイル (録画の音声に使う。曲なしなら空)
+	int SongVolume255 = 255;       // 曲の音量 (0..255。Sound::SetVolume255 に渡した値)
+
+	// ---- 読み込み ----
+	std::string SourcePath;        // 譜面ファイル
+	bool SourceFromDrag = false;   // ドロップ (起動時の引数) で読んだか
+	int SourceCourse = 3;          // 選んだコース (無ければ ChartLoader::SelectCourse が選び直す)
+	unsigned int ParseSeed = 0;    // 解析に使った乱数の種 (同じ種で読み直すと同じ譜面になる)
+	// 読み込めたが知らせたいこと (0.6.6α と数式の結果が違うなど。TmgChartParser::Evaluate)。多すぎる分は数だけ数える
+	static inline constexpr size_t MaxLoadWarnings = 20;
+	std::vector<std::string> LoadWarnings;
+	size_t LoadWarningCount = 0;
+
+	std::string Title;
+	bool TitleDispFlag = true;
+
+	std::string SubTitle;
+	bool SubTitleDispFlag = true;
+
+	double BlankTime = 0;
+	// 実際の再生速度 (曲の周波数を整数に丸めて変えるので、設定の SongPlaySpeed から少しずれる。ChartSetup::FinishSong)。
+	// 演奏の時計・曲の同期・録画はこちらを使う (設定の値は書き換えない)
+	double PlaySpeed = 1;
+	// .tja を読んだときの EnvironmentMode (演奏中の環境ごとの動きはこれで分ける。.tmg は None)
+	GameEnvironment Environment = GameEnvironment::None;
+	// EnvironmentMode = Taikodaijiro の重なり (DaijiroEnvironment)
+	std::vector<DaijiroSlot> DaijiroSlots;
+	std::vector<int> DaijiroMemberNotes; // 重なりに関わるノーツ (添字の小さい順。描く候補に必ず入れる)
+	// EnvironmentMode = Taikojiro で読んだ .tja: BMSCROLL/HBSCROLL の位置を、太鼓さん次郎と同じく区間ごとに px で切り捨てる (JiroEnvironment)
+	bool JiroScrollRounding = false;
+	std::vector<JiroScrollStop> JiroScrollStops; // 譜面に書かれた順
+
+	// ---- ゴーゴータイム ----
+	bool GOGOFlag = false;
+
+	// ---- 譜面分岐 ----
+	BranchType NowBranchFlag = BranchType::Null;
+	int BranchRevision = 0; // 分岐が決まる (ノーツの IsBranch が書き換わる) たびに増える (NoteIndex が分岐ごとの一覧を作り直す)
+	ABranchType NowBranchAnimation = ABranchType::Null;
+	int DaijiroAnimationGroup = -1; // 太鼓さん大次郎の再現: 今の段の切り替えのアニメーションを始めた #BRANCHSTART の添字 (TJANoteData::BranchGroup)
+	bool LevelHold = false;
+	long BranchScore = 0;
+	long BranchGood = 0;
+	long BranchOk = 0;
+	long BranchBad = 0;
+	long BranchRoll = 0;
+	double BranchRate = 0;
+
+	// ---- 成績 ----
+	long Score = 0;
+	long Good = 0;
+	long Ok = 0;
+	long Bad = 0;
+	long Combo = 0;
+	long Roll = 0;
+	double Rate = 0;
+
+	int AddScore = 0;
+
+	long SoulMaxProgress = 0;
+	long SoulProgress = 0;
+	int SoulAddProgress = 135;
+	double SoulGainRate = 1;       // 魂ゲージの増え方の倍率 (TOTAL: の百分率 / 100。減り方には掛けない)
+	// 良 1 回で増える量 (可はこの半分)
+	int SoulGain() const { return (int)std::llround(SoulAddProgress * SoulGainRate); }
+
+	long HitNote = 0;
+	long BranchHitNote = 0;
+
+	// ---- 進行状態 ----
+	int NowActiveRollNum = 0;
+	int NowActiveBalloonNum = 0;
+
+	double WaitRollTime = 0;
+
+	ChartClock NowClock;   // 演奏の時計 (演奏を始めた時点から。旧 GetNowTime)
+	double NowTime = 0;    // 曲頭からの現在時刻 (秒)
+
+	double NowBPM = 0;
+
+	double NowHiSpeed = 0;
+
+	int NowLyricIndex = 0; // 今の歌詞 (Lyrics の添字)
+
+	double Note_addx = 0; // JPOSSCROLL による判定枠の移動量
+	double Note_addy = 0;
+
+	// ---- 譜面本体 ----
+	std::vector<TJANoteData> TJANoteDatas;
+	std::vector<TMGNoteData> TMGNoteDatas;
+
+	std::vector<BarlineData> BarlineDatas;
+
+	std::vector<BranchData> BranchDatas;
+
+	// 歌詞の一覧。ノーツは添字 (LyricIndex) だけを持つ。0 番は「歌詞なし」
+	std::vector<std::string> Lyrics{ std::string() };
+
+	// text を歌詞の一覧に加えて添字を返す (空なら 0。直前と同じならそれを使う)
+	int AddLyric(const std::string& text) {
+		if (text.empty()) { return 0; }
+		if (Lyrics.size() > 1 && Lyrics.back() == text) { return (int)Lyrics.size() - 1; }
+		Lyrics.push_back(text);
+		return (int)Lyrics.size() - 1;
+	}
+	const std::string& LyricText(int index) const {
+		return index > 0 && index < (int)Lyrics.size() ? Lyrics[index] : Lyrics.front();
+	}
+	const std::string& NowLyric() const { return LyricText(NowLyricIndex); }
+
+	// 分岐の切り替えの動きの進み具合 (切り替わってから since 秒。動き出す前は負、終わると 1 を越える)
+	double BranchMotionProgress(double since) const {
+		const bool daijiro = Environment == GameEnvironment::Taikodaijiro && TJAChartFlag;
+		return daijiro ? (since - DaijiroEnvironment::BranchAnimationDelay) / DaijiroEnvironment::BranchAnimationDuration : since / 0.1;
+	}
+
+	// 初期状態に戻す。ノーツなどの配列は中身だけ捨てて確保済みの領域を残す
+	// (譜面を読み込むたびに大きな配列を解放・確保し直すと、メモリが断片化するため)
+	void Reset() {
+		auto tja = std::move(TJANoteDatas);
+		auto tmg = std::move(TMGNoteDatas);
+		auto bars = std::move(BarlineDatas);
+		auto branches = std::move(BranchDatas);
+		auto lyrics = std::move(Lyrics);
+		*this = ChartData();
+		tja.clear();
+		tmg.clear();
+		bars.clear();
+		branches.clear();
+		lyrics.clear();
+		lyrics.emplace_back();
+		TJANoteDatas = std::move(tja);
+		TMGNoteDatas = std::move(tmg);
+		BarlineDatas = std::move(bars);
+		BranchDatas = std::move(branches);
+		Lyrics = std::move(lyrics);
+	}
+
+	// 譜面の中身 (ノーツ・小節線・分岐・歌詞など、譜面を読んで決まるもの) を other と入れ替える。
+	// 曲・演奏の時計と今の時刻・読み込んだファイル・表示している小節・今の分岐はそのまま (譜面エディターが、譜面制作モードの停止中に差し替える)
+	void SwapParsed(ChartData& other) {
+		std::swap(*this, other);
+		std::swap(Song, other.Song);
+		std::swap(SongPath, other.SongPath);
+		std::swap(SongVolume255, other.SongVolume255);
+		std::swap(SourcePath, other.SourcePath);
+		std::swap(SourceFromDrag, other.SourceFromDrag);
+		std::swap(SourceCourse, other.SourceCourse);
+		std::swap(ParseSeed, other.ParseSeed);
+		std::swap(ChartCreateMode, other.ChartCreateMode);
+		std::swap(BarlineIndex, other.BarlineIndex);
+		std::swap(PlaySpeed, other.PlaySpeed);
+		std::swap(NowClock, other.NowClock);
+		std::swap(NowTime, other.NowTime);
+		std::swap(NowBranchFlag, other.NowBranchFlag);
+	}
+
+	// 読み込んだ譜面の種類ごとに、そのノーツの配列で f を呼ぶ (TJA が先。旧実装の if (TJAChartFlag) …; if (TMGChartFlag) …)
+	// ノーツ型が要るときは [&]<class Note>(std::vector<Note>&) { … } のように受ける
+	template<class F>
+	void ForEachNoteList(F&& f) {
+		if (TJAChartFlag) { f(TJANoteDatas); }
+		if (TMGChartFlag) { f(TMGNoteDatas); }
+	}
+	template<class F>
+	void ForEachNoteList(F&& f) const {
+		if (TJAChartFlag) { f(TJANoteDatas); }
+		if (TMGChartFlag) { f(TMGNoteDatas); }
+	}
+
+	// 今の分岐で叩ける (表示する) ノーツか (旧実装の onBranch = IsBranch == NowBranchFlag || IsBranch == Null)
+	template<class Note>
+	bool OnPlayableBranch(const Note& note) const {
+		return note.IsBranch == NowBranchFlag || note.IsBranch == BranchType::Null;
+	}
+
+	// ノーツ型に応じた配列
+	template<class Note>
+	std::vector<Note>& Notes() {
+		if constexpr (std::is_same_v<Note, TMGNoteData>) { return TMGNoteDatas; }
+		else { return TJANoteDatas; }
+	}
+	template<class Note>
+	const std::vector<Note>& Notes() const {
+		if constexpr (std::is_same_v<Note, TMGNoteData>) { return TMGNoteDatas; }
+		else { return TJANoteDatas; }
+	}
+
+	// 音声なしの譜面を終了する時刻。末尾のノーツ・小節線を判定/表示し終える余裕を 2 秒取る。
+	// 音声がある場合の終了条件は従来どおり音源の再生完了とする。
+	double SilentEndTime() const {
+		double last = BlankTime;
+		auto advance = [&last](double t) { if (std::isfinite(t)) { last = (std::max)(last, t); } };
+		for (const auto& note : TJANoteDatas) { advance(note.AbsTime); }
+		for (const auto& note : TMGNoteDatas) { advance(note.AbsTime); }
+		for (const auto& bar : BarlineDatas) { advance(bar.AbsTime); }
+		return last + 2.0;
+	}
+
+	// 曲の前の空白を seconds だけ足したことにする (解析した後の、時刻を持つものを全部ずらす)。
+	// 解析の時刻は曲の頭 (BlankTime) からの相対で決まるので、SongBlankTime を増やして読み直したのと同じになる (ChartLoader)。
+	// 演奏中に作るもの (BMTime など) はここでは触らない
+	void ShiftTimes(double seconds) {
+		BlankTime += seconds;
+		for (auto& note : TJANoteDatas) { note.AbsTime += seconds; }
+		for (auto& note : TMGNoteDatas) { note.AbsTime += seconds; }
+		// 先頭の番兵の RelaTime は最初の時刻そのもの (TjaChartParser・TmgChartParser)
+		if (!TJANoteDatas.empty()) { TJANoteDatas[0].RelaTime += seconds; }
+		if (!TMGNoteDatas.empty()) { TMGNoteDatas[0].RelaTime += seconds; }
+		for (auto& bar : BarlineDatas) { bar.AbsTime += seconds; }
+		for (auto& branch : BranchDatas) {
+			branch.AbsTime += seconds;
+			branch.StartTime += seconds;
+		}
+		for (auto& stop : JiroScrollStops) { stop.start += seconds; }
+	}
+
+	// カーソルの小節線の時刻 (譜面制作モード)。BarlineIndex が範囲外でも読める (小節線が無ければ 0)
+	double CurrentBarlineTime() const {
+		if (BarlineDatas.empty()) { return 0; }
+		return BarlineDatas[std::clamp(BarlineIndex, 0, (int)BarlineDatas.size() - 1)].AbsTime;
+	}
+	// 魂ゲージを 0..最大 に収める (ゲーム処理 1 回ごと。SceneDirector と録画の書き出しが呼ぶ)
+	void ClampSoul() {
+		if (SoulProgress < 0) { SoulProgress = 0; }
+		if (SoulProgress > SoulMaxProgress) { SoulProgress = SoulMaxProgress; }
+	}
+
+	// BarlineIndex を小節線の範囲に収める
+	void ClampBarlineIndex() {
+		BarlineIndex = BarlineDatas.empty() ? 0 : std::clamp(BarlineIndex, 0, (int)BarlineDatas.size() - 1);
+	}
+};
+
+} // namespace tmg

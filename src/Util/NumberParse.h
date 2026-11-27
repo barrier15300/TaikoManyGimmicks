@@ -1,0 +1,131 @@
+#pragma once
+// ロケールに依存しない数の読み書き (std::from_chars / std::to_chars)。
+//   - 読み: 前後の空白を除いた全体が数でなければ失敗 (途中までの数を黙って読まない)。先頭の '+' は許す。
+//   - 部分読み (Prefix*): 先頭の数だけを読み、読んだ長さを返す ("2s" の "2" など)。
+//   - 書き: ToString は値を元に戻せる最短の表記、ToFixed は小数点以下の桁数を決めた表記。小数点は常に '.'。
+// std::stoi / std::stod / std::to_string / printf 系 / ストリームの数の変換は C ロケールに左右されるので、ゲームのコードでは使わない。
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
+
+namespace tmg {
+
+// 数の読み書き (ロケールに依らない。std::from_chars / std::to_chars)
+class NumberParse {
+public:
+	NumberParse() = delete;
+
+	static std::string_view Trim(std::string_view s) {
+		while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) { s.remove_prefix(1); }
+		while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) { s.remove_suffix(1); }
+		return s;
+	}
+
+	// ---------------------------------------------------------------------------
+	// 部分読み: s の先頭 (空白は飛ばさない) の数を読む。読めた文字数を返す (0 なら読めなかった)。
+	// ---------------------------------------------------------------------------
+	template<class Int>
+		requires std::is_integral_v<Int>
+	static std::size_t PrefixInteger(std::string_view s, Int& value, int base = 10) {
+		std::size_t skip = 0;
+		if (!s.empty() && s.front() == '+') { skip = 1; } // from_chars は先頭の '+' を受け付けない
+		if (skip == 1 && (s.size() < 2 || s[1] == '-' || s[1] == '+')) { return 0; }
+		Int result{};
+		const char* first = s.data() + skip;
+		const auto r = std::from_chars(first, s.data() + s.size(), result, base);
+		if (r.ec != std::errc{}) { return 0; }
+		value = result;
+		return static_cast<std::size_t>(r.ptr - s.data());
+	}
+
+	// 有限の値だけを受け付ける (inf・nan・範囲外は 0 を返す)
+	template<class Float>
+		requires std::is_floating_point_v<Float>
+	static std::size_t PrefixFloat(std::string_view s, Float& value) {
+		std::size_t skip = 0;
+		if (!s.empty() && s.front() == '+') { skip = 1; }
+		if (skip == 1 && (s.size() < 2 || s[1] == '-' || s[1] == '+')) { return 0; }
+		Float result{};
+		const char* first = s.data() + skip;
+		const auto r = std::from_chars(first, s.data() + s.size(), result, std::chars_format::general);
+		if (r.ec != std::errc{} || !std::isfinite(result)) { return 0; }
+		value = result;
+		return static_cast<std::size_t>(r.ptr - s.data());
+	}
+
+	// ---------------------------------------------------------------------------
+	// 全体読み: 前後の空白を除いた全体が数のときだけ true
+	// ---------------------------------------------------------------------------
+	template<class Int>
+		requires std::is_integral_v<Int>
+	static bool TryInteger(std::string_view input, Int& value, int base = 10) {
+		const auto s = Trim(input);
+		if (s.empty()) { return false; }
+		Int result{};
+		const std::size_t used = PrefixInteger(s, result, base);
+		if (used == 0 || used != s.size()) { return false; }
+		value = result;
+		return true;
+	}
+
+	template<class Float>
+		requires std::is_floating_point_v<Float>
+	static bool TryFloat(std::string_view input, Float& value) {
+		const auto s = Trim(input);
+		if (s.empty()) { return false; }
+		Float result{};
+		const std::size_t used = PrefixFloat(s, result);
+		if (used == 0 || used != s.size()) { return false; }
+		value = result;
+		return true;
+	}
+
+	static bool TryInt(std::string_view s, int& value, int base = 10) { return TryInteger(s, value, base); }
+	static bool TryInt64(std::string_view s, long long& value, int base = 10) { return TryInteger(s, value, base); }
+	static bool TryDouble(std::string_view s, double& value) { return TryFloat(s, value); }
+
+	// 読めなければ std::invalid_argument を投げる
+	static int Int(std::string_view s, int base = 10) {
+		int v = 0;
+		if (!TryInt(s, v, base)) { throw std::invalid_argument("invalid integer"); }
+		return v;
+	}
+	static long long Int64(std::string_view s, int base = 10) {
+		long long v = 0;
+		if (!TryInt64(s, v, base)) { throw std::invalid_argument("invalid integer"); }
+		return v;
+	}
+	static double Double(std::string_view s) {
+		double v = 0;
+		if (!TryDouble(s, v)) { throw std::invalid_argument("invalid finite number"); }
+		return v;
+	}
+
+	// ---------------------------------------------------------------------------
+	// 書き
+	// ---------------------------------------------------------------------------
+	template<class T>
+		requires std::is_arithmetic_v<T> && (!std::is_same_v<T, bool>)
+	static std::string ToString(T value) {
+		char buffer[64];
+		const auto r = std::to_chars(buffer, buffer + sizeof(buffer), value);
+		return r.ec == std::errc{} ? std::string(buffer, r.ptr) : std::string();
+	}
+
+	// 小数点以下 digits 桁 (四捨五入)。digits は 0..17 に丸める
+	static std::string ToFixed(double value, int digits) {
+		if (digits < 0) { digits = 0; }
+		if (digits > 17) { digits = 17; }
+		char buffer[512]; // 1e308 の固定小数点表記も入る大きさ
+		const auto r = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, digits);
+		return r.ec == std::errc{} ? std::string(buffer, r.ptr) : std::string();
+	}
+};
+
+} // namespace tmg

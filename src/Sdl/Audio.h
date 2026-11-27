@@ -1,0 +1,86 @@
+﻿#pragma once
+// SDL3 のラッパー: 音 (SDL3 のオーディオストリームに自前で混ぜる)
+//
+// 読める形式: WAV・OGG Vorbis・MP3・FLAC (中身で判断する)。
+// Sound は「声」(同時に鳴らせる数) をいくつか持ち、鳴っている声があれば次の声で最初から鳴らす。
+// 周波数 (SetFrequency) を変えると速さと高さが変わる。
+// 音の出力を開けない環境では、音は読み込めない (Sound は無効になり、鳴らしても何もしない)。
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace tmg {
+
+namespace sdl { struct SoundObject; }
+
+class Sound {
+public:
+	Sound() = default;
+	Sound(const Sound&) = delete;
+	Sound& operator=(const Sound&) = delete;
+	Sound(Sound&& other) noexcept;
+	Sound& operator=(Sound&& other) noexcept;
+	// 破棄すると止める。読み込み中なら読み込みを取りやめる (待たない)
+	~Sound();
+
+	// 全部読んでから戻る。読めなければ無効な Sound。voices: 同時に鳴らせる数
+	static Sound Load(const std::string& path, int voices = 3);
+	// 別のスレッドで読み始めてすぐ戻る。読み終わるまでは IsLoading() が true (その間に鳴らしても鳴らない)
+	static Sound LoadAsync(const std::string& path, int voices = 3);
+	// ファイルを少しずつ変換しながら鳴らす (試聴など。読み込みを待たない)。声は 1 つ
+	static Sound LoadStream(const std::string& path);
+
+	bool IsValid() const { return object_ != nullptr; }
+	explicit operator bool() const { return IsValid(); }
+	void Reset();
+	bool IsLoading() const;
+	bool LoadFailed() const;
+
+	// 鳴らす。fromTop: 最初から (鳴っていれば次の声で) / false: 止めた位置から
+	void PlayBack(bool fromTop = true) const;
+	// 繰り返し鳴らす。startSeconds の位置から鳴らし、終わったらまたそこへ戻る (曲の長さを超えていれば最初から。ストリーミングでない音は、2 回目からは最初から)
+	void PlayLoop(double startSeconds = 0) const;
+	void Stop() const;
+	bool IsPlaying() const;
+
+	// 音量 0..255 (DxLib の ChangeVolumeSoundMem と同じ曲線)
+	void SetVolume255(int volume) const;
+	// 再生の周波数 (Hz。元の周波数なら元の速さ)。読み込み中は 0
+	int Frequency() const;
+	// 0 以下なら元に戻す
+	void SetFrequency(int frequency) const;
+	// 再生位置 (元のデータでのサンプル)
+	void SetPositionSample(long long sample) const;
+	// 再生位置 (元のデータでのサンプル)。取れなければ -1
+	long long PositionSample() const;
+	// 全体の長さ (サンプル)。分からなければ -1
+	long long TotalSamples() const;
+
+private:
+	explicit Sound(std::shared_ptr<sdl::SoundObject> object) : object_(std::move(object)) {}
+	std::shared_ptr<sdl::SoundObject> object_;
+};
+
+namespace audio {
+
+// 変換した音声 (float。チャンネルの交互)
+struct Pcm {
+	int rate = 0;
+	int channels = 0;
+	long long frames = 0;
+	std::vector<float> samples;
+};
+// ファイルを全部変換する (音の出力が無くても使える)。読めなければ false
+bool Decode(const std::string& path, Pcm& out);
+// ファイルを全部変換して 1 チャンネル (全チャンネルの平均) にする (譜面エディターの波形。音の出力が無くても使え、別のスレッドから呼んでよい)。
+// 読めないか、cancel が true になって途中でやめたら false
+bool DecodeMono(const std::string& path, Pcm& out, const std::atomic<bool>* cancel = nullptr);
+
+// 音の出力を開けているか
+bool Available();
+
+} // namespace audio
+} // namespace tmg
