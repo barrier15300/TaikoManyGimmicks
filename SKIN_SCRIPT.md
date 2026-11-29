@@ -93,7 +93,9 @@ return M
 | `Playing.Note` | 音符の画像 1 コマを描く大きさ |
 | `Playing.Barline` | 小節線の太さ・長さ・分岐の始まりの小節線の太さ（.tmg の `#BARLINESIZE` の初めの値） |
 
-画面は `Title`（タイトル）・`SongSelect`（選曲）・`Loading`（読み込み）・`Playing`（演奏）・`Result`（結果）です。`elems` の無い画面には何も描かれません。
+画面は `Title`（タイトル）・`SongSelect`（選曲）・`Loading`（読み込み）・`Playing`（演奏）・`Result`（結果）・`Pause`（一時停止）です。`elems` の無い画面には何も描かれません。
+
+`Pause` は、演奏中に Esc で一時停止している間、演奏画面の上に重ねて描く画面です（書かなくてもかまいません。無ければ本体が描きます）。`game` の値は演奏画面と同じものが読めます（`game.now` だけは、一時停止してからの秒）。一時停止の間は、演奏の時計が止まるので、演奏画面の要素も止まって見えます。既定のスキンの `Elements/pause.lua` が例です。
 
 遊ぶ人は、設定画面の「隠すスキンの要素」（設定 `HiddenSkinElements`）で、`elems` の要素を 1 つずつ隠せます（スキンごとに覚えます）。隠した要素は `draw` だけが呼ばれません（`start`・`hit`・`update` は呼ばれるので、出し直すと続きから動きます）。見せたいものは、要素のファイルを分けておくと、遊ぶ人が選びやすくなります。
 
@@ -298,6 +300,7 @@ gfx.notes(res.note, { barline = 0xFFFFFF, branch_barline = 0xFFFF00 })
 | `clickable(x1, y1, x2, y2, "box", box.offset)` | その箱へ移る（選んでいる箱なら決定） |
 | `clickable(x1, y1, x2, y2, "course", "oni")` | その難易度を選ぶ（選んでいる難易度なら始める） |
 | `clickable(x1, y1, x2, y2, "back")` | 難易度の選択から戻る |
+| `clickable(x1, y1, x2, y2, "pause", 番号)` | 一時停止の画面で、その項目（`game.pause_items` の番号）を選ぶ（選んでいる項目なら決める） |
 
 ### そのほか
 
@@ -348,6 +351,8 @@ Lua の標準の関数では、`string`・`table`・`math`・`utf8`・`coroutine
 | `soul`・`soul_max`・`soul_rate` | 魂ゲージ（`soul_rate` は 0〜1。0.8 を越えるとクリア） |
 | `roll_count`・`roll_kind`・`rolling`・`balloon_remaining` | 叩いている（最後に叩いた）連打・風船：そのノーツを叩いた数・種類（`"roll"`・`"big_roll"`・`"balloon"`・`"kusudama"`。まだ叩いていなければ nil）・まだ続いているか・風船とくす玉の残りの打数（連打なら nil） |
 | `branch_good`・`branch_ok`・`branch_bad`・`branch_roll`・`branch_score`・`branch_rate` | 分岐の判定に使う成績 |
+| `pause_menu`・`pause_cursor`・`pause_items` | 一時停止しているか・選んでいる項目の番号（1 から）・項目の名前の並び（`"続ける"`・`"やり直す"`・`"選曲画面へ"`。言語の設定の言葉） |
+| `pause_title`・`pause_hint` | 一時停止の画面の見出しと、操作の説明（言語の設定の言葉） |
 
 ### 起きてからの秒（演奏画面・結果画面。まだなら nil）
 

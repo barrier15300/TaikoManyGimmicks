@@ -17,7 +17,7 @@ PlayingScene::PlayingScene(GameContext& ctx)
 
 void PlayingScene::OnEnter() {
 	barMotion_.Reset();
-	paused_ = false;
+	ctx_.session.pause = {};
 	// ノーツの索引とカリングの準備は、読み込み画面の終わりに作ってある (ChartLoader::Finish)。判定・オートは最初のティックで全ノーツを見直す
 	ctx_.session.sections.Build(ctx_.session.chart);
 	ctx_.session.maxCombo = 0;
@@ -47,7 +47,7 @@ void PlayingScene::Draw() {
 		return;
 	}
 	renderer_.Draw();
-	if (paused_) { DrawPause(); }
+	if (ctx_.session.pause.open) { DrawPause(); }
 }
 
 void PlayingScene::Update() {
@@ -57,7 +57,7 @@ void PlayingScene::Update() {
 	}
 	ChartData& cd = ctx_.session.chart;
 
-	if (paused_) {
+	if (ctx_.session.pause.open) {
 		UpdatePause();
 		return;
 	}
@@ -240,6 +240,12 @@ void PlayingScene::UpdatePlayMode() {
 	// 現在時刻 (譜面制作モードでは再生開始した小節からの経過)
 	cd.NowTime = cd.NowClock.Now(); // 判定などは実時間 (FBS の ChartNowTime())
 	ctx_.session.anim[Anim::NowTime] = cd.NowTime;
+	// (動作確認用: TMG_TEST_PAUSE=秒 なら、演奏の時刻がその秒になったら一時停止する。1 回だけ)
+	if (const char* at = std::getenv("TMG_TEST_PAUSE"); at != nullptr && !testPauseDone_ && cd.NowTime >= std::atof(at)) {
+		testPauseDone_ = true;
+		Pause();
+		return;
+	}
 	// 演奏データ: オート演奏の切り替え (ショートカットキーなどで演奏中にも変わる) を記録する
 	ctx_.record.CaptureAutoPlay(cd.NowTime, config.AutoPlayFlag);
 
@@ -455,33 +461,55 @@ void PlayingScene::LeaveToSongSelect() {
 
 void PlayingScene::Pause() {
 	ChartData& cd = ctx_.session.chart;
-	pausedTime_ = cd.NowClock.Now();
+	// (譜面の時計を、止めた時刻のままにする: 描くノーツ・スキンの演奏の時計が止まる。続けるときに Start で動かし直す)
+	pausedTime_ = cd.NowClock.Now(ctx_.config.FrameCountTimer, ctx_.config.FastDrawRate);
+	cd.NowClock.SetManual(pausedTime_);
 	cd.Song.sound.Stop();
-	paused_ = true;
-	pauseCursor_ = 0;
+	ctx_.session.pause.open = true;
+	ctx_.session.pause.cursor = 0;
 }
 
 void PlayingScene::UpdatePause() {
 	KeyboardInput& input = ctx_.input;
 	const KeyConfig& keys = ctx_.keys;
-	constexpr int kItems = 3;
+	using PauseMenu = PlaySession::PauseMenu;
+	int& cursor = ctx_.session.pause.cursor;
 	if (input.Triggered(Key::Up) || keys.FirstTriggered(input, { DrumPad::LeftKa })) {
-		pauseCursor_ = (pauseCursor_ + kItems - 1) % kItems;
+		cursor = (cursor + PauseMenu::ItemCount - 1) % PauseMenu::ItemCount;
 		ctx_.skin.PlaySe(SoundID::GAME_SOUND_KA);
 	}
 	if (input.Triggered(Key::Down) || keys.FirstTriggered(input, { DrumPad::RightKa })) {
-		pauseCursor_ = (pauseCursor_ + 1) % kItems;
+		cursor = (cursor + 1) % PauseMenu::ItemCount;
 		ctx_.skin.PlaySe(SoundID::GAME_SOUND_KA);
 	}
-	int chosen = -1;
-	if (input.Triggered(Key::Escape)) { chosen = 0; } // (もう一度 Esc: 続ける)
+	if (input.Triggered(Key::Escape)) { // (もう一度 Esc: 続ける)
+		ChoosePause(0);
+		return;
+	}
 	if (input.Triggered(Key::Return) || input.Triggered(Key::NumpadEnter) || input.Triggered(Key::Space) ||
 		keys.FirstTriggered(input, { DrumPad::LeftDon, DrumPad::RightDon })) {
-		chosen = pauseCursor_;
 		ctx_.skin.PlaySe(SoundID::GAME_SOUND_DON);
+		ChoosePause(cursor);
+		return;
 	}
-	if (chosen < 0) { return; }
-	paused_ = false;
+	// マウス: スキンが clickable(…, "pause", 番号) にした項目を押すと、選ぶ (選んでいる項目なら決める)
+	for (const auto& click : ctx_.mouse.Presses()) {
+		if (!(click.button & Mouse::Left)) { continue; }
+		const std::optional<ClickArea> area = ctx_.elements.ClickAreaAt(SkinScreen::Pause, click.x, click.y);
+		if (!area || area->kind != ClickArea::Kind::Pause) { continue; }
+		if (area->value == cursor) {
+			ctx_.skin.PlaySe(SoundID::GAME_SOUND_DON);
+			ChoosePause(cursor);
+			return;
+		}
+		cursor = area->value;
+		ctx_.skin.PlaySe(SoundID::GAME_SOUND_KA);
+	}
+}
+
+void PlayingScene::ChoosePause(int chosen) {
+	KeyboardInput& input = ctx_.input;
+	ctx_.session.pause.open = false;
 	input.BlockNewPresses(); // (決めたキーを、演奏の打面として数えない)
 	ChartData& cd = ctx_.session.chart;
 	switch (chosen) {
@@ -506,6 +534,11 @@ void PlayingScene::Restart() {
 }
 
 void PlayingScene::DrawPause() {
+	// スキンに一時停止の画面 (skinconfig.json の "Pause") があれば、それで描く (演奏画面の上に)
+	if (ctx_.skin.Elems(SkinScreen::Pause)) {
+		ctx_.elements.Draw(SkinScreen::Pause);
+		return;
+	}
 	const int w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
 	const double unit = h / 720.0;
 	const int size = (std::max)(16, (int)std::lround(30 * unit));
@@ -522,7 +555,7 @@ void PlayingScene::DrawPause() {
 	pauseFont_.Draw((float)((w - pauseFont_.Width(title)) / 2), (float)(top - rowHeight / 2), title, Rgb(255, 255, 255));
 	for (int i = 0; i < 3; ++i) {
 		const int y = top + rowHeight * (i + 1);
-		const bool selected = i == pauseCursor_;
+		const bool selected = i == ctx_.session.pause.cursor;
 		gfx::DrawBox((w - boxWidth) / 2, y, (w + boxWidth) / 2, y + rowHeight - (int)std::lround(8 * unit), selected ? Rgb(61, 110, 201) : Rgb(52, 54, 60));
 		pauseFont_.Draw((float)((w - pauseFont_.Width(items[i])) / 2), (float)(y + (rowHeight - (int)std::lround(8 * unit) - size) / 2), items[i], Rgb(240, 240, 244));
 	}

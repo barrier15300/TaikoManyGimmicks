@@ -153,11 +153,17 @@ void SongSelectScene::Update() {
 		const bool undo = lastMove_ != 0 && Clock::NowNs() - lastMoveNs_ < (long long)(ChordWindow * 1e9);
 		if (undo) { MoveBy(-lastMove_); }
 		lastMove_ = 0;
-		if (CloseCurrentGenre() || undo) {
+		if (CloseCurrentGenre()) {
 			repeat_.Reset();
 			RememberCursor();
 			return;
 		}
+		// (閉じられない: 動かずに、押したカッの音だけ鳴らす。先のカッは動いたときに鳴らしてある)
+		if (leftKa) { ctx_.skin.PlaySe(SoundID::GAME_SOUND_KA); }
+		if (rightKa) { ctx_.skin.PlaySe(SoundID::GAME_SOUND_KA); }
+		repeat_.Reset();
+		RememberCursor();
+		return;
 	}
 	if (const int direction = RepeatedDirection(); direction != 0) {
 		Ka(direction > 0);

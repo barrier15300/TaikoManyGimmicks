@@ -649,6 +649,7 @@
 		"ランダム": "Random",
 		"レーンの外にも描く": "Draw outside the lane",
 		"一時停止": "Paused",
+		"一時停止の画面": "Pause screen",
 		"一番近い小節へ移る": "Move to the nearest measure",
 		"一部譜面ファイルの読み込みに失敗しました\n失敗した数: {0}\n": "Some chart files could not be loaded\nFailed: {0}\n",
 		"上が正 (譜面の書き方と同じ)": "Up is positive (as written in charts)",

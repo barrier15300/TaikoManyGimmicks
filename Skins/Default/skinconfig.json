@@ -61,5 +61,10 @@
     "elems": [
       "Elements/result.lua"
     ]
+  },
+  "Pause": {
+    "elems": [
+      "Elements/pause.lua"
+    ]
   }
 }

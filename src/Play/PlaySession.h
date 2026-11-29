@@ -128,6 +128,14 @@ public:
 	long maxCombo = 0;          // 最大コンボ (演奏画面に入るときに 0 にする)
 	RollTally roll;             // 叩いている連打・風船 (演奏画面に入るときに空にする)
 	std::vector<std::int8_t> seNotes; // 音符の名前 (ノーツの番号ごと。SeNote の番号、無ければ -1。演奏画面に入るときに作る。SeNotes)
+	// 一時停止 (演奏中の Esc)。選ぶ項目は 0: 続ける・1: やり直す・2: 選曲画面へ
+	class PauseMenu {
+	public:
+		bool open = false;
+		int cursor = 0;
+		static inline constexpr int ItemCount = 3;
+	};
+	PauseMenu pause;
 
 	// コンボを 1 つ増やす (良・可)。最大コンボも更新する
 	void AddCombo() {

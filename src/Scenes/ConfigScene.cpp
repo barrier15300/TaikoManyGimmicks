@@ -31,7 +31,7 @@ constexpr Color kField = Rgb(26, 29, 37);
 
 // スキンの画面 (SkinScreen の順) の、設定画面に出す名前
 constexpr std::array<const char*, (size_t)SkinScreen::Count> kSkinScreenLabels = {
-	TrKey("タイトル画面"), TrKey("選曲画面"), TrKey("読み込み画面"), TrKey("演奏画面"), TrKey("結果画面") };
+	TrKey("タイトル画面"), TrKey("選曲画面"), TrKey("読み込み画面"), TrKey("演奏画面"), TrKey("結果画面"), TrKey("一時停止の画面") };
 
 // 候補から選ぶだけの文字列の項目 (入力欄をクリックしても、直接入力せずに候補を出す)
 bool ListOnly(const SettingInfo& info) {

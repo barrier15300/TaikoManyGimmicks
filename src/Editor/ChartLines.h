@@ -19,7 +19,7 @@ public:
 	// 展開できなければ (.tja・取り込むファイルを読めない など)、text の行そのまま
 	static ChartLines Expand(const std::string& path, const std::string& text, const std::map<std::string, std::string>& texts = {});
 	bool Included() const { return paths.size() > 1; }
-	// 文を改行で分けた行 (行の終わりの '' は除く)・ファイルを読んで (文字コードを見分けて) 行に分けたもの
+	// 文を改行で分けた行 (行の終わりの '\r' は除く)・ファイルを読んで (文字コードを見分けて) 行に分けたもの
 	static std::vector<std::string> SplitText(const std::string& text);
 	static std::optional<std::vector<std::string>> ReadLines(const std::string& path);
 	// ファイル path の番号 (無ければ -1)
