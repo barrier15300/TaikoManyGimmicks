@@ -249,6 +249,11 @@ endif()
 if(MSVC)
 	# ソースは UTF-8 (BOM の無いファイルもある)。実行時の文字列も UTF-8
 	target_compile_options(TaikoManyGimmicks PRIVATE /utf-8 /MP)
+	# Release でも PDB (x64/Release/TaikoManyGimmicks.pdb) を作る (落ちたときに、関数の名前と行で調べられるように)。
+	# 最適化はそのまま。/DEBUG を付けると外れる /OPT:REF・/OPT:ICF (使わない関数を除く・同じ中身の関数をまとめる) を付け直す。
+	# /FS: Ninja で並べてコンパイルしても、同じ PDB に書ける
+	target_compile_options(TaikoManyGimmicks PRIVATE $<$<CONFIG:Release>:/Zi /FS>)
+	target_link_options(TaikoManyGimmicks PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO>)
 else()
 	target_compile_options(TaikoManyGimmicks PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
 endif()

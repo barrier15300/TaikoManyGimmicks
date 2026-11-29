@@ -92,6 +92,8 @@ struct FontData {
 	std::vector<Page> pages;
 
 	~FontData() {
+		// (FreeType の後始末 (FontShutdown) の後なら、面は FT_Done_FreeType がまとめて捨ててある。もう触らない)
+		if (F().library == nullptr) { return; }
 		for (auto& f : faces) { if (f.face != nullptr) { FT_Done_Face(f.face); } }
 	}
 };

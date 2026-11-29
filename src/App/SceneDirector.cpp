@@ -120,6 +120,13 @@ void SceneDirector::Run() {
 void SceneDirector::Proc() {
 	ctx_.input.Poll();
 	ctx_.mouse.Poll();
+	// 画面の下の知らせをクリック: その知らせを閉じる (そのクリックは画面に渡さない)
+	for (const auto& click : ctx_.mouse.Presses()) {
+		if ((click.button & Mouse::Left) && sys::DismissNoticeAt(click.x, click.y)) {
+			ctx_.mouse.MuteThisTick();
+			break;
+		}
+	}
 	// 設定 SongFolders を変えた: 曲の一覧を読み直す (読み込み中・演奏中は、選曲画面などに戻ってから。設定画面にいる間は、閉じてから)。
 	// 画面を切り替えている途中なら、切り替えの黒い間に読み直す (UpdateTransition。フェードインの動きが消えないように)
 	if (ctx_.songsReloadRequested && !ctx_.scene.IsTransitioning() && SongsReloadAllowedIn(ctx_.scene.Current())) {
