@@ -96,3 +96,12 @@ bool SystemReady();
 bool InModalFrame();
 
 } // namespace tmg::sdl
+
+namespace tmg::sys {
+
+// 知らせ (PostNotice) の中身と、それを描くフォントを捨てる (MessageBox.cpp)。
+// 知らせは静的なものに入っているので、sys::Shutdown で、フォント・画像の後始末より前に呼ぶ
+// (呼ばないと、プログラムの最後にフォントが捨てられ、後始末の済んだ FreeType を触って落ちる)
+void NoticeShutdown();
+
+} // namespace tmg::sys

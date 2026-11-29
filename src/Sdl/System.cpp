@@ -324,6 +324,7 @@ void Shutdown() {
 	sys.modalFrame = nullptr;
 	VBlankTrackerShutdown();
 	EditorShutdown();
+	NoticeShutdown(); // (知らせのフォント: フォントと画像の後始末より前に)
 	AudioShutdown();
 	FontShutdown();
 	InputShutdown();

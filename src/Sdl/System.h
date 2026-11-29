@@ -111,6 +111,8 @@ void ShowMessage(const std::string& text, const std::string& title, MessageKind 
 void PostNotice(const std::string& text, const std::string& title, MessageKind kind);
 // 知らせを描く (毎フレーム、画面を出す前に。SceneDirector)
 void DrawNotices();
+// 位置 (x, y。画面の座標) にある知らせを閉じる (クリック。最後に描いた範囲で見る)。閉じたら true (そのクリックは画面に渡さない)
+bool DismissNoticeAt(int x, int y);
 // OK / キャンセルを選ぶ。OK なら true。cancel はキャンセルのボタンの文字
 bool Confirm(const std::string& text, const std::string& title, const std::string& cancel);
 // エラーを出して、再試行するかを選ぶ。再試行なら true。retry・back はボタンの文字

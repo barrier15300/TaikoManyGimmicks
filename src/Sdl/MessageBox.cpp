@@ -276,6 +276,9 @@ public:
 	MessageKind kind = MessageKind::Information;
 	std::int64_t shownNs = 0; // 最初に描いた時刻 (まだなら 0)
 	double seconds = 6;       // 出しておく秒
+	// 最後に描いた範囲 (クリックで閉じる当たり。まだ描いていなければ空)
+	int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+	bool Contains(int x, int y) const { return x >= x1 && x < x2 && y >= y1 && y < y2; }
 };
 
 class NoticeBoard {
@@ -296,6 +299,13 @@ NoticeBoard& Board() {
 
 } // namespace
 
+void NoticeShutdown() {
+	NoticeBoard& board = Board();
+	board.notices.clear();
+	board.font = Font();
+	board.fontSize = 0;
+}
+
 void PostNotice(const std::string& text, const std::string& title, MessageKind kind) {
 	Log("notice [" + title + "] " + text);
 	NoticeBoard& board = Board();
@@ -311,10 +321,20 @@ void PostNotice(const std::string& text, const std::string& title, MessageKind k
 	while (board.notices.size() > NoticeBoard::MaxShown) { board.notices.erase(board.notices.begin()); }
 }
 
+bool DismissNoticeAt(int x, int y) {
+	NoticeBoard& board = Board();
+	const auto hit = std::find_if(board.notices.begin(), board.notices.end(), [&](const Notice& n) { return n.Contains(x, y); });
+	if (hit == board.notices.end()) { return false; }
+	board.notices.erase(hit);
+	return true;
+}
+
 void DrawNotices() {
 	NoticeBoard& board = Board();
 	if (board.notices.empty() || !SystemReady()) { return; }
 	const std::int64_t now = NowNs();
+	int mouseX = 0, mouseY = 0;
+	input::MousePosition(mouseX, mouseY);
 	std::erase_if(board.notices, [&](const Notice& n) { return n.shownNs != 0 && (now - n.shownNs) / 1e9 >= n.seconds; });
 	if (board.notices.empty()) { return; }
 	const int screenW = gfx::ScreenWidth(), screenH = gfx::ScreenHeight();
@@ -337,6 +357,9 @@ void DrawNotices() {
 	for (auto it = board.notices.rbegin(); it != board.notices.rend(); ++it) {
 		Notice& notice = *it;
 		if (notice.shownNs == 0) { notice.shownNs = now; }
+		// (マウスを乗せている間は消さない: 消え始める少し前で止める)
+		const bool hovered = notice.Contains(mouseX, mouseY);
+		if (hovered && (now - notice.shownNs) / 1e9 > notice.seconds - 1.0) { notice.shownNs = now - (std::int64_t)((notice.seconds - 1.0) * 1e9); }
 		const double age = (now - notice.shownNs) / 1e9;
 		const double fade = std::clamp((notice.seconds - age) / NoticeBoard::FadeSeconds, 0.0, 1.0);
 		std::vector<std::string> lines = WrapText(board.font, notice.text, width - pad * 2);
@@ -352,6 +375,13 @@ void DrawNotices() {
 		gfx::DrawBox(left, top, left + (int)std::lround(5 * unit), bottom, accent);
 		gfx::SetBlend(gfx::Blend::Alpha, (int)(255 * fade));
 		board.font.Draw((float)(left + pad * 2), (float)(top + pad), notice.title, accent);
+		// 右上の × (クリックすると閉じる。知らせのどこを押しても閉じる)
+		const std::string close = "×";
+		board.font.Draw((float)(left + width - pad * 2 - board.font.Width(close)), (float)(top + pad), close, hovered ? Rgb(255, 255, 255) : Rgb(150, 150, 158));
+		notice.x1 = left;
+		notice.y1 = top;
+		notice.x2 = left + width;
+		notice.y2 = bottom;
 		for (size_t i = 0; i < lines.size(); ++i) {
 			board.font.Draw((float)(left + pad * 2), (float)(top + pad + lineHeight * (int)(i + 1)), lines[i], Rgb(232, 232, 236));
 		}
