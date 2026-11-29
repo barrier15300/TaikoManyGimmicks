@@ -473,7 +473,8 @@ int LBoxes(lua_State* L) {
 	return 1;
 }
 
-// clickable(x1, y1, x2, y2, "box", 選んでいる箱からの数) / (…, "course", コースの名前) / (…, "back"): 選曲画面で、その範囲をクリックできるようにする
+// clickable(x1, y1, x2, y2, "box", 選んでいる箱からの数) / (…, "course", コースの名前) / (…, "back"): 選曲画面で、その範囲をクリックできるようにする。
+// (…, "pause", 項目の番号 (1 から)): 一時停止の画面で、その項目を選べるようにする
 int LClickable(lua_State* L) {
 	RequireDrawing(L);
 	ClickArea area;
@@ -481,9 +482,10 @@ int LClickable(lua_State* L) {
 	area.y1 = luaL_checknumber(L, 2);
 	area.x2 = luaL_checknumber(L, 3);
 	area.y2 = luaL_checknumber(L, 4);
-	constexpr const char* kinds[] = { "box", "course", "back", nullptr };
+	constexpr const char* kinds[] = { "box", "course", "back", "pause", nullptr };
 	area.kind = (ClickArea::Kind)luaL_checkoption(L, 5, nullptr, kinds);
 	if (area.kind == ClickArea::Kind::Box) { area.value = ArgInt(L, 6, -kMaxBoxes, kMaxBoxes); }
+	if (area.kind == ClickArea::Kind::Pause) { area.value = ArgInt(L, 6, 1, PlaySession::PauseMenu::ItemCount) - 1; }
 	if (area.kind == ClickArea::Kind::Course) {
 		const auto names = ScriptValues::CourseNames();
 		const auto name = std::find(names.begin(), names.end(), std::string_view(luaL_checkstring(L, 6)));

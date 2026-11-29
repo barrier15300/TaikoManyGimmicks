@@ -83,9 +83,10 @@ private:
 	Replay::Result exportResult_; // 書き出しで曲が終わった時点の成績
 	Stopwatch resultHold_;        // 書き出しが終わってから結果画面へ進むまでの表示
 
-	bool paused_ = false;         // 一時停止している
-	int pauseCursor_ = 0;         // 一時停止の選んでいる項目 (0: 続ける・1: やり直す・2: 選曲画面へ)
-	double pausedTime_ = 0;       // 一時停止した譜面の時刻
+	double pausedTime_ = 0;       // 一時停止した譜面の時刻 (一時停止の状態は ctx_.session.pause)
+	bool testPauseDone_ = false;  // (動作確認用: TMG_TEST_PAUSE で一時停止した)
+	// 一時停止の項目 (0: 続ける・1: やり直す・2: 選曲画面へ) に決めて、一時停止を閉じる
+	void ChoosePause(int item);
 	Font pauseFont_;
 };
 

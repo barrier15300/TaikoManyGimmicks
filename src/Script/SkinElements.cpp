@@ -62,7 +62,8 @@ void SkinElements::Load(bool quiet) {
 void SkinElements::LoadScreen(SkinScreen id, std::vector<std::string>& problems) {
 	const auto& names = ctx_.skin.Elems(id);
 	if (!names) {
-		if (ctx_.skin.IsLoaded()) { problems.push_back(ctx_.lang.Format("{0} に {1} がありません (この画面には何も描きません)", ctx_.skin.ConfigPath(), std::string(Skin::ScreenName(id)) + ".elems")); }
+		// (一時停止の画面は書かなくてよい: 本体が描く)
+		if (ctx_.skin.IsLoaded() && id != SkinScreen::Pause) { problems.push_back(ctx_.lang.Format("{0} に {1} がありません (この画面には何も描きません)", ctx_.skin.ConfigPath(), std::string(Skin::ScreenName(id)) + ".elems")); }
 		return;
 	}
 	for (const std::string& name : *names) {
@@ -144,6 +145,10 @@ void SkinElements::Call(Element& element, std::optional<int>& function, const ch
 	message_ = ctx_.lang.Format("スキンの要素のエラー ({0}): {1}", where, FirstLine(error));
 }
 
+void SkinElements::Call(Element& element, std::optional<int>& function, const char* what) {
+	Call(element, function, what, [](lua_State*) { return 0; });
+}
+
 void SkinElements::CallHits(Screen& screen) {
 	// 前のフレームから後に叩いたもの (古いものからなくなるので、残っている分だけ)
 	const auto& hits = ctx_.session.hits.Hits();
@@ -163,6 +168,36 @@ void SkinElements::CallHits(Screen& screen) {
 void SkinElements::BeginFrame(SkinScreen id) {
 	Screen& screen = screens_[(size_t)id];
 	const double clock = Clock::NowSec();
+	if (id == SkinScreen::Pause) {
+		// 重ねて描く画面: 前に描いた画面 (screen_) は変えない。時刻は出してからの実時間 (演奏の時計は止まっている)
+		const bool shown = !overlayShown_;
+		if (shown) {
+			overlayShown_ = true;
+			overlayStart_ = clock;
+			overlayNow_ = 0;
+		}
+		overlayDrawn_ = true;
+		ScriptValues::Source source;
+		source.ctx = &ctx_;
+		source.scene = SceneId::Playing;
+		source.now = clock - overlayStart_;
+		source.delta = shown ? 0 : std::clamp(source.now - overlayNow_, 0.0, kMaxDelta);
+		overlayNow_ = source.now;
+		source_ = source;
+		if (shown) {
+			for (Element& element : screen) { Call(element, element.functions.start, "start"); }
+		}
+		for (Element& element : screen) {
+			Call(element, element.functions.update, "update", [&](lua_State* L) {
+				lua_pushnumber(L, source_.delta);
+				return 1;
+			});
+		}
+		return;
+	}
+	// (重ねて描く画面を、前のフレームで描かなかった: 閉じた)
+	if (!overlayDrawn_) { overlayShown_ = false; }
+	overlayDrawn_ = false;
 	const double previous = source_.now;
 	const bool entered = screen_ != id || (id == SkinScreen::Playing && restarted_);
 	if (entered) {
@@ -209,7 +244,8 @@ void SkinElements::Draw(SkinScreen id, const ScreenView& view) {
 	Screen& screen = screens_[(size_t)id];
 	clickAreas_.clear();
 	if (state_ == nullptr || screen.empty()) {
-		screen_ = id;
+		if (id == SkinScreen::Pause) { overlayShown_ = overlayDrawn_ = true; }
+		else { screen_ = id; }
 		return;
 	}
 	view_ = &view;
@@ -248,7 +284,7 @@ void SkinElements::DrawNotes(const NoteLook& look) {
 }
 
 std::optional<ClickArea> SkinElements::ClickAreaAt(SkinScreen screen, double x, double y) const {
-	if (screen_ != screen) { return std::nullopt; }
+	if (screen == SkinScreen::Pause ? !overlayShown_ : screen_ != screen) { return std::nullopt; }
 	const auto area = std::find_if(clickAreas_.rbegin(), clickAreas_.rend(), [&](const ClickArea& a) { return a.Contains(x, y); });
 	return area != clickAreas_.rend() ? std::optional(*area) : std::nullopt;
 }

@@ -163,6 +163,20 @@ constexpr ScriptValues::Value kValues[] = {
 	{ "level_hold", Where::Chart, [](lua_State* L, const Source& s) { Push(L, Chart(s).LevelHold); } },
 	{ "lyric", Where::Chart, [](lua_State* L, const Source& s) { Push(L, Chart(s).NowLyric()); } },
 	{ "paused", Where::Chart, [](lua_State* L, const Source& s) { Push(L, Chart(s).ChartCreateMode); } },
+	// ---- 一時停止 (演奏中の Esc) ----
+	{ "pause_menu", Where::Chart, [](lua_State* L, const Source& s) { Push(L, s.scene == SceneId::Playing && s.ctx->session.pause.open); } },
+	{ "pause_cursor", Where::Chart, [](lua_State* L, const Source& s) { Push(L, s.ctx->session.pause.cursor + 1); } },
+	{ "pause_items", Where::Chart, [](lua_State* L, const Source& s) {
+		const Localization& lang = s.ctx->lang;
+		const std::string items[PlaySession::PauseMenu::ItemCount] = { lang.Tr("続ける"), lang.Tr("やり直す"), lang.Tr("選曲画面へ") };
+		lua_createtable(L, PlaySession::PauseMenu::ItemCount, 0);
+		for (int i = 0; i < PlaySession::PauseMenu::ItemCount; ++i) {
+			Push(L, items[i]);
+			lua_rawseti(L, -2, i + 1);
+		}
+	} },
+	{ "pause_title", Where::Chart, [](lua_State* L, const Source& s) { Push(L, s.ctx->lang.Tr("一時停止")); } },
+	{ "pause_hint", Where::Chart, [](lua_State* L, const Source& s) { Push(L, s.ctx->lang.Tr("↑↓・カッ: 選ぶ    Enter・Space・ドン: 決める    Esc: 続ける")); } },
 	{ "judge_x", Where::Chart, [](lua_State* L, const Source& s) { Push(L, s.ctx->field.OriginX()); } },
 	{ "judge_y", Where::Chart, [](lua_State* L, const Source& s) { Push(L, s.ctx->field.OriginY()); } },
 

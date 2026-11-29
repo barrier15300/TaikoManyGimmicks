@@ -9,7 +9,7 @@ namespace {
 
 // skinconfig.json の名前 (SoundID・SkinScreen の順)
 constexpr std::array<const char*, (size_t)SoundID::SoundCount> kSoundNames = { "DON", "KA", "BALLOON" };
-constexpr std::array<const char*, (size_t)SkinScreen::Count> kScreenNames = { "Title", "SongSelect", "Loading", "Playing", "Result" };
+constexpr std::array<const char*, (size_t)SkinScreen::Count> kScreenNames = { "Title", "SongSelect", "Loading", "Playing", "Result", "Pause" };
 
 constexpr int kMaxScreen = 16384; // 画面の大きさの上限 (px)
 constexpr int kMaxBuffers = 64;

@@ -38,13 +38,13 @@ public:
 	const ScriptValues::Loading* loading = nullptr;
 };
 
-// 要素がクリックできるようにした範囲 (選曲画面)
+// 要素がクリックできるようにした範囲 (選曲画面・一時停止の画面)
 class ClickArea {
 public:
-	enum class Kind { Box, Course, Back };
+	enum class Kind { Box, Course, Back, Pause };
 	double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
 	Kind kind = Kind::Back;
-	int value = 0; // Box: 選んでいる箱からいくつ離れているか・Course: コースの番号
+	int value = 0; // Box: 選んでいる箱からいくつ離れているか・Course: コースの番号・Pause: 一時停止の項目 (0 から)
 	bool Contains(double x, double y) const { return x > x1 && x < x2 && y > y1 && y < y2; }
 };
 
@@ -120,7 +120,7 @@ private:
 	// via: 関数を直接呼ばずに、これに (関数, 読んだもの, pushMore の引数) を渡して呼ぶ (引数に Lua の表などを作るとき)
 	template<class PushMore>
 	void Call(Element& element, std::optional<int>& function, const char* what, PushMore pushMore, lua_CFunction via = nullptr);
-	void Call(Element& element, std::optional<int>& function, const char* what) { Call(element, function, what, [](lua_State*) { return 0; }); }
+	void Call(Element& element, std::optional<int>& function, const char* what); // (引数なし。テンプレートの定義のある SkinElements.cpp に書く)
 	void CallHits(Screen& screen);
 
 	GameContext& ctx_;
@@ -132,8 +132,13 @@ private:
 	const ScreenView* view_ = nullptr;  // 描いている画面のもの (描いている間だけ)
 	NoteLook noteLook_;
 	std::vector<ClickArea> clickAreas_; // 最後に描いた画面のもの
-	std::optional<SkinScreen> screen_; // 前に描いた画面
+	std::optional<SkinScreen> screen_; // 前に描いた画面 (重ねて描く画面 (Pause) は除く)
 	double screenStart_ = 0;           // その画面に入った時刻 (Clock::NowSec)
+	// 重ねて描く画面 (一時停止の画面。演奏画面の上に、毎フレーム続けて描く): 出ているか・出した時刻・前のフレームの時刻
+	bool overlayShown_ = false;
+	bool overlayDrawn_ = false;        // 前に演奏画面などを描いてから、重ねて描いた
+	double overlayStart_ = 0;
+	double overlayNow_ = 0;
 	bool restarted_ = false;
 	std::uint64_t seenHits_ = 0;       // hit を呼び終えた数 (HitLog::Count)
 	bool drawing_ = false;
