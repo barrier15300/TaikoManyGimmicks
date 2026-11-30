@@ -3,7 +3,6 @@
 #include "Util/NumberParse.h"
 #include "Util/Encoding.h"
 #include "Util/Text.h"
-#include "Util/TextFile.h"
 #include "Util/Localization.h"
 #include <nlohmann/json.hpp>
 

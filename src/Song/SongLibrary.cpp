@@ -4,7 +4,7 @@
 #include "Chart/ChartSetup.h"
 #include "Util/Encoding.h"
 #include "Util/Text.h"
-#include "Util/TextFile.h"
+#include "Util/TextFileReader.h"
 
 namespace tmg {
 
@@ -166,8 +166,8 @@ bool SongLibrary::AddSong(const std::filesystem::path& file, std::vector<SongBox
 
 std::unique_ptr<SongGenre> SongLibrary::ReadGenre(const std::filesystem::path& iniPath) {
 	auto genre = std::make_unique<SongGenre>();
-	std::vector<std::string> lines;
-	if (!TextFile::Load(lines, Encoding::FromPath(iniPath))) { return genre; }
+	TextFileReader reader;
+	if (!reader.Read(Encoding::FromPath(iniPath))) { return genre; }
 
 	// "#RRGGBB" → 加算色 ((値 - 128) * 2)
 	auto parseColor = [](std::string text, int& r, int& g, int& b) {
@@ -177,15 +177,16 @@ std::unique_ptr<SongGenre> SongLibrary::ReadGenre(const std::filesystem::path& i
 		g = (((value >> 8) & 0xFF) - 128) * 2;
 		b = ((value & 0xFF) - 128) * 2;
 	};
-	auto valueOf = [](const std::string& line, const char* key) {
-		return line.substr(strlen(key));
+	auto valueOf = [](std::string_view line, const char* key) {
+		return std::string(line.substr(strlen(key)));
 	};
 
-	for (const auto& line : lines) {
+	for (const std::string_view raw : reader.LineViews()) {
+		const std::string_view line = Text::TrimView(Text::RemoveCommentView(raw)); // (行のコメントと前後の空白を除く)
 		try {
-			if (Text::StartsWith(line, "GenreName=")) { genre->name = valueOf(line, "GenreName="); }
-			if (Text::StartsWith(line, "GenreCaption=")) { genre->caption = valueOf(line, "GenreCaption="); }
-			if (Text::StartsWith(line, "GenreColor=")) { parseColor(valueOf(line, "GenreColor="), genre->addR, genre->addG, genre->addB); }
+			if (line.starts_with("GenreName=")) { genre->name = valueOf(line, "GenreName="); }
+			if (line.starts_with("GenreCaption=")) { genre->caption = valueOf(line, "GenreCaption="); }
+			if (line.starts_with("GenreColor=")) { parseColor(valueOf(line, "GenreColor="), genre->addR, genre->addG, genre->addB); }
 		}
 		catch (...) {
 			// 色の書式が不正なら無視

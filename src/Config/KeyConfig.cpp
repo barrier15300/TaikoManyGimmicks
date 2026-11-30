@@ -3,7 +3,6 @@
 #include "Util/Localization.h"
 #include "Util/NumberParse.h"
 #include "Util/Text.h"
-#include "Util/TextFile.h"
 #include <nlohmann/json.hpp>
 
 namespace tmg {
