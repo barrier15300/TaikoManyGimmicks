@@ -5,6 +5,7 @@
 #include "Util/Localization.h"
 #include "Util/NumberParse.h"
 #include "Util/Text.h"
+#include "Util/TextFileReader.h"
 
 namespace tmg {
 
@@ -140,18 +141,19 @@ bool Replay::Save(const std::filesystem::path& path, std::string& error, const L
 }
 
 std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::string& error, const Localization& lang) {
-	std::ifstream in(path, std::ios::binary);
-	if (!in) {
+	// (書いたときのまま UTF-8 なので、文字コードは変えずに読む。行の終わりの '\r' は TextFileReader が除く)
+	const std::optional<std::string> bytes = FileIo::ReadFileBytes(path);
+	if (!bytes) {
 		error = lang.Format("演奏データがありません: {0}", Encoding::FromPath(path));
 		return std::nullopt;
 	}
+	TextFileReader reader;
+	reader.Assign(*bytes);
 	Replay replay;
-	std::string line;
 	bool header = false;
 	double timeScale = 1; // 版 1 は ms
 	bool broken = false;
-	while (std::getline(in, line)) {
-		if (!line.empty() && line.back() == '\r') { line.pop_back(); }
+	for (const std::string_view line : reader.LineViews()) {
 		if (!header) {
 			header = line == "TMGREPLAY 2" || line == "TMGREPLAY 1";
 			if (line == "TMGREPLAY 1") { timeScale = 0.001; }
@@ -183,8 +185,8 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 			replay.events.push_back(e);
 			continue;
 		}
-		if (line.rfind("Setting ", 0) == 0) {
-			const std::string body = line.substr(8);
+		if (line.starts_with("Setting ")) {
+			const std::string body(line.substr(8));
 			const size_t equal = body.find('=');
 			if (equal != std::string::npos) {
 				std::string name = body.substr(0, equal);
@@ -200,8 +202,8 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 			}
 			continue;
 		}
-		if (line.rfind("Result ", 0) == 0) {
-			for (const auto& item : Text::Split(line.substr(7), ' ')) {
+		if (line.starts_with("Result ")) {
+			for (const auto& item : Text::Split(std::string(line.substr(7)), ' ')) {
 				const size_t equal = item.find('=');
 				if (equal == std::string::npos) { continue; }
 				const std::string key = item.substr(0, equal);
@@ -218,9 +220,9 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 			continue;
 		}
 		const size_t equal = line.find('=');
-		if (equal == std::string::npos) { continue; }
-		const std::string key = line.substr(0, equal);
-		const std::string value = line.substr(equal + 1);
+		if (equal == std::string_view::npos) { continue; }
+		const std::string key(line.substr(0, equal));
+		const std::string value(line.substr(equal + 1));
 		if (key == "Title") { replay.title = value; }
 		else if (key == "Chart") { replay.chartPath = value; }
 		else if (key == "FromDrag") { replay.fromDrag = value == "1"; }

@@ -104,7 +104,7 @@ OS で処理が違うところだけを `#ifdef _WIN32` で切り替えていま
    │              ChartHighlight（テキストの色分け）, Waveform（波形・RMS・立ち上がり）, Spectrogram（スペクトログラム・スペクトル流束）,
    │              ChartSourceMap（文の行と小節・時刻の対応）, NoteEditing（タイムラインで音符を置くときの文の書き換え）
    ├─ Scenes/     Title / SongSelect / ChartLoad / Playing（+ PlayingRenderer）/ Result / Config
-   └─ Util/       Text, TextFile, Encoding / Dialog, Formula（数式評価。math_expr を使う）, MathEx（極座標・イージング）,
+   └─ Util/       Text, TextFileReader, Encoding / Dialog, Formula（数式評価。math_expr を使う）, MathEx（極座標・イージング）,
                   NumberParse（ロケールに依らない数の読み書き）, ChildProcess（外部コマンド）
 ```
 
@@ -334,7 +334,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
 | `OriginalDrawGraph` / `DrawScore` / `DrawCombo` / `DrawResultValue` / `DrawStringandBG` | スキンの Lua（`ScriptApi`）・`LabelText` |
 | `StringFormula` | `Formula::Evaluate` |
 | `strtrim` / `split` / `getnumstring` / `stob` など | `Text::*` |
-| `LoadFileTEXT` / `WriteFileTEXT` | `TextFile::*`（難読化形式の `LoadBinaryFileTEXT` / `WriteBinaryFileTEXT` は使われていないので削除） |
+| `LoadFileTEXT` / `WriteFileTEXT` | `TextFileReader`（読む。旧 `TextFile` は 98 回目で消した。書くのは使う所でその場に）（難読化形式の `LoadBinaryFileTEXT` / `WriteBinaryFileTEXT` は使われていないので削除） |
 | `GetEasingRate` | `Easing::Rate` |
 
 ### TJA と TMG の違い
@@ -440,7 +440,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
   - **デバッグ表示を「情報」と「当たり枠（Bound）」に分けた**：DebugScreen キー（既定 2）で情報（FPS・処理時間・ノーツの中身など）、Shift + DebugScreen キーで当たり枠を切り替える。config.ini / `/` コマンド / コンフィグ画面の `DebugBound` でも切り替えられる
   - **差分テストで確認**：最適化前の実装をそのまま残したもの（参照）と新しい実装を、同じ譜面・同じ入力で並べて動かし、毎ティック全ノーツと成績・演出のタイマー・判定演出を比べるテストプログラムを作った（ゲームのソースには含めていない）。旧 TMG の曲フォルダ 283 譜面（分岐・GRADATION・NOTESPAWN・JPOSSCROLL・SUDDEN・BMSCROLL/HBSCROLL・風船を含む）の全コースで、手動（ランダムに叩く）・オート・譜面制作モードから再生 の各パターン、判定幅も途中で変えながら 1448 回・約 2960 万ティック動かし、不一致は 0。テスト側がずれを見つけられることも、わざと誤りを入れて確認した
 - 第 5 段階の追加 (5) — `#INCLUDE` を大量に使った重い譜面（例: 2,513 個の `#INCLUDE` で展開後 162 万行・38.6 万ノーツ・GRADATION の開始 32 万個）:
-  - **`TextFileReader`**（`Util/TextFileReader`。libarrier の `TextfileReader` が元）：ファイル全体を 1 つの文字列に読み、各行はその中を指す `std::string_view` で表す（行ごとに文字列を作らない）。改行の区切り方は旧 `TextFile` と同じ（LF で区切り、行末の CR を 1 つ除く。改行コードが混在していても読める）。`TextFile::LoadRaw` もこれを使う
+  - **`TextFileReader`**（`Util/TextFileReader`。libarrier の `TextfileReader` が元）：ファイル全体を 1 つの文字列に読み、各行はその中を指す `std::string_view` で表す（行ごとに文字列を作らない）。改行の区切り方は旧 `TextFile` と同じ（LF で区切り、行末の CR を 1 つ除く。改行コードが混在していても読める）。ファイルを行で読むところ（旧形式の ini・genre.ini・旧形式の .tja の変換・演奏データ・譜面）は、どれもこれで読む（行は本文を指す `string_view` のまま見る。行ごとの `std::string` の並びに写さない）
   - **`ChartSource`**：同じファイルは何度 `#INCLUDE` しても 1 回だけ読み、展開した結果は「どのファイルの何行目から何行」という区間の並びで持つ（行の配列を作らない）。行は `std::string_view` で返し、コメント・前後の空白を除いた行も元の本文の一部分を指すだけ。前から順に読むときは直前の区間を覚えているので速い
   - **曲リストはヘッダだけ読む**（`ChartSource::Includes::Skip`）：`#INCLUDE` 先は読まない（BaseTaikoProject と同じくヘッダとコースの情報だけ使う）。演奏するときは全部展開する
   - `ChartInfoReader` も行ごとに文字列を作らないようにした。.tmg の定数の置き換えは `.` の無い行では何もしない

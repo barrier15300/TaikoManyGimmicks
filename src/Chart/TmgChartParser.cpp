@@ -1144,6 +1144,9 @@ void TmgChartParser::Gradation(const std::string& line) {
 
 // line は定数を置き換えた後の lineIndex 行目
 void TmgChartParser::ReadNoteLine(const ChartSource& source, const std::string& line, int lineIndex, int endLine) {
+	// 音符の数字も ',' も無い行 (空の行・コメントだけの行・空白だけの行) は、音符にも小節にもならないので、小節を始めない
+	// (始めると、次の行からの先読みで #IF・#LOOP に当たり、小節の途中と見なしてしまう。GitHub Issue #1)
+	if (line.find_first_of("0123456789,") == std::string::npos) { return; }
 	noteSourceLine_ = lineIndex;
 	// 小節の頭なら、小節末の ',' までにノーツ文字がいくつあるか先読みする
 	// (BaseTaikoProject の「',' までためてから時刻を割り振る」のと同じ結果になる)
