@@ -1,4 +1,5 @@
 # TaikoManyGimmicks
+<img width="1100" height="1100" alt="941_20221022134323" src="https://github.com/user-attachments/assets/448347e2-5ba0-46d5-af91-8c2ea1d376b4" />
 A taiko rhythm game simulator with a large number of chart gimmicks.
 
 ## Projects
