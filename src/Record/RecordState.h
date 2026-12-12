@@ -16,15 +16,20 @@ class GameConfig;
 //   /Record         … 最後の演奏データを書き出す
 //   /Record 名前    … 名前を付けて残した演奏データを書き出す (.tmgreplay のファイルをドロップしても同じ)
 //   /Record auto    … 次の演奏を、オート演奏でその場で書き出す
+//   /Record ignore  … 次の演奏を、何も叩かずにその場で書き出す (音符は叩かれずに流れていき、不可になる)
 //   演奏データを書き出すときは、譜面を同じ乱数の種で読み直し、解析・判定に効く設定を演奏したときの値にして
 //   (終わったら元に戻す)、記録した入力を同じ時刻に与える。判定・分岐・スコアが演奏どおりに再現される。
 //   マウスの位置も、その時刻のものにする (スキンの game.mouse_x・mouse_y)。
 class RecordState {
 public:
-	// ---- /Record auto ----
-	bool AutoReserved() const { return autoReserved_; }
-	void ReserveAuto(bool reserve) { autoReserved_ = reserve; }
-	bool TakeAutoReservation() { return std::exchange(autoReserved_, false); }
+	// ---- /Record auto・/Record ignore (次の演奏を、その場で書き出す予約) ----
+	enum class Reservation {
+		None,
+		Auto,   // オート演奏で叩く
+		Ignore, // 何も叩かない (音符は叩かれずに流れていき、不可になる)
+	};
+	void Reserve(Reservation reservation) { reservation_ = reservation; }
+	Reservation TakeReservation() { return std::exchange(reservation_, Reservation::None); }
 
 	// ---- 演奏データの記録 (演奏画面) ----
 	// header: 譜面・設定などを入れた演奏データ (出来事と結果は空)
@@ -91,7 +96,7 @@ public:
 	std::string resultNote;
 
 private:
-	bool autoReserved_ = false;
+	Reservation reservation_ = Reservation::None;
 
 	Replay capture_;
 	bool capturing_ = false;

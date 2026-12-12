@@ -110,29 +110,29 @@ bool Application::Initialize() {
 		Dialog::Show(ctx_->lang.Format("初期化失敗、ソフトを終了します\n{0}", sys::LastError()), "Error", Dialog::Icon::Error);
 		return false;
 	}
-	if (!settingsError.empty()) { Dialog::Notify(settingsError, "Config", args.record); }
+	if (!settingsError.empty()) { Dialog::Notify(settingsError, "Config", args.Records()); }
 	// 決めた描画エンジンで作れなかった (環境変数 SDL_GPU_DRIVER で決めているときは、そちらが勝つので知らせない)
 	if (!config.RenderDriver.empty() && config.RenderDriver != "Auto" && gfx::DriverName() != config.RenderDriver && std::getenv("SDL_GPU_DRIVER") == nullptr) {
-		Dialog::Notify(ctx_->lang.Format("描画エンジン {0} を使えなかったので、{1} で描きます", config.RenderDriver, gfx::DriverName()), "RenderDriver", args.record);
+		Dialog::Notify(ctx_->lang.Format("描画エンジン {0} を使えなかったので、{1} で描きます", config.RenderDriver, gfx::DriverName()), "RenderDriver", args.Records());
 	}
-	if (!languageError.empty()) { Dialog::Notify(languageError, "Language", args.record); }
+	if (!languageError.empty()) { Dialog::Notify(languageError, "Language", args.Records()); }
 	if (!config.ConsoleFont.empty()) {
 		std::string used;
 		if (!gfx::SetConsoleFont(config.ConsoleFont, used)) {
-			Dialog::Notify(ctx_->lang.Format("フォント「{0}」が見つからないので、自動で選んだフォントにしました", config.ConsoleFont), "ConsoleFont", args.record);
+			Dialog::Notify(ctx_->lang.Format("フォント「{0}」が見つからないので、自動で選んだフォントにしました", config.ConsoleFont), "ConsoleFont", args.Records());
 		}
 	}
 
 	// ---- SDL3 の初期化後: リソース読み込み ----
 	// (コマンドラインから録画するときは、知らせのダイアログで止めない)
-	skin.LoadSounds(config.SeVolume255(), args.record);
-	ctx_->elements.Load(args.record);
+	skin.LoadSounds(config.SeVolume255(), args.Records());
+	ctx_->elements.Load(args.Records());
 	// 譜面を入れる場所が分かるように、既定の譜面のフォルダ (Songs) が無ければ作っておく (配ったままの状態には無い)
 	if (config.SongFolders == GameConfig().SongFolders) {
 		std::error_code ignored;
 		std::filesystem::create_directories(Encoding::ToPath(config.SongFolders), ignored);
 	}
-	ctx_->songs.Scan(config.SongFolderPaths(), args.record);
+	ctx_->songs.Scan(config.SongFolderPaths(), args.Records());
 	sys::Log("songs: " + std::to_string(ctx_->songs.Songs().size()));
 	ctx_->field.Initialize(skin, config);
 
@@ -140,12 +140,12 @@ bool Application::Initialize() {
 	skin.ApplySePlaySpeed(config.SePlaySpeed());
 
 	// 前の更新の後片付けと、新しい版を確かめる (裏のスレッドで。コマンドラインから録画するときは確かめない)
-	ctx_->updater.Begin(Version, config.CheckUpdates && !args.record);
+	ctx_->updater.Begin(Version, config.CheckUpdates && !args.Records());
 
 	director_ = std::make_unique<SceneDirector>(*ctx_);
 	// exe に譜面をドロップして起動したとき (引数に譜面のパス) は、その譜面を読み込む
 	if (!args.chartPath.empty()) {
-		if (args.record) { ctx_->record.ReserveAuto(true); }
+		if (args.Records()) { ctx_->record.Reserve(args.record); }
 		if (args.editor) {
 			// 譜面制作モードにして読み込み (止めた演奏画面)、読み終えたら譜面エディターを開く
 			// (設定を変えるのはこのプロセスの中だけ。ただし後でほかの設定を変えて config.json を書くと、一緒に書かれる)
@@ -163,7 +163,11 @@ Application::CommandLine Application::ParseCommandLine() {
 	for (size_t i = 1; i < args.size(); ++i) {
 		const std::string& arg = args[i];
 		if (arg == "--record" || arg == "--record=auto") {
-			result.record = true;
+			result.record = RecordState::Reservation::Auto;
+			continue;
+		}
+		if (arg == "--record=ignore") {
+			result.record = RecordState::Reservation::Ignore;
 			continue;
 		}
 		if (arg == "--editor") {

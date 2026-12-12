@@ -53,9 +53,10 @@ void CommandConsole::BuildCommands() {
 
 	// 録画と演奏データ (RecordState)
 	//   /Record       … 最後の演奏データを書き出す        /Record 名前 … 名前を付けて残した演奏データを書き出す
-	//   /Record auto  … 次の演奏をオート演奏で書き出す    /Record off  … /Record auto の予約を取り消す
+	//   /Record auto  … 次の演奏をオート演奏で書き出す    /Record ignore … 次の演奏を、何も叩かずに書き出す (音符は流れていくだけ)
+	//   /Record off   … /Record auto・ignore の予約を取り消す
 	//   /SaveReplay 名前 … 最後の演奏データに名前を付けて残す (名前を省くと「曲名 日時」)
-	AddAction("Record", A::Always, TrKey("[名前 | auto | off]  録画する (省くと最後の演奏データ、auto は次の演奏をオート演奏で、off は予約の取り消し)"),
+	AddAction("Record", A::Always, TrKey("[名前 | auto | ignore | off]  録画する (省くと最後の演奏データ、auto は次の演奏をオート演奏で、ignore は次の演奏をノーツを叩かずに、off は予約の取り消し)"),
 		[this](const std::string& argument) {
 		RecordState& record = ctx_.record;
 		const std::string mode = Text::Trim(argument);
@@ -68,11 +69,15 @@ void CommandConsole::BuildCommands() {
 		}
 		const std::string encoder = " (" + encoderName + ", " + NumberParse::ToString(ctx_.config.RecordFps) + "fps → " + ctx_.config.RecordFolder + ")";
 		if (Text::EqualsIgnoreCase(mode, "auto")) {
-			record.ReserveAuto(true);
+			record.Reserve(RecordState::Reservation::Auto);
 			return ctx_.lang.Tr("次の演奏をオート演奏で録画します") + encoder;
 		}
+		if (Text::EqualsIgnoreCase(mode, "ignore")) {
+			record.Reserve(RecordState::Reservation::Ignore);
+			return ctx_.lang.Tr("次の演奏を、ノーツを叩かずに録画します") + encoder;
+		}
 		if (Text::EqualsIgnoreCase(mode, "off")) {
-			record.ReserveAuto(false);
+			record.Reserve(RecordState::Reservation::None);
 			return ctx_.lang.Tr("録画の予約を取り消しました");
 		}
 		if (ctx_.scene.Is(SceneId::Playing) || ctx_.scene.Is(SceneId::ChartLoad) || ctx_.scene.IsTransitioning()) {
@@ -89,7 +94,7 @@ void CommandConsole::BuildCommands() {
 		ctx_.scene.FadeTo(SceneId::ChartLoad);
 		return ctx_.lang.Format("演奏データを書き出します: {0}", label) + encoder;
 	});
-	// 候補: auto・off と、名前を付けて残した演奏データ (Replays フォルダの *.tmgreplay。last は除く)
+	// 候補: auto・ignore・off と、名前を付けて残した演奏データ (Replays フォルダの *.tmgreplay。last は除く)
 	commands_.back().choiceSource = [] {
 		std::vector<std::string> names;
 		std::error_code error;
@@ -99,7 +104,7 @@ void CommandConsole::BuildCommands() {
 			names.push_back(Encoding::FromPath(path.stem()));
 		}
 		std::sort(names.begin(), names.end());
-		names.insert(names.begin(), { "auto", "off" });
+		names.insert(names.begin(), { "auto", "ignore", "off" });
 		return names;
 	};
 

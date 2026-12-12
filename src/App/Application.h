@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Platform.h"
+#include "Record/RecordState.h"
 
 namespace tmg {
 
@@ -24,7 +25,8 @@ private:
 	// 起動時の引数
 	//   <譜面のパス>        … その譜面を読み込む (最初の .tja / .tmg)
 	//   <演奏データのパス>  … その演奏データを録画する (.tmgreplay。/Record 名前 と同じ)
-	//   --record            … 読み込んだ譜面をオート演奏で録画する (/Record auto と同じ)
+	//   --record            … 読み込んだ譜面をオート演奏で録画する (/Record auto と同じ。--record=auto とも書ける)
+	//   --record=ignore     … 読み込んだ譜面を、ノーツを叩かずに録画する (/Record ignore と同じ)
 	//   --editor            … 譜面制作モードで読み込み、読み終えたら譜面エディターを開く (ChartEditor)
 
 	static inline constexpr std::string_view Title = "TaikoManyGimmicks";
@@ -41,8 +43,10 @@ private:
 	class CommandLine {
 	public:
 		std::string chartPath;
-		bool record = false;
+		RecordState::Reservation record = RecordState::Reservation::None; // --record・--record=ignore
 		bool editor = false;
+		// コマンドラインから録画する (ダイアログを出さない・更新を確かめないなど)
+		bool Records() const { return record != RecordState::Reservation::None; }
 	};
 	static CommandLine ParseCommandLine();
 	void Shutdown();

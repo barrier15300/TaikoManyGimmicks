@@ -332,7 +332,7 @@ void PlayingScene::BeginRecording() {
 	// 譜面制作モードでは記録も録画もしない (/Record auto の予約は次の普通の演奏まで残す)
 	if (ctx_.config.ChartCreateMode || cd.ChartCreateMode) { return; }
 
-	// 演奏データの書き出し (/Record で読み直した) か、オート演奏の書き出し (/Record auto) か
+	// 演奏データの書き出し (/Record で読み直した) か、その場の書き出し (/Record auto・/Record ignore) か
 	std::optional<Replay> replay;
 	if (record.ExportPending()) {
 		replay = record.TakeExport(cd.SourcePath, cd.ParseSeed);
@@ -350,10 +350,11 @@ void PlayingScene::BeginRecording() {
 		exportFromReplay_ = true;
 		exportAuto_ = exportReplay_.autoAtStart;
 	}
-	else if (record.TakeAutoReservation()) {
+	else if (const RecordState::Reservation reserved = record.TakeReservation(); reserved != RecordState::Reservation::None) {
+		// (演奏データは空: ignore はオート演奏も切るので、何も叩かれない)
 		exportReplay_ = Replay();
 		exportFromReplay_ = false;
-		exportAuto_ = true;
+		exportAuto_ = reserved == RecordState::Reservation::Auto;
 	}
 	else {
 		// 普通の演奏: 叩いた入力を記録する (曲が終わったら Replays/last.tmgreplay に保存する)
