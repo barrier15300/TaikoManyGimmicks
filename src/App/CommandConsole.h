@@ -18,6 +18,7 @@ class SettingInfo;
 //   /gridtype 1        … 譜面制作モードのグリッドを変える
 //
 // 入力中は入力欄と補完候補 (型と今の値つき) を表示し、Tab で補完する (Shift+Tab で前の候補へ)。
+// 候補は、名前の頭が一致するものを先に、名前の途中に含むものを後に並べる (大文字小文字は問わない)。
 // ↑・↓ で、前に実行した行を選べる (ゲームを閉じるまで覚える)。実行後しばらく結果を表示する。
 // コマンド名の大文字小文字は区別しない。録画の書き出し中は開かない。
 class CommandConsole {
@@ -87,6 +88,8 @@ private:
 	void SetCompletion(const std::string& base, const std::string& result);
 	std::string TypedText() const; // 入力中の文字列 (先頭の "/" は除く)
 	const Command* FindCommand(std::string_view name) const;
+	// 入力中の名前に当てはまる、今使えるコマンド (名前の頭が一致するものを先に、途中に含むものを後に)
+	std::vector<const Command*> MatchingCommands(std::string_view typed) const;
 	// 補完候補に添える短い説明 ("小数 0 以上 = 25") と、詳しい説明 (複数行)
 	std::string ShortInfo(const Command& command) const;
 	std::vector<std::string> DetailLines(const Command& command) const;

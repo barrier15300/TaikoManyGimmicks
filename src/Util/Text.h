@@ -20,6 +20,8 @@ public:
 	// 大文字小文字を問わずに比べる・小文字にする (std::tolower。setlocale(".UTF-8") の下で 1 バイトずつ)
 	static bool EqualsIgnoreCase(std::string_view a, std::string_view b);
 	static bool StartsWithIgnoreCase(std::string_view text, std::string_view prefix);
+	// needle が text の中で最初に現れる位置 (大文字小文字を問わない。無ければ npos。needle が空なら 0)
+	static size_t FindIgnoreCase(std::string_view text, std::string_view needle);
 	static std::string ToLower(std::string_view text);
 
 	// delim で分割する。空要素は捨てる

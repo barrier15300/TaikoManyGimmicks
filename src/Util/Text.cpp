@@ -38,6 +38,13 @@ bool Text::StartsWithIgnoreCase(std::string_view text, std::string_view prefix) 
 	return true;
 }
 
+size_t Text::FindIgnoreCase(std::string_view text, std::string_view needle) {
+	for (size_t at = 0; at + needle.size() <= text.size(); ++at) {
+		if (StartsWithIgnoreCase(text.substr(at), needle)) { return at; }
+	}
+	return std::string_view::npos;
+}
+
 std::string Text::ToLower(std::string_view text) {
 	std::string result(text);
 	for (auto& ch : result) { ch = (char)std::tolower((unsigned char)ch); }

@@ -12,6 +12,24 @@
 
 namespace tmg {
 
+namespace {
+
+// items のうち、名前 (nameOf) が入力中の文字列 typed に当てはまるもの (大文字小文字は問わない)
+// 名前の頭が一致するものを先に、途中に含むものを後に並べる (それぞれ元の順のまま。typed が空なら全部)
+template<class T, class NameOf>
+std::vector<T> Matching(const std::vector<T>& items, std::string_view typed, NameOf nameOf) {
+	std::vector<T> head, inside;
+	for (const T& item : items) {
+		const size_t at = Text::FindIgnoreCase(nameOf(item), typed);
+		if (at == 0) { head.push_back(item); }
+		else if (at != std::string_view::npos) { inside.push_back(item); }
+	}
+	head.insert(head.end(), inside.begin(), inside.end());
+	return head;
+}
+
+} // namespace
+
 CommandConsole::CommandConsole(GameContext& ctx) : ctx_(ctx) {
 	BuildCommands();
 }
@@ -496,6 +514,14 @@ const CommandConsole::Command* CommandConsole::FindCommand(std::string_view name
 	return nullptr;
 }
 
+std::vector<const CommandConsole::Command*> CommandConsole::MatchingCommands(std::string_view typed) const {
+	std::vector<const Command*> available;
+	for (const auto& command : commands_) {
+		if (IsAvailable(command.availability)) { available.push_back(&command); }
+	}
+	return Matching(available, typed, [](const Command* command) { return std::string_view(command->name); });
+}
+
 // ------------------------------------------------------------
 // 入力
 // ------------------------------------------------------------
@@ -531,9 +557,9 @@ bool CommandConsole::Update(bool exporting) {
 	return true;
 }
 
-// Tab 補完
+// Tab 補完 (候補は、名前の頭が一致するものを先に、途中に含むものを後に並べる。MatchingCommands)
 //   候補が 1 つ   → コマンド名 + " " まで埋める
-//   候補が複数    → 共通部分まで埋める。もう埋まっていれば、Tab を押すたびに候補を順に切り替える
+//   候補が複数    → 名前の頭が一致する候補の共通部分まで埋める。もう埋まっていれば、Tab を押すたびに候補を順に切り替える
 //   引数を入力中 → 候補のある設定なら候補 (true / false など) を順に切り替える
 // Shift+Tab (step = -1) は逆の順に切り替える (切り替え始めは最後の候補から)
 void CommandConsole::Complete(int step) {
@@ -551,13 +577,8 @@ void CommandConsole::Complete(int step) {
 		for (const auto& command : commands_) {
 			if (!Text::EqualsIgnoreCase(command.name, name) || !IsAvailable(command.availability)) { continue; }
 			const std::vector<std::string> all = command.choiceSource ? command.choiceSource() : command.choices;
-			// 入力中の引数で始まる候補だけを順に出す (引数が空か、当てはまる候補が無ければ全部)
-			std::vector<std::string> values;
-			if (!argument.empty()) {
-				for (const std::string& value : all) {
-					if (Text::StartsWithIgnoreCase(value, argument)) { values.push_back(value); }
-				}
-			}
+			// 入力中の引数に当てはまる候補だけを順に出す (頭が一致するものを先に、途中に含むものを後に。当てはまる候補が無ければ全部)
+			std::vector<std::string> values = Matching(all, argument, [](const std::string& value) { return std::string_view(value); });
 			if (values.empty()) { values = all; }
 			if (values.empty()) { return; }
 			const int count = (int)values.size();
@@ -568,12 +589,7 @@ void CommandConsole::Complete(int step) {
 		return;
 	}
 
-	std::vector<const Command*> candidates;
-	for (const auto& command : commands_) {
-		if (IsAvailable(command.availability) && Text::StartsWithIgnoreCase(command.name, base)) {
-			candidates.push_back(&command);
-		}
-	}
+	const std::vector<const Command*> candidates = MatchingCommands(base);
 	if (candidates.empty()) { return; }
 
 	if (candidates.size() == 1) {
@@ -589,9 +605,10 @@ void CommandConsole::Complete(int step) {
 		return;
 	}
 
-	// 共通部分 (大文字小文字は無視して比べる)
-	std::string common = candidates[0]->name;
+	// 名前の頭が一致する候補 (前に並んでいる) の共通部分 (大文字小文字は無視して比べる。途中に含むものだけなら埋めない)
+	std::string common = Text::StartsWithIgnoreCase(candidates[0]->name, base) ? candidates[0]->name : std::string();
 	for (const Command* command : candidates) {
+		if (!Text::StartsWithIgnoreCase(command->name, base)) { break; }
 		size_t length = 0;
 		while (length < common.size() && length < command->name.size() &&
 			tolower((unsigned char)common[length]) == tolower((unsigned char)command->name[length])) {
@@ -801,17 +818,17 @@ void CommandConsole::Draw() const {
 			}
 		}
 		else {
-			// 補完候補: 今使えるコマンドのうち、入力中の文字列で始まるもの (型と今の値を添える)
-			int total = 0;
-			for (const auto& command : commands_) {
-				if (!IsAvailable(command.availability) || !Text::StartsWithIgnoreCase(command.name, typed)) { continue; }
-				++total;
-				if (row >= maxRows) { continue; }
-				const std::string candidate = typed + command.name.substr(typed.size());
-				const int nameWidth = gfx::ConsoleStringWidth(candidate.c_str());
-				LabelText::Console(0, (float)(kRowHeight * row), gray, back, 160, candidate);
-				gfx::DrawConsoleString(0, kRowHeight * row, typed, white);
-				LabelText::Console((float)(nameWidth + 12), (float)(kRowHeight * row), dim, back, 160, ShortInfo(command));
+			// 補完候補: 今使えるコマンドのうち、入力中の文字列に当てはまるもの (頭が一致するものを先に、途中に含むものを後に。型と今の値を添える)
+			const std::vector<const Command*> matches = MatchingCommands(typed);
+			const int total = (int)matches.size();
+			for (const Command* command : matches) {
+				if (row >= maxRows) { break; }
+				const std::string& name = command->name;
+				const size_t at = Text::FindIgnoreCase(name, typed);
+				const float y = (float)(kRowHeight * row);
+				LabelText::Console(0, y, gray, back, 160, name);
+				gfx::DrawConsoleString((float)gfx::ConsoleStringWidth(name.substr(0, at)), y, name.substr(at, typed.size()), white); // (当てはまったところを白く)
+				LabelText::Console((float)(gfx::ConsoleStringWidth(name) + 12), y, dim, back, 160, ShortInfo(*command));
 				++row;
 			}
 			if (total >= maxRows) {
