@@ -340,11 +340,16 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	// 太鼓さん大次郎の再現では、分岐を決めた時点で選んだ段のノーツを分岐なし (Null) に確定する (BranchDirector::SettleDaijiroGroup)。
 	// 段の切り替えのアニメーションでは、それらも書かれている段 (切り替え先) と一緒に下りてくる。
 	// 逆に、その #BRANCHSTART で選ばれなかった切り替え元の段のノーツ (表示しないにした) は、アニメーションが終わるまで
-	// 切り替え元の段と一緒に抜けていく (始まった瞬間に消さない)
+	// 切り替え元の段と一緒に抜けていく (始まった瞬間に消さない)。
+	// ただし、切り替えが始まる前に判定枠を過ぎていたもの (連打・風船は終点まで) は、切り替え先の段と一緒に動かさない
+	// (それまで描いていた位置から段 1 つ分ずれて飛んでしまう。Wavetapper を叩かずに流したときの 7.9 秒。
+	//  本家はスクロール枠より左を描かないので、そこは見えない所)
 	BranchType slideBranch = item.IsBranch;
 	if (cd.Environment == GameEnvironment::Taikodaijiro && item.WrittenBranch != BranchType::Null) {
 		if (const auto ends = BranchTransition::Ends(cd.NowBranchAnimation)) {
-			if (item.IsBranch == BranchType::Null && item.WrittenBranch == ends->second) { slideBranch = ends->second; }
+			const double lastTime = IsRollType(item.Type) || IsBalloonType(item.Type) ? end.AbsTime : item.AbsTime;
+			const bool passedBeforeSlide = lastTime < ctx_.session.anim[Anim::Branch];
+			if (item.IsBranch == BranchType::Null && item.WrittenBranch == ends->second && !passedBeforeSlide) { slideBranch = ends->second; }
 			else if (item.IsBranch == BranchType::NotDisplay && item.WrittenBranch == ends->first &&
 				(item.BranchGroup == cd.DaijiroAnimationGroup || item.DaijiroLeaveGroup == cd.DaijiroAnimationGroup)) {
 				slideBranch = ends->first;
