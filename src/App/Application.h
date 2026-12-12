@@ -30,6 +30,8 @@ private:
 	//   --editor            … 譜面制作モードで読み込み、読み終えたら譜面エディターを開く (ChartEditor)
 
 	static inline constexpr std::string_view Title = "TaikoManyGimmicks";
+	// 版 (リリースの名前 v1.1 などと同じ数にする)。ウィンドウの題・自動更新が比べる今の版・tools/MakeRelease.py が出すリリースの名前に使う。
+	// Windows の exe に入れるマニフェストの版 (1.1.0.0) も、ビルドのときにここから作る (CMakeLists.txt)。上げる手順は REFACTORED.md の「版を上げるとき」
 	static inline constexpr std::string_view Version = "ver1.1";
 	// 本体のログ (exe のフォルダに書く。起動のたびに書き直し、前の回の分は TaikoManyGimmicks.prev.log に 1 つ残す)
 	static inline const std::string LogPath = "TaikoManyGimmicks.log";

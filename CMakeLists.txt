@@ -341,6 +341,19 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
 	${TMG_THIRDPARTY_SOURCES} ${TMG_UTIL_SOURCES} ${TMG_SDL_SOURCES} ${TMG_CORE_SOURCES} ${TMG_CHART_SOURCES} ${TMG_EDITOR_LIB_SOURCES} ${GAME_SOURCES})
 
 if(WIN32)
+	# マニフェストの版 (a.b.c.d) は、src/App/Application.h の Version (ver1.1 など) から作る。版を上げるときに直すのを Application.h だけにするため
+	set(TMG_APP_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/src/App/Application.h")
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TMG_APP_HEADER}")
+	file(STRINGS "${TMG_APP_HEADER}" TMG_VERSION_LINE REGEX "std::string_view Version = " ENCODING UTF-8)
+	if(NOT TMG_VERSION_LINE MATCHES "Version = \"[^0-9\"]*([0-9]+(\\.[0-9]+)*)\"")
+		message(FATAL_ERROR "src/App/Application.h の Version から版の数を読めません: ${TMG_VERSION_LINE}")
+	endif()
+	string(REPLACE "." ";" TMG_VERSION_PARTS "${CMAKE_MATCH_1}")
+	list(APPEND TMG_VERSION_PARTS 0 0 0)
+	list(SUBLIST TMG_VERSION_PARTS 0 4 TMG_VERSION_PARTS)
+	list(JOIN TMG_VERSION_PARTS "." TMG_MANIFEST_VERSION)
+	set(TMG_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/ActiveCodePageUTF8.manifest")
+	configure_file("${CMAKE_CURRENT_SOURCE_DIR}/manifest/ActiveCodePageUTF8.manifest.in" "${TMG_MANIFEST}" @ONLY)
 	if(MSVC)
 		# アイコン (Resource.rc) と、プロセスのコードページを UTF-8 にするマニフェスト
 		# (Resource.rc はビルドのフォルダに写して使う。ソースのフォルダの外のファイルは、作るファイルの名前がフルパス
@@ -349,14 +362,14 @@ if(WIN32)
 		configure_file("${TMG_ROOT_DIR}/Resource.rc" "${CMAKE_CURRENT_BINARY_DIR}/Resource.rc" COPYONLY)
 		target_sources(TaikoManyGimmicks PRIVATE
 			"${CMAKE_CURRENT_BINARY_DIR}/Resource.rc"
-			"${CMAKE_CURRENT_SOURCE_DIR}/manifest/ActiveCodePageUTF8.manifest")
+			"${TMG_MANIFEST}")
 	else()
 		# MinGW: Resource.rc (UTF-16・winres.h) は読めないので、同じ内容の .rc を作る
 		file(TO_CMAKE_PATH "${TMG_ROOT_DIR}" TMG_ROOT)
 		file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tmg_mingw.rc"
 			"#include \"${TMG_ROOT}/resource.h\"\n"
 			"IDI_ICON1 ICON \"${TMG_ROOT}/TaikoManyGimmicks.ico\"\n"
-			"1 24 \"${CMAKE_CURRENT_SOURCE_DIR}/manifest/ActiveCodePageUTF8.manifest\"\n")
+			"1 24 \"${TMG_MANIFEST}\"\n")
 		target_sources(TaikoManyGimmicks PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tmg_mingw.rc")
 		target_link_options(TaikoManyGimmicks PRIVATE -static)
 	endif()

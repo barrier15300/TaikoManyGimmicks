@@ -64,6 +64,20 @@ OS で処理が違うところだけを `#ifdef _WIN32` で切り替えていま
 - **ログ:** `sys::Log` は、標準エラーと、exe のフォルダの `TaikoManyGimmicks.log`（`Application::LogPath`。起動のたびに書き直し、前の回の分は `.prev.log`）に、時刻を付けて書きます（`Sdl/Log.cpp`。どのスレッドからでも）。書くのは、起動の情報・画面の切り替え・譜面の読み込み・録画の結果・ダイアログの中身と選んだもの・Sdl 層のエラーです。処理されなかった例外（アクセス違反など）は、番号・場所（モジュール名 + 位置）・呼び出し元を書いてから落ちます。行の数には上限があります（20000 行）。
 - `src/Sdl/` は SDL の状態を持つ部分なので、「方針」の決まりの例外です（`tmg` 名前空間のゲームのコードは今までどおり）。SDL のウィンドウ・GPU デバイス・音の出力は、プログラムに 1 つずつしか無く、SDL の音のコールバックなどからもたどる必要があるため、それぞれ関数内の `static` の状態（`gfx` の `G()` など）に持ちます。ゲームのコードからは `gfx::DrawBox` のような名前空間の関数（外部リンケージ）で呼びます。音のコールバックとメインのスレッドが共有する状態は `Mixer::mutex` で守ります
 
+## 版を上げるとき（リリースの手順）
+
+版の番号を手で書くのは、次の 2 か所だけです。リリースのたびに、この順で進めます。
+
+1. **CHANGELOG.md**：「## 現在の版」を「## v1.2（タグ）」に書き換え、その上に新しい「## 現在の版」（「v1.2（タグ）からの変更です。まだありません。」）を足す。タグはリリースの日付（`2026_12_13` など）。
+2. **`src/App/Application.h` の `Version`** を `"ver1.2"` にする。ウィンドウの題、自動更新が比べる今の版、パッケージを作る `tools/MakeRelease.py`（手元だけにある）が出すリリースの名前に使う。
+   - Windows の exe に入れるマニフェストの版（`1.2.0.0`）は、ビルドのときにここから作る（`manifest/ActiveCodePageUTF8.manifest.in`）ので、手では直さない。
+3. 1・2 をコミットして、プッシュする。
+4. そのコミットで Windows と Linux の Release をビルドして、パッケージ（`TaikoManyGimmicks-windows.zip`・`TaikoManyGimmicks-linux.zip`）を作る。Docs の CHANGELOG.md もビルドのときに写るので、必ず 1・2 の後に作る。
+5. GitHub でリリースを作る。タグは 1 の日付で、3 のコミットに付ける。名前は版（`v1.2`）にして、4 の zip を 2 つとも付ける。
+   - 自動更新は、いちばん新しいリリース（pre-release・draft は除く）の名前の数を今の版と比べ、名前に windows / linux を含む .zip を取ってくる。
+
+変えないもの：`dist/README.txt` の「ver1.0 からの TaikoManyGimmicks は…」（作り直した最初の版のこと）、CHANGELOG.md の前の版の見出し、コメントの中の例（`v1.1 など`）。
+
 ## 方針
 
 - **書き換えられるグローバル変数・静的メンバなし。** 全状態は `Application` が 1 つだけ持つ `GameContext` か、各シーンのメンバにあります（例: config.json の写しを残すかどうかは `GameContext::settings`（`SettingsFile`）のメンバ）。不変の定数（`const` / `constexpr`。例: `Application::WindowText`）はグローバル・静的メンバでもかまいません。関数内の `static` も、不変なら使ってかまいません（設定の定義の表など）。C の API に渡す文字列の定数は、NUL 終端が保証される `std::string` などにします（`std::string_view` は保証されない）。
@@ -88,7 +102,7 @@ OS で処理が違うところだけを `#ifdef _WIN32` で切り替えていま
 ├─ CMakeLists.txt, CMakePresets.json  ビルド（Windows・Linux 共通）
 ├─ cmake/      ビルドで使うもの（CopyNewer：スキンを exe の隣に写す、PatchTextEditor：ImGuiColorTextEdit に当てるパッチと TextEditorBox*.inl）
 ├─ dist/       exe と一緒に配る説明書（README.txt）
-├─ manifest/   ActiveCodePageUTF8.manifest（プロセスのコードページを UTF-8 にするマニフェスト。Windows の exe に入れる）
+├─ manifest/   ActiveCodePageUTF8.manifest.in（プロセスのコードページを UTF-8 にするマニフェスト。版を入れてビルドのフォルダに写し、Windows の exe に入れる）
 ├─ third_party/ nlohmann/json.hpp, stb_image, stb_vorbis, dr_wav, dr_mp3, dr_flac（1 ファイルで完結するライブラリ）
 ├─ math_expr_jit_cpp/  譜面の数式（math_expr）
 ├─ Skins/・Languages/  スキン・画面に出す言葉の訳（ビルドのたびに exe の隣に写す）
@@ -353,7 +367,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
   - 確認: `x64/Debug/Songs` の全 20 譜面の解析結果は、今までの決め方と完全に一致した。合成した譜面で、UTF-8 の譜面に壊れたバイトが混ざっていてもタイトル・サブタイトルが正しく読めること、#INCLUDE 先が読み込み元の文字コードを引き継ぐこと、TITLE の後ろのコメントは判定に使わないこと、Shift-JIS・英数字だけのタイトル・BOM 付きは今までどおりに読めることを確かめた。TITLE が UTF-8 でほかの行が Shift-JIS という混在したファイルでは、TITLE が優先されるのでほかの日本語は置換文字になる
 - 変換はメモリ上だけで行い、元のファイルは書き換えません。ただし TJA→TMG 変換で書き出す `.tmg` は UTF-8 になります。
 - パスも UTF-8 で扱います。`std::filesystem` には `Encoding::ToPath` / `FromPath` を通して渡し、メッセージボックスは `Dialog::Show`（MessageBoxW）で出します。
-- **マニフェスト**：`manifest/ActiveCodePageUTF8.manifest`（`<activeCodePage>UTF-8</activeCodePage>`）を exe に埋め込みます（CMakeLists.txt。MSVC ではマニフェストのファイルをソースに入れる）。Windows 10 1903 以降では、プロセスの ANSI コードページが UTF-8 になり、C ランタイムや `*A` 系 API も UTF-8 で動きます（互換レイヤー・SDL2 は UTF-8 のまま扱う）。C ランタイムも `setlocale(LC_ALL, ".UTF-8")` で UTF-8 にしています。
+- **マニフェスト**：`manifest/ActiveCodePageUTF8.manifest.in`（`<activeCodePage>UTF-8</activeCodePage>`）に版（`Application::Version` から作る）を入れてビルドのフォルダに写し、exe に埋め込みます（CMakeLists.txt。MSVC ではマニフェストのファイルをソースに入れる）。Windows 10 1903 以降では、プロセスの ANSI コードページが UTF-8 になり、C ランタイムや `*A` 系 API も UTF-8 で動きます（互換レイヤー・SDL2 は UTF-8 のまま扱う）。C ランタイムも `setlocale(LC_ALL, ".UTF-8")` で UTF-8 にしています。
 
 ## 元コードとの対応表
 

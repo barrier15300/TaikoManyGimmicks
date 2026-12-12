@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <!-- プロセス全体の ANSI コードページを UTF-8 にする (Windows 10 1903 以降)。
-     これにより *A 系の Win32 API・C ランタイム・std::filesystem::path(std::string) なども UTF-8 で動く -->
+     これにより *A 系の Win32 API・C ランタイム・std::filesystem::path(std::string) なども UTF-8 で動く。
+     CMake がビルドのフォルダに写して使う。assemblyIdentity の version には、src/App/Application.h の Version (ver1.1 → 1.1.0.0) が入る -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity type="win32" name="TaikoManyGimmicks" version="1.0.0.0"/>
+  <assemblyIdentity type="win32" name="TaikoManyGimmicks" version="@TMG_MANIFEST_VERSION@"/>
   <application>
     <windowsSettings>
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
