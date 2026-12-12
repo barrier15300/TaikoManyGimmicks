@@ -1,4 +1,4 @@
-# .tmg 譜面の書き方（TaikoManyGimmicks ver1.0）
+# .tmg 譜面の書き方
 
 .tmg は TaikoManyGimmicks の譜面の形式です。.tja に近い書き方に、次のものを足しています。
 
@@ -10,7 +10,7 @@
 - **ほかのファイルを取り込む** `#INCLUDE`
 - **読み込むときの分かれ道とくり返し** `#IF`・`#LOOP`
 
-この文書は、TaikoManyGimmicks ver1.0 が `.tmg` をどう読むかを、譜面を書く人向けにまとめたものです。
+この文書は、TaikoManyGimmicks が `.tmg` をどう読むかを、譜面を書く人向けにまとめたものです。
 ゲームの使い方は README.txt、譜面エディターの使い方は EDITOR.md にあります。
 
 ---

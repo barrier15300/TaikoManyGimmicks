@@ -417,13 +417,14 @@ else()
 endif()
 add_dependencies(TaikoManyGimmicks tmg_dxc)
 
-# exe と一緒に配る説明書 (遊ぶ人・譜面やスキンを作る人向け。dist/README.txt・TMG_FORMAT.md・EDITOR.md・SKIN_SCRIPT.md) を、exe の隣の Docs フォルダに写す。
+# exe と一緒に配る説明書 (遊ぶ人・譜面やスキンを作る人向け。dist/README.txt・TMG_FORMAT.md・EDITOR.md・SKIN_SCRIPT.md) と変更履歴 (CHANGELOG.md) を、exe の隣の Docs フォルダに写す。
 # ビルドのたびに、変わったものだけ写す (説明書だけを直したときも写るように、exe のリンクとは別の小さなターゲットにする)
 set(TMG_BUNDLED_DOCS
 	"${CMAKE_CURRENT_SOURCE_DIR}/dist/README.txt"
 	"${CMAKE_CURRENT_SOURCE_DIR}/TMG_FORMAT.md"
 	"${CMAKE_CURRENT_SOURCE_DIR}/EDITOR.md"
-	"${CMAKE_CURRENT_SOURCE_DIR}/SKIN_SCRIPT.md")
+	"${CMAKE_CURRENT_SOURCE_DIR}/SKIN_SCRIPT.md"
+	"${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md")
 add_custom_target(tmg_bundled_docs ALL
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${TMG_OUTPUT_DIR}/Docs"
 	COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TMG_BUNDLED_DOCS} "${TMG_OUTPUT_DIR}/Docs"

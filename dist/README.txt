@@ -1,9 +1,9 @@
-# TaikoManyGimmicks ver1.0 説明書
+# TaikoManyGimmicks 説明書
 
 いろんなギミックをかんたんに作れる命令を、たくさん入れた太鼓のシミュレーターです。
 .tja の譜面と、ギミック用に広げた独自の形式 .tmg の譜面を遊べます。
 
-ver1.0 は、前の版（ver0.6.6α）を作り直した版です。
+ver1.0 からの TaikoManyGimmicks は、前の版（ver0.6.6α）を作り直したものです。
 0.6.6α と同じ Skins・Songs のフォルダをそのまま使えます。
 
 この説明書のほかに、次の説明書があります（同じフォルダに入っています）。
@@ -11,6 +11,7 @@ ver1.0 は、前の版（ver0.6.6α）を作り直した版です。
 - TMG_FORMAT.md : .tmg の書き方（命令の一覧・数式・変数・関数など）
 - EDITOR.md     : 譜面エディターの使い方
 - SKIN_SCRIPT.md: スキンの書き方（skinconfig.json と Lua）
+- CHANGELOG.md  : 版ごとの変更（変更履歴）
 
 0.6.6α を使っていた人は、先に「0.6.6α から来た人へ」を読んでください。
 
@@ -33,7 +34,7 @@ screen, open the "Display" page and set "Language", or press / and type: Languag
   0.6.6α の config.ini と keyconfig.ini は、初めて起動したときに読んで config.json に移します。
   元のファイルは消しませんが、それ以後は使いません。
   0.6.6α は、config.ini の true / false の項目を 0 / 1 で書くと読んでいませんでした（既定の値のままでした）。
-  ver1.0 は 0 / 1 も読むので、移したあとに初めて効く値があります。設定画面で一度確かめてください。
+  今の版は 0 / 1 も読むので、移したあとに初めて効く値があります。設定画面で一度確かめてください。
 
 - 設定画面で変えた値は、すぐに config.json に保存されるようになりました（0.6.6α は保存されませんでした）。
 
@@ -93,7 +94,7 @@ exe と同じフォルダに、次のものを置きます。
 - Skins\      スキン（Skins\Default。無いと画面に何も出ません）
 - Songs\      譜面を置くところ（無ければ、起動したときに作ります）
 - Languages\  画面の言葉（ja.json・en.json）
-- Docs\       説明書（このファイルなど）
+- Docs\       説明書と変更履歴（このファイル・CHANGELOG.md など）
 - tools\       ゲームが使うほかのプログラムを置くところ
   - tools\dxc\     スキンのシェーダー（….hlsl）を変換するもの（DirectX Shader Compiler。ライセンスの文も入っています）
   - ffmpeg.exe・yt-dlp.exe を自分で入れるときも、ここに置けます（前の版では dxc は exe の隣の dxc\ にありました）
