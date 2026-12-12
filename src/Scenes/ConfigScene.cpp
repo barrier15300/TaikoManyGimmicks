@@ -848,11 +848,12 @@ void ConfigScene::UpdateDropdown() {
 	const std::vector<ListItem> items = ListItems(info); // 調べ終わると増える
 	const int count = (int)items.size();
 	const int rows = (std::min)(count, DropdownMaxRows);
+	const int maxScroll = (std::max)(0, count - rows);
+	// 選んでいる行が見える所まで、一覧を送る (キーで動かしたとき)
 	auto keepVisible = [&] {
-		d.cursor = std::clamp(d.cursor, 0, count - 1);
 		if (d.cursor < d.scroll) { d.scroll = d.cursor; }
 		if (d.cursor >= d.scroll + rows) { d.scroll = d.cursor - rows + 1; }
-		d.scroll = std::clamp(d.scroll, 0, (std::max)(0, count - rows));
+		d.scroll = std::clamp(d.scroll, 0, maxScroll);
 	};
 	// 選べない行は飛ばす
 	auto move = [&](int delta) {
@@ -866,12 +867,28 @@ void ConfigScene::UpdateDropdown() {
 		}
 		keepVisible();
 	};
-	keepVisible();
+	// 行の数が変わったときのために、範囲に収める (毎フレームは、選んでいる行まで送らない: ホイールで回した分が戻ってしまう)
+	d.cursor = std::clamp(d.cursor, 0, count - 1);
+	d.scroll = std::clamp(d.scroll, 0, maxScroll);
 
 	MouseInput& mouse = ctx_.mouse;
-	if (mouse.Wheel() != 0) { d.scroll = std::clamp(d.scroll - mouse.Wheel(), 0, (std::max)(0, count - rows)); }
+	// ホイール: 一覧を回す。選んでいる行が外に出たら、見えている端の行に移す (回した後の Enter で、見えない行を選ばないように)
+	const bool wheeled = mouse.Wheel() != 0;
+	if (wheeled) {
+		d.scroll = std::clamp(d.scroll - mouse.Wheel(), 0, maxScroll);
+		const bool above = d.cursor < d.scroll;
+		if (above || d.cursor >= d.scroll + rows) {
+			for (int v = 0; v < rows; ++v) {
+				const int index = above ? d.scroll + v : d.scroll + rows - 1 - v;
+				if (index < count && items[(size_t)index].enabled) {
+					d.cursor = index;
+					break;
+				}
+			}
+		}
+	}
 	// マウスが乗った行を選ぶ
-	if (MouseX() != hoverX_ || MouseY() != hoverY_) { // 動かしたときだけ (キーで選んだ行を、止まっているマウスが上書きしないように)
+	if (wheeled || MouseX() != hoverX_ || MouseY() != hoverY_) { // 動かしたか回したときだけ (キーで選んだ行を、止まっているマウスが上書きしないように)
 		hoverX_ = MouseX();
 		hoverY_ = MouseY();
 		for (int v = 0; v < rows; ++v) {
