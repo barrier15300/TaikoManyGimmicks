@@ -37,6 +37,7 @@ public:
 	double demoStart = 0;              // DEMOSTART: (秒。選曲画面の試聴を始める位置)
 	double total = 100;                // TOTAL: (魂ゲージの増え方の百分率。100 で普通)
 	std::optional<double> seVolume;    // SEVOL:
+	std::string skin;                  // SKIN: (演奏に使うスキン。Skins の中のフォルダ名か、譜面のフォルダからのパス (譜面に同梱したスキン)。SkinLoading::OfChart)
 	std::vector<CourseInfo> courses;   // ファイルに書かれた順
 
 	// 指定したコース (同じコースが複数あれば後のもの)。無ければ nullptr
@@ -75,6 +76,7 @@ private:
 	ChartResult<void> DemoStart(const std::string& value, ChartInfo& info, const ChartDiagnosis& at) const;
 	ChartResult<void> Total(const std::string& value, ChartInfo& info, const ChartDiagnosis& at) const;
 	ChartResult<void> SeVolume(const std::string& value, ChartInfo& info, const ChartDiagnosis& at) const;
+	ChartResult<void> SkinName(const std::string& value, ChartInfo& info, const ChartDiagnosis& at) const;
 
 	// ---- コース ----
 	ChartResult<void> Course(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;

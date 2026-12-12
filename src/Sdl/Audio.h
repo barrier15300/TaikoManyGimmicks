@@ -41,6 +41,9 @@ public:
 
 	// 鳴らす。fromTop: 最初から (鳴っていれば次の声で) / false: 止めた位置から
 	void PlayBack(bool fromTop = true) const;
+	// 最初から鳴らす (鳴っていれば次の声で。PlayBack と同じ)。この声だけの音量 volume255 (SetVolume255 の音量に掛ける。同じ曲線)・
+	// 速さの倍率 speed (周波数に掛ける)・繰り返すか loop を決める (スキンの要素が鳴らす音。ストリーミングの音には使えない)
+	void PlayVoice(int volume255, double speed, bool loop) const;
 	// 繰り返し鳴らす。startSeconds の位置から鳴らし、終わったらまたそこへ戻る (曲の長さを超えていれば最初から。ストリーミングでない音は、2 回目からは最初から)
 	void PlayLoop(double startSeconds = 0) const;
 	void Stop() const;

@@ -44,7 +44,8 @@ public:
 	static std::string NumberLabel(double value);
 
 private:
-	void DrawRectangular(double unit, double ox, double oy) const;
+	// chartScale: px 単位の目盛りを譜面の px (スキンのエミュレート解像度の px) で出すための倍率 (Skin::ChartScale)
+	void DrawRectangular(double unit, double ox, double oy, double chartScale) const;
 	void DrawPolar(double unit, double ox, double oy) const;
 };
 

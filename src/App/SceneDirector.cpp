@@ -1,5 +1,8 @@
 ﻿#include "App/SceneDirector.h"
+#include "App/SettingActions.h"
+#include "App/SkinLoading.h"
 #include "Chart/ChartSource.h"
+#include "Core/Dialog.h"
 #include "Render/LabelText.h"
 #include "Util/Encoding.h"
 #include "Util/Text.h"
@@ -120,13 +123,17 @@ void SceneDirector::Run() {
 void SceneDirector::Proc() {
 	ctx_.input.Poll();
 	ctx_.mouse.Poll();
-	// 画面の下の知らせをクリック: その知らせを閉じる (そのクリックは画面に渡さない)
+	// 画面の下の知らせをクリック: その知らせを閉じる (そのクリックは画面に渡さない。押すと何かする知らせなら、それをする)
 	for (const auto& click : ctx_.mouse.Presses()) {
-		if ((click.button & Mouse::Left) && sys::DismissNoticeAt(click.x, click.y)) {
+		if (!(click.button & Mouse::Left)) { continue; }
+		if (const std::optional<std::string> action = sys::DismissNoticeAt(click.x, click.y)) {
 			ctx_.mouse.MuteThisTick();
+			RunNoticeAction(*action);
 			break;
 		}
 	}
+	PollUpdater();
+	PollRestart();
 	// 設定 SongFolders を変えた: 曲の一覧を読み直す (読み込み中・演奏中は、選曲画面などに戻ってから。設定画面にいる間は、閉じてから)。
 	// 画面を切り替えている途中なら、切り替えの黒い間に読み直す (UpdateTransition。フェードインの動きが消えないように)
 	if (ctx_.songsReloadRequested && !ctx_.scene.IsTransitioning() && SongsReloadAllowedIn(ctx_.scene.Current())) {
@@ -205,7 +212,98 @@ void SceneDirector::EnterCurrentScene() {
 	if (current != SceneId::ChartLoad && current != SceneId::Playing && ctx_.record.RestoreSettings(ctx_.config)) {
 		ctx_.skin.ApplySePlaySpeed(ctx_.config.SePlaySpeed());
 	}
+	// 譜面が決めたスキン (SKIN:) は、読み込み・演奏・結果の画面の間だけ。ほかの画面に入ったら、設定のスキンに戻す
+	if (current != SceneId::ChartLoad && current != SceneId::Playing && current != SceneId::Result && !ctx_.chartSkin.empty()) {
+		ctx_.chartSkin.clear();
+		if (ctx_.skin.FolderName() != SkinLoading::Wanted(ctx_)) { ReloadSkin(); }
+	}
 	SceneOf(current).OnEnter();
+}
+
+// 自動更新の知らせ。演奏中・読み込み中・書き出し中は出さない (選曲画面などに戻ってから)
+void SceneDirector::PollUpdater() {
+	const SceneId scene = ctx_.scene.Current();
+	if (scene == SceneId::ChartLoad || scene == SceneId::Playing || scene == SceneId::End || IsExporting()) { return; }
+	Updater& updater = ctx_.updater;
+	const Localization& lang = ctx_.lang;
+	while (std::optional<Updater::Event> event = updater.TakeEvent()) {
+		const std::string& version = event->release.version;
+		const std::string problem = lang.Format(event->problem, event->detail);
+		switch (event->kind) {
+		case Updater::EventKind::Found:
+			// (/Update restart で頼まれていれば、知らせずにダウンロードする)
+			if (updater.RestartRequested() && updater.Download()) { break; }
+			sys::PostNotice(lang.Format("新しい版 {0} があります (今は {1})。ここを押すと更新します (/Update でも)", version, updater.CurrentVersion()),
+				"Update", sys::MessageKind::Information, std::string(UpdateAction));
+			break;
+		case Updater::EventKind::UpToDate:
+			updater.CancelRestart();
+			console_.ShowMessage(lang.Format("今の版 {0} が最新です", updater.CurrentVersion()));
+			break;
+		case Updater::EventKind::CheckFailed:
+			updater.CancelRestart();
+			console_.ShowMessage(lang.Format("新しい版を確かめられませんでした: {0}", problem));
+			break;
+		case Updater::EventKind::Ready:
+			if (updater.RestartRequested()) { break; } // (すぐ再起動する)
+			sys::PostNotice(lang.Format("{0} の準備ができました。ここを押すと、ゲームを再起動して入れ替えます (このまま終えても、終えるときに入れ替えます)", version),
+				"Update", sys::MessageKind::Information, std::string(RestartAction));
+			break;
+		case Updater::EventKind::DownloadFailed:
+			updater.CancelRestart();
+			sys::PostNotice(lang.Format("新しい版をダウンロードできませんでした: {0}", problem), "Update", sys::MessageKind::Error);
+			break;
+		case Updater::EventKind::Installed:
+			sys::PostNotice(lang.Format("{0} に更新しました", version), "Update", sys::MessageKind::Information);
+			break;
+		case Updater::EventKind::InstallFailed:
+			sys::PostNotice(lang.Format("{0} に更新できませんでした (前の版のままです): {1}", version, problem), "Update", sys::MessageKind::Error);
+			break;
+		}
+	}
+	// 再起動して入れ替えるよう頼まれていて、準備ができた: 終える (入れ替えと起動は Application::Shutdown)
+	if (updater.WantsRestart() && !ctx_.scene.IsTransitioning()) {
+		if (ctx_.editor.ConfirmQuit()) { ctx_.scene.FadeTo(SceneId::End); }
+		else { updater.CancelRestart(); }
+	}
+}
+
+void SceneDirector::PollRestart() {
+	if (!ctx_.restartRequested || ctx_.scene.IsTransitioning()) { return; }
+	const SceneId scene = ctx_.scene.Current();
+	if (scene == SceneId::ChartLoad || scene == SceneId::Playing || scene == SceneId::End || IsExporting()) { return; }
+	ctx_.restartRequested = false;
+	if (!ctx_.editor.ConfirmQuit()) { return; } // (譜面エディターの保存していない変更を捨てないなら、やめる)
+	std::string notice;
+	if (!SettingActions::Save(ctx_, notice)) {
+		console_.ShowMessage(ctx_.lang.Format("設定を保存できなかったので、再起動しません: {0}", notice));
+		return;
+	}
+	sys::Log("restart");
+	ctx_.restartOnExit = true;
+	ctx_.scene.FadeTo(SceneId::End);
+}
+
+void SceneDirector::RunNoticeAction(const std::string& action) {
+	Updater& updater = ctx_.updater;
+	const Localization& lang = ctx_.lang;
+	if (action == UpdateAction) {
+		const std::optional<Updater::Release> release = updater.FoundRelease();
+		if (!release || updater.CurrentStage() != Updater::Stage::Found) { return; }
+		const std::string text = lang.Format("{0} に更新しますか？ ({1})\nダウンロードして、ゲームを終えるときに入れ替えます。Songs・config.json・自分で入れたスキンはそのままです。\n\n{2}",
+			release->version, release->SizeText(), release->Summary());
+		if (Dialog::Confirm(text, "Update", lang) && updater.Download()) {
+			console_.ShowMessage(lang.Format("{0} をダウンロードしています ({1})。終わったら知らせます", release->version, release->SizeText()));
+		}
+	}
+	else if (action == SettingActions::RelaunchAction) {
+		if (Dialog::Confirm(lang.Tr("ゲームを再起動しますか？ (今の設定を保存してから再起動します)"), "Restart", lang)) { ctx_.restartRequested = true; }
+	}
+	else if (action == RestartAction) {
+		if (updater.CurrentStage() == Updater::Stage::Ready && Dialog::Confirm(lang.Tr("ゲームを再起動して、新しい版に入れ替えますか？"), "Update", lang)) {
+			updater.RequestRestart();
+		}
+	}
 }
 
 // フェードアウト → 画面切り替え → (必要なら) フェードイン
@@ -255,6 +353,13 @@ void SceneDirector::HandleShortcutKeys() {
 		if (ctx_.scene.Is(SceneId::ChartLoad)) { console_.ShowMessage(ctx_.lang.Tr("譜面の読み込み中はスキンを読み直せません")); }
 		else { ReloadSkin(); }
 	}
+	if (keys.ShortcutTriggered(ShortcutId::ToggleFullscreen, input)) {
+		// (設定画面で変えたときと同じ: 切り替えて、config.json に保存する)
+		if (const SettingInfo* fullscreen = GameConfig::FindSetting("Fullscreen")) {
+			console_.ShowMessage(SettingActions::Change(ctx_, *fullscreen, config.Fullscreen ? "false" : "true", true).message);
+		}
+	}
+	if (keys.ShortcutTriggered(ShortcutId::ReloadConfig, input)) { console_.ShowMessage(SettingActions::Reload(ctx_)); }
 	// OpenConfig (設定画面を開く) は選曲画面 (SongSelectScene) が見る
 }
 
@@ -262,26 +367,10 @@ bool SceneDirector::IsExporting() const {
 	return ctx_.record.OverridesSettings() || playing_.IsExporting();
 }
 
-// スキン (skinconfig.json・効果音・要素 (Lua) と、要素の画像・フォント) を読み直す。読み込み中は画面が止まるので、先にメッセージだけ表示しておく。
-// 画面の大きさ (skinconfig.json の rx・ry) はウィンドウを作るときに決まるので、変わっていても前の大きさのままにする (再起動後に反映)
+// 今のスキン (譜面が決めたものがあればそれ、無ければ設定 SkinFolderName) を読み直す (SkinLoading::Load)。
+// 動画を書き出している間は、書き出す動画の大きさが変わらないように、画面の大きさは前のままにする
 void SceneDirector::ReloadSkin() {
-	gfx::Clear();
-	gfx::DrawString(0, 16, ctx_.lang.Tr("スキン読み込み中..."), Rgb(255, 255, 255));
-	gfx::Present();
-	Skin& skin = ctx_.skin;
-	const GameConfig& config = ctx_.config;
-	const int screenW = skin.ScreenX, screenH = skin.ScreenY;
-	skin.LoadConfig(config.SkinFolderName);
-	const bool screenChanged = skin.ScreenX != screenW || skin.ScreenY != screenH;
-	skin.ScreenX = screenW;
-	skin.ScreenY = screenH;
-	skin.LoadSounds(config.SeVolume255());
-	ctx_.elements.Load();
-	skin.ApplySePlaySpeed(config.SePlaySpeed());
-	ctx_.field.Initialize(skin, config);
-	if (screenChanged) {
-		Dialog::Show(ctx_.lang.Tr("スキンの画面の大きさ (rx・ry) は再起動後に反映されます"), "Skin", Dialog::Icon::Information);
-	}
+	SkinLoading::Load(ctx_, SkinLoading::Wanted(ctx_), IsExporting());
 }
 
 // 曲リストを読み直す。読み込み中は画面が止まるので、先にメッセージだけ表示しておく

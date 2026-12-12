@@ -1,5 +1,6 @@
 #pragma once
 #include "Platform.h"
+#include "Sdl/PixelView.h"
 
 namespace tmg {
 
@@ -35,8 +36,8 @@ public:
 	// qp: 量子化の細かさ (小さいほどきれいで大きい。18〜30 くらい)。gopFrames: IDR の間隔 (フレーム)。
 	// qualityLevel: 実装の品質の段階 (0 が既定。大きいほど遅くてよく縮む。範囲外は使える範囲に収める)
 	bool Start(int width, int height, int fps, int qp, int gopFrames, const std::filesystem::path& output, std::string& error, int qualityLevel = 0);
-	// 1 フレーム (pitch: 1 行のバイト数)。失敗したら false (Error に理由)
-	bool WriteFrame(const unsigned char* pixels, int pitch);
+	// 1 フレーム (Start の大きさのもの)。失敗したら false (Error に理由)
+	bool WriteFrame(const PixelView& frame);
 	// 残りのフレームを書き終えて、ファイルを閉じる
 	bool Finish(std::string& error);
 	const std::string& Error() const { return error_; }

@@ -56,6 +56,8 @@ constexpr CommandHelp kCommands[] = {
 	{ "#DUMMYSTART", TrKey("#DUMMYSTART()"), TrKey("#DUMMYSTART"), TrKey("ここから #DUMMYEND までの音符をダミーにする (判定しない・不可にならない・オートも叩かない)"), true },
 	{ "#DUMMYEND", TrKey("#DUMMYEND()"), TrKey("#DUMMYEND"), TrKey("ダミーの音符の終わり"), true },
 	{ "#RESETCOMMAND", TrKey("#RESETCOMMAND()"), TrKey("#RESETCOMMAND"), TrKey("見た目・判定・スクロールなどを始めの状態に戻す (時刻はそのまま、BPM はヘッダーの値)"), true },
+	{ "#CHANGESEVOL", TrKey("#CHANGESEVOL(音量)"), nullptr, TrKey("次の音符の時刻から、効果音の音量を変える (ヘッダーの SEVOL と同じ百分率。設定の効果音の音量に掛ける)"), false },
+	{ "#FORCEEND", TrKey("#FORCEEND()"), nullptr, TrKey("次の音符の時刻で演奏を終える (曲も止めて結果の画面へ。譜面制作モードでは再生を止める)"), true },
 	// 時間で値を変える・変数・関数・取り込み (.tmg)
 	{ "#GRADATION", TrKey("#GRADATION(Set, 進み方, 曲線, 始める秒数, 掛ける秒数[, キーの時刻])  /  (Start)  /  (End)"), TrKey("#GRADATION (旧 TMG の書き方)"),
 		TrKey("Set〜Start の間に書いた a~b~c の値の並びへ、Start〜End の間の音符の値を時間とともに変える。進み方・曲線は、値と値の間ごとに In~Out~In のようにも書ける (値の並びより 1 つ少ない数)。キーの時刻は、掛ける秒数を 1 とした割合の並び (例 0~0.25~1。値の並びと同じ数。省くと等しい間隔)"), false },

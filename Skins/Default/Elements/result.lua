@@ -1,5 +1,6 @@
--- 結果画面 (背景は、魂ゲージがクリアの線を越えたかで変わる。不可が無ければ王冠)
+-- 結果画面 (背景は、魂ゲージがクリアの線を越えたかで変わる。不可が無ければ王冠。右上に曲名・サブタイトル)
 local layout = require("Elements/layout")
+local font = require("Elements/font")
 local M = {}
 
 M.load = {
@@ -8,6 +9,8 @@ M.load = {
 	board = "Image/Result/board.png",
 	number = { image = "Image/Result/number.png", dx = 10 },
 	crown = "Image/Result/fullcombo.png",
+	title = font(40, 10, 3),
+	subtitle = font(20, 6, 2),
 }
 
 function M.draw(res)
@@ -23,6 +26,9 @@ function M.draw(res)
 	for _, row in ipairs(rows) do
 		res.number:number(row[1], row[2], row[3], { step = res.number.width * 0.8 })
 	end
+	-- 曲名・サブタイトル (演奏画面と同じ位置。譜面で出さないようにしてあれば出さない)
+	if game.title_visible then res.title:draw(game.title, 1260, 28, { align = "right" }) end
+	if game.subtitle_visible then res.subtitle:draw(game.subtitle, 1260, 68, { align = "right" }) end
 end
 
 return M

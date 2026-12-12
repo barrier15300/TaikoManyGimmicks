@@ -21,7 +21,7 @@ enum class EditorKey {
 	ToolSelect, ToolMove, ToolScroll, ToolRotate, ToolScale, ToolColor, CombineSame, CombineAdd, CombineLerp,
 	GameScreen, FocusNote, TransformApply, TransformCancel, NudgeLeft, NudgeRight, NudgeUp, NudgeDown,
 	// ノーツエディター
-	NoteDon, NoteKa, NoteBigDon, NoteBigKa, NoteRoll, NoteBigRoll, NoteBalloon, NotesBranch, NotesCancel,
+	NoteDon, NoteKa, NoteBigDon, NoteBigKa, NoteRoll, NoteBigRoll, NoteBalloon, CommandBpm, CommandMeasure, CommandScroll, NotesBranch, NotesCancel,
 	// エクスプローラー
 	ExplorerRename, ExplorerTrash,
 	Count

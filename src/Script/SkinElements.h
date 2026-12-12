@@ -5,6 +5,8 @@
 #include "Script/ScriptResources.h"
 #include "Script/ScriptState.h"
 #include "Script/ScriptValues.h"
+#include "Script/SkinDraw.h"
+#include "Script/WasmElement.h"
 #include "Skin/SkinTypes.h"
 #include <span>
 
@@ -50,10 +52,10 @@ public:
 
 // 画面に描くものの並び (スキンの "elems")
 //
-// 画面に何をどう描くかは、すべてここに並べた Lua のファイルが決める (本体にスキンの絵を描く実装は無い)。
-// skinconfig.json の画面ごとに、描くものを奥から順に書く:
-//   "Playing": { "elems": [ "Elements/background.lua", "Elements/lane.lua", "Elements/notes.lua" ] }
-// Lua のファイルには、何を読むか (load) と、どう描くか (draw) を書く。
+// 画面に何をどう描くかは、すべてここに並べた Lua のファイル (….lua) か WebAssembly (….wasm) が決める (本体にスキンの絵を描く実装は無い)。
+// skinconfig.json の画面ごとに、描くものを奥から順に書く (Lua と WebAssembly を混ぜてよい):
+//   "Playing": { "elems": [ "Elements/background.lua", "Elements/lane.lua", "Elements/flying_notes.wasm" ] }
+// 要素には、何を読むか (load) と、どう描くか (draw) を書く (Lua は ScriptApi、WebAssembly は WasmElement。描く処理の本体は SkinDraw で共通)。
 // 読むのも、読んだもの (画像・フォント) を持つのも本体 (ScriptResources。同じものは要素どうしで共有する)。
 //
 // Lua の書き方は SKIN_SCRIPT.md (exe にも付ける)。
@@ -92,7 +94,12 @@ public:
 	void DrawNotes(const NoteLook& look); // gfx.notes
 	void AddClickArea(const ClickArea& area) { clickAreas_.push_back(area); }
 	size_t ClickAreaCount() const { return clickAreas_.size(); }
+	// マウスをゲームの画面の (x, y) へ動かす (set_mouse)。動かしたら true。
+	// ゲームのウィンドウが前に無い・しまってある・録画の書き出し中は、動かさずに false
+	bool SetMouse(double x, double y);
 	ScriptResources& Resources() { return *resources_; }
+	// 描いている要素が開いているレイヤー (SkinDraw::BeginLayer。要素の draw の後に、残っていれば閉じる)
+	std::vector<SkinLayer>& Layers() { return layers_; }
 	// 今、要素の draw を呼んでいるところか (描く関数はこの間だけ使える)
 	bool IsDrawing() const { return drawing_; }
 	// スキンのフォルダの中のファイルのパス。フォルダの外を指す・おかしな書き方なら nullopt
@@ -104,7 +111,8 @@ private:
 	class Element {
 	public:
 		std::string name;
-		ScriptApi::Functions functions;
+		ScriptApi::Functions functions;     // Lua の要素の関数
+		std::unique_ptr<WasmElement> wasm;  // WebAssembly の要素 (Lua の要素なら nullptr)
 		bool hidden = false; // 設定 HiddenSkinElements で隠す (draw を呼ばない。start・hit・update は呼ぶ: 出し直したときに続きから動くように)
 	};
 	using Screen = std::vector<Element>;
@@ -114,6 +122,16 @@ private:
 	void RefreshHidden();
 	// Lua の要素を読む。読めなければ false (problems に理由)
 	bool LoadScript(Element& element, std::vector<std::string>& problems);
+	// WebAssembly の要素を読む。読めなければ false (problems に理由)
+	bool LoadWasm(Element& element, std::vector<std::string>& problems);
+	// 要素の start・update・hit・draw を呼ぶ (Lua と WebAssembly のどちらでも)
+	void CallStart(Element& element);
+	void CallUpdate(Element& element);
+	void CallHit(Element& element, const HitRecord& hit);
+	void CallDraw(Element& element);
+	static bool HasDraw(const Element& element);
+	// 要素の関数がエラーになったことを知らせる (Skin.log と画面)
+	void ReportError(const std::string& where, const std::string& error);
 	// 画面の時刻を進めて、start・hit・update を呼ぶ
 	void BeginFrame(SkinScreen screen);
 	// 要素の関数を「読んだもの」と pushMore が積んだ引数 (個数を返す) で呼ぶ。エラーになったら、その関数を外して知らせる
@@ -126,12 +144,14 @@ private:
 	GameContext& ctx_;
 	std::unique_ptr<ScriptResources> resources_; // (Lua より後に捨てる)
 	std::unique_ptr<ScriptState> state_;         // Lua の要素が 1 つも無ければ nullptr
+	std::unique_ptr<WasmRuntime> wasm_;          // WebAssembly を動かす仕組み (初めて .wasm を読むときに作る。要素より後に捨てる)
 	std::array<Screen, (size_t)SkinScreen::Count> screens_;
 
 	ScriptValues::Source source_;
 	const ScreenView* view_ = nullptr;  // 描いている画面のもの (描いている間だけ)
 	NoteLook noteLook_;
 	std::vector<ClickArea> clickAreas_; // 最後に描いた画面のもの
+	std::vector<SkinLayer> layers_;     // 描いている要素が開いているレイヤー
 	std::optional<SkinScreen> screen_; // 前に描いた画面 (重ねて描く画面 (Pause) は除く)
 	double screenStart_ = 0;           // その画面に入った時刻 (Clock::NowSec)
 	// 重ねて描く画面 (一時停止の画面。演奏画面の上に、毎フレーム続けて描く): 出ているか・出した時刻・前のフレームの時刻

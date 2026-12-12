@@ -56,7 +56,10 @@ void PlayingRenderer::Draw() {
 	view.originX = ox;
 	view.originY = oy;
 	view.drawNotes = [this](const NoteLook& look) { DrawNotes(look); };
+	drawNotesNs_ = 0;
+	const long long skinStartNs = Clock::NowNs();
 	ctx_.elements.Draw(SkinScreen::Playing, view);
+	ctx_.session.perf.skin.Add((Clock::NowNs() - skinStartNs - drawNotesNs_) / 1e9);
 
 	// 譜面制作モードの表示・譜面エディターの絵
 	if (cd.TMGChartFlag && ctx_.config.DebugScreen && inspector_.IsOpen()) {
@@ -82,11 +85,12 @@ void PlayingRenderer::Draw() {
 void PlayingRenderer::DrawNotesLayer(double ox, double oy) {
 	ChartEditor::NotesLayer* layer = ctx_.editor.WantedNotesLayer();
 	if (layer == nullptr) { return; }
-	// 範囲: ゲームがノーツを描く範囲 (画面の中心から ±DrawRange。大きすぎるときは真ん中を)
+	// 範囲: ゲームがノーツを描く範囲 (画面の中心から ±DrawRange × ChartScale。大きすぎるときは真ん中を)
 	constexpr int kMaxSide = 4096;
 	const Skin& skin = ctx_.skin;
-	const int width = std::clamp((int)std::ceil(ctx_.config.DrawRangeWidth * 2), 16, kMaxSide);
-	const int height = std::clamp((int)std::ceil(ctx_.config.DrawRangeHeight * 2), 16, kMaxSide);
+	const double scale = ctx_.field.ChartScale();
+	const int width = std::clamp((int)std::ceil(ctx_.config.DrawRangeWidth * scale * 2), 16, kMaxSide);
+	const int height = std::clamp((int)std::ceil(ctx_.config.DrawRangeHeight * scale * 2), 16, kMaxSide);
 	if (!layer->target || layer->target.Width() != width || layer->target.Height() != height) {
 		layer->target = RenderTarget::Make(width, height, true);
 		if (!layer->target) { return; }
@@ -114,7 +118,9 @@ void PlayingRenderer::AnswerNearbyQuery(double ox, double oy) {
 	const double now = NoteClock();
 	auto consider = [&](int index, double x, double y) {
 		if (!std::isfinite(x) || !std::isfinite(y)) { return; }
-		const double distance = std::hypot(ox + x - query->x, oy + y - query->y);
+		// (調べる位置と半径は、譜面エディターの画面の座標 = 譜面の px)
+		const double scale = ctx_.field.ChartScale();
+		const double distance = std::hypot((ox + x) / scale - query->x, (oy + y) / scale - query->y);
 		if (distance > query->radius) { return; }
 		query->items.push_back({ index, distance, std::binary_search(drawn.begin(), drawn.end(), index) });
 	};
@@ -246,7 +252,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	// 出現前の SUDDEN は描かれない (後の判定でも除かれる。位置を計算する前に除いておく)。
 	// TJAPlayer3 の再現では、小節線は SUDDEN と関係なく描く (TJAPlayer3 の小節線は SUDDEN の値を持たず、隠れも止まりもしない)
 	const bool suddenHidden = !(item.SuddenFlag == 0 || item.SuddenFlag == 1);
-	const bool barlineIgnoresSudden = cd.Environment == GameEnvironment::TJAPlayer && item.Barline && item.SuddenFlag != 0;
+	const bool barlineIgnoresSudden = (cd.Environment == GameEnvironment::TJAPlayer || cd.Environment == GameEnvironment::OpenTaiko) && item.Barline && item.SuddenFlag != 0;
 	if (suddenHidden && !barlineIgnoresSudden) { return std::nullopt; }
 
 	// ノーツの位置 (x と y を一度に求める。同じノーツの位置は 1 フレームの中で何度求めても同じ)
@@ -528,7 +534,9 @@ void PlayingRenderer::DrawNotes(const NoteLook& look) {
 		gfx::ResetClip();
 	}
 	for (size_t k = firstVisible_; k < plannedNotes_.size(); ++k) { noteRenderer_.Draw(plannedNotes_[k], look, ox, oy, ctx_.config.DebugBound); }
-	ctx_.session.perf.notes.Add(planSeconds_ + (Clock::NowNs() - startNs) / 1e9);
+	const long long drawnNs = Clock::NowNs() - startNs;
+	drawNotesNs_ += drawnNs;
+	ctx_.session.perf.notes.Add(planSeconds_ + drawnNs / 1e9);
 
 	if (!ctx_.config.ScrollFieldExtension) { gfx::ResetClip(); }
 }
@@ -651,8 +659,9 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTmgNote(int index, double
 	sprite.theta = (item.ScrollPolarFlag ? ((2 * std::numbers::pi) / item.ScrollDivValue) * item.ScrollTheta * -1 : std::atan2(item.Scrolli, item.Scroll)) + item.Angle;
 	sprite.barlineTheta = sprite.theta;
 	sprite.size = item.Size;
-	sprite.barlineWidth = item.BarlineSizeW * item.Size;
-	sprite.barlineHalfLength = (item.BarlineSizeH / 2) * item.Size;
+	// (#BARLINESIZE は譜面の px)
+	sprite.barlineWidth = item.BarlineSizeW * item.Size * ctx_.field.ChartScale();
+	sprite.barlineHalfLength = (item.BarlineSizeH / 2) * item.Size * ctx_.field.ChartScale();
 	sprite.tinted = true;
 	sprite.addR = (int)(item.ColorR - 255);
 	sprite.addG = (int)(item.ColorG - 255);
@@ -752,7 +761,7 @@ void PlayingRenderer::PlanTmgNotes() {
 				Shortest(n.BPM).c_str(), Shortest(n.Scroll).c_str(), Shortest(n.Scrolli).c_str(),
 				n.ScrollPolarFlag ? 1 : 0, Shortest(n.ScrollRadius).c_str(), Shortest(n.ScrollDivValue).c_str(), Shortest(n.ScrollTheta).c_str(),
 				Shortest(n.Size).c_str(), n.SuddenFlag,
-				(int)n.Gradation.Flag, (int)n.IsBranch, (int)n.DrawBranch, Fixed(ox, 1).c_str(), Fixed(oy, 1).c_str());
+				(int)ctx_.session.chart.GradationFlagOf(n), (int)n.IsBranch, (int)n.DrawBranch, Fixed(ox, 1).c_str(), Fixed(oy, 1).c_str());
 			if (const NoteCuller::NoteBound* bound = ctx_.culler.BoundOf(i)) {
 				text.Append(" bound: screen=%d time=%s±%s k=%s margin=%s", bound->screen ? 1 : 0, Fixed(bound->time, 3).c_str(),
 					Fixed(bound->halfWidth, 3).c_str(), Shortest(bound->k).c_str(), Shortest(bound->margin).c_str());
@@ -802,7 +811,7 @@ void PlayingRenderer::DrawDebugInfo() {
 	const PlayPerf& perf = ctx_.session.perf;
 	auto ms = [](const PerfMeter& meter) { return Fixed(meter.Average() * 1000, 3) + "/" + Fixed(meter.Peak() * 1000, 3); };
 	lines[7].Format("Logic ms: progress %s branch %s judge %s", ms(perf.progress).c_str(), ms(perf.branches).c_str(), ms(perf.judge).c_str());
-	lines[8].Format("Draw ms: timeline %s bmtime %s notes %s", ms(perf.timeline).c_str(), ms(perf.bmTime).c_str(), ms(perf.notes).c_str());
+	lines[8].Format("Draw ms: timeline %s bmtime %s notes %s skin %s", ms(perf.timeline).c_str(), ms(perf.bmTime).c_str(), ms(perf.notes).c_str(), ms(perf.skin).c_str());
 	// 曲の再生位置と演奏の時計のずれ (実時間。ms で表示。正なら曲が遅れている) と、合わせた回数
 	const SongSync& sync = ctx_.session.songSync;
 	if (sync.Measured()) {

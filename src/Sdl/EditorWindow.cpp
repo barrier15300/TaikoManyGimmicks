@@ -339,7 +339,7 @@ bool OpenEditorWindow(const std::string& title, const EditorWindowPlacement& pla
 	e.context = ImGui::CreateContext();
 	ImGui::SetCurrentContext(e.context);
 	ImGuiIO& io = ImGui::GetIO();
-	io.IniFilename = nullptr; // imgui.ini は書かない (並べ方は Editor/ChartEditor が SaveIniSettingsToMemory で editor_layout.ini に書く)
+	io.IniFilename = nullptr; // imgui.ini は書かない (並べ方は EditorUi/ChartEditor が SaveIniSettingsToMemory で editor_layout.ini に書く)
 	io.LogFilename = nullptr;
 	io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; // ドッキング (マルチビューポートは使わない: エディターの画面は 1 つのウィンドウの中だけ)
 	io.ConfigWindowsMoveFromTitleBarOnly = true;
@@ -503,10 +503,10 @@ bool SetEditorFont(const std::string& spec, float size, std::string& result) {
 	return found && opened;
 }
 
-std::uint64_t CreateEditorTexture(int width, int height, const std::uint32_t* rgba) {
+std::uint64_t CreateEditorTexture(int width, int height, std::span<const std::uint32_t> rgba) {
 	EditorState& e = Ed();
 	SDL_GPUDevice* device = GpuDevice();
-	if (e.window == nullptr || device == nullptr || width <= 0 || height <= 0 || rgba == nullptr) { return 0; }
+	if (e.window == nullptr || device == nullptr || width <= 0 || height <= 0 || rgba.size() < (size_t)width * (size_t)height) { return 0; }
 	SDL_GPUTextureCreateInfo info{};
 	info.type = SDL_GPU_TEXTURETYPE_2D;
 	info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -527,17 +527,17 @@ std::uint64_t CreateEditorTexture(int width, int height, const std::uint32_t* rg
 	transferInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
 	transferInfo.size = size;
 	SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(device, &transferInfo);
-	void* mapped = transfer != nullptr ? SDL_MapGPUTransferBuffer(device, transfer, false) : nullptr;
-	SDL_GPUCommandBuffer* commands = mapped != nullptr ? SDL_AcquireGPUCommandBuffer(device) : nullptr;
+	MappedTransfer mapped(device, transfer, size, false);
+	SDL_GPUCommandBuffer* commands = mapped.IsOpen() ? SDL_AcquireGPUCommandBuffer(device) : nullptr;
 	if (commands == nullptr) {
-		if (mapped != nullptr) { SDL_UnmapGPUTransferBuffer(device, transfer); }
+		mapped.Close();
 		if (transfer != nullptr) { SDL_ReleaseGPUTransferBuffer(device, transfer); }
 		SDL_ReleaseGPUTexture(device, texture);
 		Log(std::string("editor: texture upload failed: ") + SDL_GetError());
 		return 0;
 	}
-	std::memcpy(mapped, rgba, size);
-	SDL_UnmapGPUTransferBuffer(device, transfer);
+	mapped.Write(0, std::as_bytes(rgba.first((size_t)width * (size_t)height)));
+	mapped.Close();
 	SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(commands);
 	SDL_GPUTextureTransferInfo source{};
 	source.transfer_buffer = transfer;
@@ -589,7 +589,7 @@ bool SetEditorFont(const std::string&, float, std::string& result) {
 	result.clear();
 	return false;
 }
-std::uint64_t CreateEditorTexture(int, int, const std::uint32_t*) { return 0; }
+std::uint64_t CreateEditorTexture(int, int, std::span<const std::uint32_t>) { return 0; }
 void DestroyEditorTexture(std::uint64_t) {}
 
 #endif

@@ -42,8 +42,6 @@ public:
 	static int CallHit(lua_State* L);
 	// math.random の並びを決める (引数: 整数)
 	static int SeedRandom(lua_State* L);
-	// 描く設定 (濃さ・明るさ・加える色・補間・描く範囲) を初めの状態にする
-	static void ResetDrawState();
 };
 
 } // namespace tmg

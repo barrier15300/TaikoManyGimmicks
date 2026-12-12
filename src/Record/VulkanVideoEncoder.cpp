@@ -21,7 +21,7 @@ bool VulkanVideoEncoder::Start(int, int, int, int, int, const std::filesystem::p
 	return false;
 }
 
-bool VulkanVideoEncoder::WriteFrame(const unsigned char*, int) { return false; }
+bool VulkanVideoEncoder::WriteFrame(const PixelView&) { return false; }
 bool VulkanVideoEncoder::Finish(std::string& error) {
 	Available(&error);
 	error = lang_.Tr(error);
@@ -131,6 +131,9 @@ public:
 	Owned<vk::DeviceMemory> memory;
 	void* mapped = nullptr;
 	vk::DeviceSize size = 0;
+
+	// 書ける・読める中身 (host のものだけ。ほかは空)
+	std::span<std::uint8_t> Bytes() const { return mapped != nullptr ? std::span(static_cast<std::uint8_t*>(mapped), (std::size_t)size) : std::span<std::uint8_t>(); }
 
 	static Buffer Make(const Context& c, vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags props, const void* pNext = nullptr) {
 		Buffer result;
@@ -686,7 +689,8 @@ public:
 
 	// ---- 1 フレーム ----
 
-	void Encode(const unsigned char* pixels, int pitch) {
+	void Encode(const PixelView& frame) {
+		if (frame.Width() != width || frame.Height() != height) { throw VulkanFailure(TrKey("読み取った画の大きさが、録画の大きさと違います")); }
 		const int index = (int)(frameIndex % kInFlight);
 		Slot& slot = slots[(size_t)index];
 		const auto t0 = std::chrono::steady_clock::now();
@@ -698,12 +702,7 @@ public:
 		const auto t1 = std::chrono::steady_clock::now();
 
 		// 読み取った画を書き込む (1 行の余りは詰める)
-		auto* dst = static_cast<unsigned char*>(slot.upload.mapped);
-		const size_t row = (size_t)width * 4;
-		if ((size_t)pitch == row) { std::memcpy(dst, pixels, row * height); }
-		else {
-			for (int y = 0; y < height; ++y) { std::memcpy(dst + row * y, pixels + (size_t)pitch * y, row); }
-		}
+		if (!frame.CopyPacked(slot.upload.Bytes())) { throw VulkanFailure(TrKey("読み取った画の大きさが、録画の大きさと違います")); }
 		const auto t2 = std::chrono::steady_clock::now();
 		statsCollect += std::chrono::duration<double>(t1 - t0).count();
 		statsCopy += std::chrono::duration<double>(t2 - t1).count();
@@ -1066,10 +1065,10 @@ bool VulkanVideoEncoder::Start(int width, int height, int fps, int qp, int gopFr
 	}
 }
 
-bool VulkanVideoEncoder::WriteFrame(const unsigned char* pixels, int pitch) {
+bool VulkanVideoEncoder::WriteFrame(const PixelView& frame) {
 	if (!impl_) { return false; }
 	try {
-		impl_->Encode(pixels, pitch);
+		impl_->Encode(frame);
 		return true;
 	}
 	catch (const std::exception& e) {

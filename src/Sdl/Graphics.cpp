@@ -6,9 +6,20 @@
 //   2. 描画先ごとのレンダーパス: ためた順に描く (描画先が変わる・塗りつぶすところでパスを分ける)
 //   3. Present: ゲームの画面をスワップチェーンに拡大して写す (縦横比を保ち、余りは黒)
 // シェーダーは Sdl/shaders/Sprite.hlsl を DXC で SPIR-V (Vulkan) と DXIL (Direct3D 12) にしたもの (Sdl/shaders/SpriteShaders.h)。
+// シェーダーは色に透明度を掛けた形で返し、ブレンドはその形で重ねる (CreatePipelines)。
+//
+// レイヤー (BeginLayer・EndLayer): 描いたものを仮の描画先にためておき、EndLayer で描いたものの範囲から画像の大きさを決めて、
+// ためた命令の描画先と座標をその画像に付け替える。そこからエフェクトを画像から画像へ順にかけ (Sdl/shaders/Effect.hlsl)、元の描画先に重ねる。
+// レイヤーの画像は大きさごとに使い回す (同じフレームの中でも、使い終えた後の命令からは使える。TakeLayerImage)。
+//
+// 3D の場面 (Begin3D) は、マルチサンプルの画像と奥行きを持つレイヤー。メッシュ (DrawMesh) は頂点を GPU で動かす (Sdl/shaders/Mesh.hlsl か、
+// スキンの頂点シェーダー) ので、レイヤーの画像に付け替えるときは、座標ではなくクリップ空間の倍率と足す値 (MeshUniforms::clipAdjust) を変える。
+// メッシュの頂点と番号は、2D の頂点とは別のバッファで送る。
 #include "Sdl/Graphics.h"
 #include "Sdl/GpuInternal.h"
 #include "Sdl/System.h"
+#include "Sdl/shaders/EffectShaders.h"
+#include "Sdl/shaders/MeshShaders.h"
 #include "Sdl/shaders/SpriteShaders.h"
 
 #include "stb_image.h"
@@ -19,16 +30,28 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <numbers>
+#include <optional>
 #include <span>
 
 namespace tmg::sdl {
 namespace {
 
 constexpr SDL_GPUTextureFormat kImageFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-constexpr int kBlendCount = 3; // gfx::Blend の数
+constexpr int kBlendCount = 9; // gfx::Blend の数
+constexpr int kLayerAlign = 32;      // レイヤーの画像の大きさの単位 (px。使い回しやすいように)
+constexpr int kMaxLayerSize = 8192;  // レイヤーの画像の大きさの上限 (px)
+constexpr int kPoolIdleFrames = 300; // 使い回すレイヤーの画像を、使わないフレームがこれだけ続いたら放す
 constexpr size_t kMaxFramesInFlight = 3; // VSync を待たないとき、GPU に積んでおけるフレームの数 (Present)
 constexpr std::uint32_t kKeptUploadBytes = 16u << 20; // 毎フレーム使い回す転送の置き場の上限。これより大きく送るときは使い捨て (UploadPending)
+constexpr int kSamplerCount = 4; // gfx::Filter の順に、端を伸ばすもの 2 つと、繰り返すもの 2 つ
+// 描き方 (パイプライン) の種類の鍵: ブレンド (下 4 ビット)・描かない面・奥行きの扱い・描画先が 3D の場面の画像か
+constexpr int kKeyBlendMask = 0xF;
+constexpr int kKeyCullShift = 4;
+constexpr int kKeyDepthTest = 1 << 6;
+constexpr int kKeyDepthWrite = 1 << 7;
+constexpr int kKeyTarget3D = 1 << 8;
 
 // GPU に送る頂点 (シェーダーの入力と同じ並び)
 struct GpuVertex {
@@ -42,10 +65,37 @@ struct VertexUniforms {
 	float targetWidth, targetHeight, unused0, unused1;
 };
 struct FragmentUniforms {
-	std::int32_t textureAlpha; // 0: 画像の透明度を無視する (不透明として描く)
-	std::int32_t testMode;     // 0: 透明な画素は描かない / 1: すべて描く
-	std::int32_t unused0, unused1;
+	std::int32_t textureAlpha;  // 0: 画像の透明度を無視する (不透明として描く)
+	std::int32_t testMode;      // 0: 透明な画素は描かない / 1: すべて描く
+	std::int32_t premultiplied; // 1: 画像の色に透明度が掛かっている
+	std::int32_t output;        // 0: 色に透明度を掛けて返す / 1: 掛けずに返す (Copy) / 2: 掛けて、透明な分を白にする (Darken)
+	bool operator==(const FragmentUniforms&) const = default;
 };
+// エフェクトのシェーダーの uniform (Effect.hlsl の EffectUniforms・スキンの tmg_effect.hlsli と同じ並び)
+struct EffectUniforms {
+	float width, height;          // 画像の大きさ (px)
+	float texelWidth, texelHeight; // 1 / 大きさ
+	float originX, originY;       // 画像の左上の、画面での位置 (px)
+	float time;                   // 秒
+	float unused;
+	std::array<float, gfx::kEffectParams> params; // エフェクトごとの値 (組み込みのものは、初めの 16 個だけを使う)
+};
+static_assert(sizeof(EffectUniforms) == 32 + gfx::kEffectParams * sizeof(float));
+// メッシュの頂点シェーダーの uniform (Mesh.hlsl の MeshUniforms・スキンの tmg_mesh.hlsli の TmgMesh と同じ並び。行列は行ごと)
+struct MeshUniforms {
+	std::array<float, 16> model, view, projection, modelViewProjection, normalMatrix;
+	std::array<float, 4> tint;           // 明るさ (rgb) と濃さ (a)
+	std::array<float, 4> add;            // 加える色 (rgb)
+	std::array<float, 4> lightDirection; // 光の進む向き (長さ 1) と、光を当てるか (w が 1)
+	std::array<float, 4> lightColor;     // 光の色と環境光の割合 (a)
+	std::array<float, 4> targetSize;     // 描画先の大きさ (px)・時刻 (秒)・遠近感なしのカメラなら 1
+	std::array<float, 4> clipAdjust;     // クリップ空間の x・y の倍率と、w を掛けて足す値 (レイヤーの画像に付け替えたとき。EndLayer)
+	std::array<float, gfx::kEffectParams> params;
+};
+static_assert(sizeof(MeshUniforms) == 5 * 64 + 6 * 16 + gfx::kEffectParams * sizeof(float));
+
+// エフェクトの組み込みのシェーダー (Effect.hlsl の入口)
+enum class EffectPass { Blur, Threshold, DistanceH, DistanceV, Matrix, Count };
 
 struct Clip {
 	bool full = true;
@@ -55,9 +105,9 @@ struct Clip {
 
 // ためた描画の命令
 struct Command {
-	enum class Type { Draw, Fill } type = Type::Draw;
+	enum class Type { Draw, Fill, Filter, Mesh } type = Type::Draw;
 	std::shared_ptr<GpuImage> target;
-	// Draw
+	// Draw・Mesh
 	std::shared_ptr<GpuImage> texture;
 	int blend = 0;
 	int sampler = 0;
@@ -66,6 +116,54 @@ struct Command {
 	std::uint32_t first = 0, count = 0;
 	// Fill
 	SDL_FColor fill{};
+	// Filter (State::filters の番号)
+	std::uint32_t filter = 0;
+	// Mesh (State::meshes の番号)
+	std::uint32_t mesh = 0;
+};
+
+// ためたメッシュ 1 つ (Command::mesh)
+struct MeshRecord {
+	std::shared_ptr<GpuVertexShader> shader;
+	int key = 0; // 描き方の種類 (描画先が 3D の場面の画像かは、描くときに足す)
+	MeshUniforms uniforms{};
+	std::uint32_t firstIndex = 0, indexCount = 0; // State::meshIndices の範囲
+	std::int32_t vertexOffset = 0;                // 番号に足す数 (State::meshVertices の、このメッシュの初めの頂点)
+	float x1 = 0, y1 = 0, x2 = 0, y2 = 0;         // 描画先で描く範囲 (px。EndLayer で画像の大きさを決める)
+};
+
+// 3D の場面 (Begin3D) のカメラと光 (描画先の大きさに合わせて作ったもの)
+struct Scene {
+	Matrix4 view, projection;
+	bool ortho = false;
+	std::array<float, 4> lightDirection{}; // MeshUniforms と同じ
+	std::array<float, 4> lightColor{};
+};
+
+// エフェクトのシェーダーで、画像 source の全体を描画先 (同じ大きさ) に描く
+struct FilterPass {
+	std::shared_ptr<GpuImage> source;
+	SDL_GPUGraphicsPipeline* pipeline = nullptr;
+	std::shared_ptr<GpuPipeline> keep; // カスタムシェーダー (GPU に送るまで持っておく)
+	int sampler = 0;
+	EffectUniforms uniforms{};
+};
+
+// 開いているレイヤー (BeginLayer)
+struct LayerRecord {
+	std::shared_ptr<GpuImage> image;  // 仮の描画先 (GPU の画像は無い。大きさは下の本物の描画先と同じ)
+	std::size_t targetDepth = 0;      // BeginLayer のときの targetStack の深さ
+	std::size_t firstCommand = 0;     // BeginLayer のときの命令の数
+	std::optional<Scene> scene;       // 3D の場面 (画像はマルチサンプル・奥行きを持つ)
+};
+
+// 使い回すレイヤーの画像
+struct PooledImage {
+	std::shared_ptr<GpuImage> image;
+	bool inUse = false;
+	bool used = false;        // このフレームで使った
+	std::size_t freeFrom = 0; // この番号の命令から使える (使い終えたときの命令の数。前の命令がまだこの画像を使うので)
+	int idleFrames = 0;       // 使わなかったフレームの数
 };
 
 // 画像の書き換え (コピーパスで送る)
@@ -79,24 +177,44 @@ struct State {
 	SDL_GPUDevice* device = nullptr;
 	SDL_GPUShaderFormat shaderFormat = SDL_GPU_SHADERFORMAT_INVALID;
 	std::array<SDL_GPUGraphicsPipeline*, kBlendCount> pipelines{};
-	SDL_GPUSampler* samplers[2]{}; // gfx::Filter の順
+	SDL_GPUShader* spriteVertexShader = nullptr;   // 2D の描画のシェーダー (3D の場面の画像に描くパイプライン・メッシュのパイプラインを作るときにも使う)
+	SDL_GPUShader* spriteFragmentShader = nullptr;
+	std::map<int, SDL_GPUGraphicsPipeline*> spritePipelines3d; // 3D の場面の画像に 2D の描画をするパイプライン (鍵はブレンド。初めて使うときに作る)
+	std::shared_ptr<GpuVertexShader> meshShader;   // メッシュの組み込みの頂点シェーダー (Mesh.hlsl)
+	SDL_GPUTextureFormat depthFormat = SDL_GPU_TEXTUREFORMAT_INVALID; // 3D の場面の奥行きの形 (無ければ 3D の場面を描かない)
+	SDL_GPUSampleCount sampleCount = SDL_GPU_SAMPLECOUNT_1;           // 3D の場面のマルチサンプルの数
+	SDL_GPUShader* effectVertexShader = nullptr; // エフェクトの頂点シェーダー (カスタムシェーダーのパイプラインを作るときにも使う)
+	std::array<SDL_GPUGraphicsPipeline*, (size_t)EffectPass::Count> effectPipelines{};
+	SDL_GPUSampler* samplers[kSamplerCount]{}; // gfx::Filter の順 (と、その繰り返すもの)
 	std::shared_ptr<GpuImage> white;  // 図形を描くときの 1x1 の白
 	std::shared_ptr<GpuImage> screen; // ゲームの画面
+	// 作り直す前のゲームの画面と、放すまでのフレームの数 (譜面エディターが同じフレームで使っているかもしれないので、すぐには放さない。GraphicsResizeScreen)
+	std::vector<std::pair<std::shared_ptr<GpuImage>, int>> retiredScreens;
 
 	// GPU の頂点バッファとコピー用のバッファ (足りなくなったら大きくする)
 	SDL_GPUBuffer* vertexBuffer = nullptr;
 	std::uint32_t vertexBufferSize = 0;
 	SDL_GPUTransferBuffer* uploadBuffer = nullptr;
 	std::uint32_t uploadBufferSize = 0;
+	SDL_GPUBuffer* meshVertexBuffer = nullptr; // メッシュの頂点と番号
+	std::uint32_t meshVertexBufferSize = 0;
+	SDL_GPUBuffer* indexBuffer = nullptr;
+	std::uint32_t indexBufferSize = 0;
 
 	// ためた描画
 	std::vector<GpuVertex> vertices;
 	std::vector<Command> commands;
 	std::vector<Upload> uploads;
+	std::vector<FilterPass> filters;
+	std::vector<gfx::MeshVertex> meshVertices;
+	std::vector<std::uint32_t> meshIndices;
+	std::vector<MeshRecord> meshes;
 
-	// 描画先 (target が空ならゲームの画面) と、BeginDraw の入れ子
+	// 描画先 (target が空ならゲームの画面) と、BeginDraw・BeginLayer の入れ子
 	std::shared_ptr<GpuImage> target;
 	std::vector<std::shared_ptr<GpuImage>> targetStack;
+	std::vector<LayerRecord> layers;
+	std::vector<PooledImage> layerPool;
 
 	// 描画の設定
 	gfx::Blend blend = gfx::Blend::Normal;
@@ -135,91 +253,223 @@ const std::shared_ptr<GpuImage>& CurrentTarget() {
 	return g.target ? g.target : g.screen;
 }
 
-SDL_GPUShader* CreateShader(SDL_GPUShaderStage stage, int samplers, int uniformBuffers) {
+// シェーダーを作る (code: 今の GPU のドライバの形 (SPIR-V か DXIL) のもの)
+SDL_GPUShader* CreateShader(SDL_GPUShaderStage stage, std::span<const std::uint8_t> code, const char* entry, int samplers, int uniformBuffers) {
 	State& g = G();
-	const bool vertex = stage == SDL_GPU_SHADERSTAGE_VERTEX;
-	std::span<const std::uint8_t> code;
-	if (g.shaderFormat == SDL_GPU_SHADERFORMAT_SPIRV) {
-		code = vertex ? std::span<const std::uint8_t>(shaders::kSpriteVertexSpirv) : std::span<const std::uint8_t>(shaders::kSpriteFragmentSpirv);
-	}
-	else {
-		code = vertex ? std::span<const std::uint8_t>(shaders::kSpriteVertexDxil) : std::span<const std::uint8_t>(shaders::kSpriteFragmentDxil);
-	}
 	SDL_GPUShaderCreateInfo info{};
 	info.code = code.data();
 	info.code_size = code.size();
-	info.entrypoint = "main";
+	info.entrypoint = entry;
 	info.format = g.shaderFormat;
 	info.stage = stage;
 	info.num_samplers = (Uint32)samplers;
 	info.num_uniform_buffers = (Uint32)uniformBuffers;
 	return SDL_CreateGPUShader(g.device, &info);
 }
+// 組み込みのシェーダー (SPIR-V と DXIL の、今の GPU のドライバのほう)
+SDL_GPUShader* CreateShader(SDL_GPUShaderStage stage, std::span<const std::uint8_t> spirv, std::span<const std::uint8_t> dxil, const char* entry, int samplers, int uniformBuffers) {
+	return CreateShader(stage, G().shaderFormat == SDL_GPU_SHADERFORMAT_SPIRV ? spirv : dxil, entry, samplers, uniformBuffers);
+}
 
-bool CreatePipelines() {
+// ブレンドの設定 (シェーダーは色に透明度を掛けて返す (Copy は画像のまま)。Darken は透明な分を白にして返す)
+SDL_GPUColorTargetBlendState BlendState(gfx::Blend blend) {
+	SDL_GPUColorTargetBlendState state{};
+	// keepAlpha: 描画先の透明度を変えない (色だけを変えるもの)。そうでなければ「1 - (1 - 下)(1 - 上)」で重ねる
+	auto set = [&state](SDL_GPUBlendFactor source, SDL_GPUBlendFactor destination, SDL_GPUBlendOp op, bool keepAlpha) {
+		state.enable_blend = true;
+		state.src_color_blendfactor = source;
+		state.dst_color_blendfactor = destination;
+		state.color_blend_op = op;
+		state.src_alpha_blendfactor = keepAlpha ? SDL_GPU_BLENDFACTOR_ZERO : SDL_GPU_BLENDFACTOR_ONE;
+		state.dst_alpha_blendfactor = keepAlpha ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+		state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+	};
+	switch (blend) {
+	case gfx::Blend::Normal:
+	case gfx::Blend::Alpha:    set(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_GPU_BLENDOP_ADD, false); break;
+	case gfx::Blend::Copy:     break; // (ブレンドしない)
+	case gfx::Blend::Add:      set(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDOP_ADD, true); break;
+	case gfx::Blend::Subtract: set(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDOP_REVERSE_SUBTRACT, true); break;
+	// 下 × (上 × 濃さ + (1 - 濃さ))
+	case gfx::Blend::Multiply: set(SDL_GPU_BLENDFACTOR_DST_COLOR, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_GPU_BLENDOP_ADD, true); break;
+	// 上 + 下 × (1 - 上)
+	case gfx::Blend::Screen:   set(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_COLOR, SDL_GPU_BLENDOP_ADD, true); break;
+	// (MAX・MIN は掛ける値を使わない)
+	case gfx::Blend::Lighten:  set(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDOP_MAX, true); break;
+	case gfx::Blend::Darken:   set(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDOP_MIN, true); break;
+	}
+	return state;
+}
+
+// エフェクトのパイプライン (画面全体の三角形 1 つ。頂点の入力なし・ブレンドなし)
+SDL_GPUGraphicsPipeline* CreateEffectPipeline(SDL_GPUShader* fragment) {
 	State& g = G();
-	SDL_GPUShader* vs = CreateShader(SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-	SDL_GPUShader* fs = CreateShader(SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-	if (vs == nullptr || fs == nullptr) {
-		Log(std::string("shader creation failed: ") + SDL_GetError());
-		if (vs != nullptr) { SDL_ReleaseGPUShader(g.device, vs); }
-		if (fs != nullptr) { SDL_ReleaseGPUShader(g.device, fs); }
+	SDL_GPUColorTargetDescription target{};
+	target.format = kImageFormat;
+	SDL_GPUGraphicsPipelineCreateInfo info{};
+	info.vertex_shader = g.effectVertexShader;
+	info.fragment_shader = fragment;
+	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+	info.target_info.color_target_descriptions = &target;
+	info.target_info.num_color_targets = 1;
+	return SDL_CreateGPUGraphicsPipeline(g.device, &info);
+}
+
+bool CreateEffectPipelines() {
+	State& g = G();
+	g.effectVertexShader = CreateShader(SDL_GPU_SHADERSTAGE_VERTEX, shaders::kEffectVertexSpirv, shaders::kEffectVertexDxil, "main", 0, 0);
+	if (g.effectVertexShader == nullptr) {
+		Log(std::string("effect shader creation failed: ") + SDL_GetError());
 		return false;
 	}
+	class Entry {
+	public:
+		std::span<const std::uint8_t> spirv, dxil;
+		const char* name;
+	};
+	const Entry entries[] = {
+		{ shaders::kEffectBlurSpirv, shaders::kEffectBlurDxil, "BlurMain" },
+		{ shaders::kEffectThresholdSpirv, shaders::kEffectThresholdDxil, "ThresholdMain" },
+		{ shaders::kEffectDistanceHSpirv, shaders::kEffectDistanceHDxil, "DistanceHMain" },
+		{ shaders::kEffectDistanceVSpirv, shaders::kEffectDistanceVDxil, "DistanceVMain" },
+		{ shaders::kEffectMatrixSpirv, shaders::kEffectMatrixDxil, "MatrixMain" },
+	};
+	static_assert(std::size(entries) == (size_t)EffectPass::Count);
+	bool ok = true;
+	for (size_t i = 0; i < std::size(entries); ++i) {
+		SDL_GPUShader* fs = CreateShader(SDL_GPU_SHADERSTAGE_FRAGMENT, entries[i].spirv, entries[i].dxil, entries[i].name, 1, 1);
+		g.effectPipelines[i] = fs != nullptr ? CreateEffectPipeline(fs) : nullptr;
+		if (fs != nullptr) { SDL_ReleaseGPUShader(g.device, fs); }
+		if (g.effectPipelines[i] == nullptr) {
+			Log(std::string("effect pipeline creation failed (") + entries[i].name + "): " + SDL_GetError());
+			ok = false;
+		}
+	}
+	return ok;
+}
 
-	const SDL_GPUVertexBufferDescription bufferDesc{ 0, sizeof(GpuVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
-	const SDL_GPUVertexAttribute attributes[] = {
+// 三角形を描くパイプラインを作る (ピクセルシェーダーは 2D の描画のもの)。mesh: 頂点はメッシュの形 (gfx::MeshVertex。でなければ GpuVertex)。
+// key: 種類 (kKey…。3D の場面の画像に描くなら、マルチサンプルと奥行きを使う)
+SDL_GPUGraphicsPipeline* CreateDrawPipeline(SDL_GPUShader* vertexShader, bool mesh, int key) {
+	State& g = G();
+	const SDL_GPUVertexBufferDescription spriteBuffer{ 0, sizeof(GpuVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
+	const SDL_GPUVertexAttribute spriteAttributes[] = {
 		{ 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, (Uint32)offsetof(GpuVertex, x) },
 		{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, (Uint32)offsetof(GpuVertex, u) },
 		{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, (Uint32)offsetof(GpuVertex, r) },
 		{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, (Uint32)offsetof(GpuVertex, addR) },
 	};
+	const SDL_GPUVertexBufferDescription meshBuffer{ 0, sizeof(gfx::MeshVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
+	const SDL_GPUVertexAttribute meshAttributes[] = {
+		{ 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, (Uint32)offsetof(gfx::MeshVertex, x) },
+		{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, (Uint32)offsetof(gfx::MeshVertex, u) },
+		{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, (Uint32)offsetof(gfx::MeshVertex, r) },
+		{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, (Uint32)offsetof(gfx::MeshVertex, nx) },
+	};
+	static_assert(sizeof(gfx::MeshVertex) == 12 * sizeof(float));
+	SDL_GPUColorTargetDescription target{};
+	target.format = kImageFormat;
+	target.blend_state = BlendState((gfx::Blend)(key & kKeyBlendMask));
+	SDL_GPUGraphicsPipelineCreateInfo info{};
+	info.vertex_shader = vertexShader;
+	info.fragment_shader = g.spriteFragmentShader;
+	info.vertex_input_state.vertex_buffer_descriptions = mesh ? &meshBuffer : &spriteBuffer;
+	info.vertex_input_state.num_vertex_buffers = 1;
+	info.vertex_input_state.vertex_attributes = mesh ? meshAttributes : spriteAttributes;
+	info.vertex_input_state.num_vertex_attributes = (Uint32)(mesh ? std::size(meshAttributes) : std::size(spriteAttributes));
+	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+	const auto cull = (gfx::Mesh::Cull)((key >> kKeyCullShift) & 3);
+	info.rasterizer_state.cull_mode = cull == gfx::Mesh::Cull::Back ? SDL_GPU_CULLMODE_BACK : cull == gfx::Mesh::Cull::Front ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_NONE;
+	info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+	if ((key & kKeyTarget3D) != 0) {
+		info.multisample_state.sample_count = g.sampleCount;
+		info.target_info.has_depth_stencil_target = true;
+		info.target_info.depth_stencil_format = g.depthFormat;
+		info.depth_stencil_state.enable_depth_test = (key & kKeyDepthTest) != 0;
+		info.depth_stencil_state.enable_depth_write = (key & kKeyDepthTest) != 0 && (key & kKeyDepthWrite) != 0;
+		info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL; // (同じ奥行きなら後に描いたものが前。平らなメッシュは描いた順)
+	}
+	info.target_info.color_target_descriptions = &target;
+	info.target_info.num_color_targets = 1;
+	return SDL_CreateGPUGraphicsPipeline(g.device, &info);
+}
 
+// 2D の描画のパイプライン (target3d: 3D の場面の画像に描くもの。奥行きは使わない。初めて使うときに作る)
+SDL_GPUGraphicsPipeline* SpritePipeline(int blend, bool target3d) {
+	State& g = G();
+	if (!target3d) { return g.pipelines[(size_t)blend]; }
+	const auto found = g.spritePipelines3d.find(blend);
+	if (found != g.spritePipelines3d.end()) { return found->second; }
+	SDL_GPUGraphicsPipeline* pipeline = CreateDrawPipeline(g.spriteVertexShader, false, blend | kKeyTarget3D);
+	if (pipeline == nullptr) { Log(std::string("pipeline creation failed (3D): ") + SDL_GetError()); }
+	g.spritePipelines3d[blend] = pipeline; // (作れなくても覚えておき、毎回は作り直さない)
+	return pipeline;
+}
+
+// メッシュのパイプライン (頂点シェーダー shader・種類 key。初めて使うときに作る)
+SDL_GPUGraphicsPipeline* MeshPipeline(GpuVertexShader& shader, int key) {
+	const auto found = shader.pipelines.find(key);
+	if (found != shader.pipelines.end()) { return found->second; }
+	SDL_GPUGraphicsPipeline* pipeline = CreateDrawPipeline(shader.shader, true, key);
+	if (pipeline == nullptr) { Log(std::string("mesh pipeline creation failed: ") + SDL_GetError()); }
+	shader.pipelines[key] = pipeline;
+	return pipeline;
+}
+
+bool CreatePipelines() {
+	State& g = G();
+	g.spriteVertexShader = CreateShader(SDL_GPU_SHADERSTAGE_VERTEX, shaders::kSpriteVertexSpirv, shaders::kSpriteVertexDxil, "main", 0, 1);
+	g.spriteFragmentShader = CreateShader(SDL_GPU_SHADERSTAGE_FRAGMENT, shaders::kSpriteFragmentSpirv, shaders::kSpriteFragmentDxil, "main", 1, 1);
+	if (g.spriteVertexShader == nullptr || g.spriteFragmentShader == nullptr) {
+		Log(std::string("shader creation failed: ") + SDL_GetError());
+		return false;
+	}
 	bool ok = true;
 	for (int blend = 0; blend < kBlendCount; ++blend) {
-		SDL_GPUColorTargetDescription target{};
-		target.format = kImageFormat;
-		if ((gfx::Blend)blend != gfx::Blend::Copy) {
-			// 色は透明度で重ね、透明度は「1 - (1 - 下)(1 - 上)」で重ねる (描画先が透明度を持つ画像のとき)
-			target.blend_state.enable_blend = true;
-			target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-			target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-			target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-			target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-			target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-			target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-		}
-		SDL_GPUGraphicsPipelineCreateInfo info{};
-		info.vertex_shader = vs;
-		info.fragment_shader = fs;
-		info.vertex_input_state.vertex_buffer_descriptions = &bufferDesc;
-		info.vertex_input_state.num_vertex_buffers = 1;
-		info.vertex_input_state.vertex_attributes = attributes;
-		info.vertex_input_state.num_vertex_attributes = (Uint32)std::size(attributes);
-		info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-		info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-		info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-		info.target_info.color_target_descriptions = &target;
-		info.target_info.num_color_targets = 1;
-		g.pipelines[(size_t)blend] = SDL_CreateGPUGraphicsPipeline(g.device, &info);
+		g.pipelines[(size_t)blend] = CreateDrawPipeline(g.spriteVertexShader, false, blend);
 		if (g.pipelines[(size_t)blend] == nullptr) {
 			Log(std::string("pipeline creation failed: ") + SDL_GetError());
 			ok = false;
 		}
 	}
-	SDL_ReleaseGPUShader(g.device, vs);
-	SDL_ReleaseGPUShader(g.device, fs);
+	// メッシュ (作れなくても、メッシュを描かないだけ)
+	auto mesh = std::make_shared<GpuVertexShader>();
+	mesh->shader = CreateShader(SDL_GPU_SHADERSTAGE_VERTEX, shaders::kMeshVertexSpirv, shaders::kMeshVertexDxil, "main", 0, 1);
+	if (mesh->shader != nullptr) { g.meshShader = std::move(mesh); }
+	else { Log(std::string("mesh shader creation failed: ") + SDL_GetError()); }
 	return ok;
 }
 
-SDL_GPUSampler* CreateSampler(SDL_GPUFilter filter) {
+// 3D の場面に使う奥行きの形とマルチサンプルの数を決める
+void ChooseSceneFormats() {
+	State& g = G();
+	g.depthFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
+	for (const SDL_GPUTextureFormat format : { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM, SDL_GPU_TEXTUREFORMAT_D16_UNORM }) {
+		if (SDL_GPUTextureSupportsFormat(g.device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
+			g.depthFormat = format;
+			break;
+		}
+	}
+	g.sampleCount = SDL_GPU_SAMPLECOUNT_1;
+	if (g.depthFormat != SDL_GPU_TEXTUREFORMAT_INVALID && SDL_GPUTextureSupportsSampleCount(g.device, kImageFormat, SDL_GPU_SAMPLECOUNT_4) &&
+		SDL_GPUTextureSupportsSampleCount(g.device, g.depthFormat, SDL_GPU_SAMPLECOUNT_4)) {
+		g.sampleCount = SDL_GPU_SAMPLECOUNT_4;
+	}
+	Log("3D: depth " + std::string(g.depthFormat == SDL_GPU_TEXTUREFORMAT_INVALID ? "none" : g.depthFormat == SDL_GPU_TEXTUREFORMAT_D32_FLOAT ? "D32" :
+		g.depthFormat == SDL_GPU_TEXTUREFORMAT_D24_UNORM ? "D24" : "D16") + ", samples " + (g.sampleCount == SDL_GPU_SAMPLECOUNT_4 ? "4" : "1"));
+}
+
+SDL_GPUSampler* CreateSampler(SDL_GPUFilter filter, SDL_GPUSamplerAddressMode address) {
 	SDL_GPUSamplerCreateInfo info{};
 	info.min_filter = filter;
 	info.mag_filter = filter;
 	info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-	info.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-	info.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-	info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+	info.address_mode_u = address;
+	info.address_mode_v = address;
+	info.address_mode_w = address;
 	return SDL_CreateGPUSampler(G().device, &info);
 }
 
@@ -246,6 +496,17 @@ SDL_GPUPresentMode ChoosePresentModeFor(bool vsync) {
 	return SDL_GPU_PRESENTMODE_VSYNC; // どの環境でも使える
 }
 
+// 画像 texture を blend で描くときの、ピクセルシェーダーの設定
+FragmentUniforms MakeFragment(const GpuImage& texture, gfx::Blend blend, bool drawTransparent) {
+	FragmentUniforms fragment{};
+	fragment.textureAlpha = texture.alpha ? 1 : 0;
+	fragment.testMode = drawTransparent ? 1 : 0;
+	fragment.premultiplied = texture.premultiplied ? 1 : 0;
+	// (Copy は画像の形のまま写す: 透明度の掛かっていない画像なら掛けずに返す)
+	fragment.output = blend == gfx::Blend::Copy ? (texture.premultiplied ? 0 : 1) : blend == gfx::Blend::Darken ? 2 : 0;
+	return fragment;
+}
+
 // 描く命令を足す (直前の命令と同じ設定なら、その命令の頂点を増やす)
 void AppendDraw(const std::shared_ptr<GpuImage>& texture, std::uint32_t first, std::uint32_t count) {
 	State& g = G();
@@ -256,20 +517,59 @@ void AppendDraw(const std::shared_ptr<GpuImage>& texture, std::uint32_t first, s
 	command.blend = (int)g.blend;
 	command.sampler = (int)g.filter;
 	command.clip = g.clip;
-	command.fragment.textureAlpha = texture->alpha ? 1 : 0;
-	command.fragment.testMode = g.alphaTest == gfx::AlphaTest::Always ? 1 : 0;
+	command.fragment = MakeFragment(*texture, g.blend, g.alphaTest == gfx::AlphaTest::Always);
 	command.first = first;
 	command.count = count;
 	if (!g.commands.empty()) {
 		Command& last = g.commands.back();
 		if (last.type == Command::Type::Draw && last.target == command.target && last.texture == command.texture &&
 			last.blend == command.blend && last.sampler == command.sampler && last.clip == command.clip &&
-			last.fragment.textureAlpha == command.fragment.textureAlpha && last.fragment.testMode == command.fragment.testMode &&
-			last.first + last.count == first) {
+			last.fragment == command.fragment && last.first + last.count == first) {
 			last.count += count;
 			return;
 		}
 	}
+	g.commands.push_back(std::move(command));
+}
+
+// 画像 texture の全体を、target の (x, y) から等倍で、blend・濃さ alpha (1 より大きくてもよい) で描く命令を足す (レイヤー・エフェクト)
+void AppendImage(const std::shared_ptr<GpuImage>& target, const std::shared_ptr<GpuImage>& texture, float x, float y, gfx::Blend blend, float alpha, const Clip& clip) {
+	State& g = G();
+	const float w = (float)texture->width, h = (float)texture->height;
+	const GpuVertex corners[4] = {
+		{ x, y, 0, 0, 1, 1, 1, alpha, 0, 0, 0, 0 }, { x + w, y, 1, 0, 1, 1, 1, alpha, 0, 0, 0, 0 },
+		{ x + w, y + h, 1, 1, 1, 1, 1, alpha, 0, 0, 0, 0 }, { x, y + h, 0, 1, 1, 1, 1, alpha, 0, 0, 0, 0 },
+	};
+	Command command;
+	command.type = Command::Type::Draw;
+	command.target = target;
+	command.texture = texture;
+	command.blend = (int)blend;
+	command.sampler = (int)gfx::Filter::Bilinear;
+	command.clip = clip;
+	command.fragment = MakeFragment(*texture, blend, false);
+	command.first = (std::uint32_t)g.vertices.size();
+	command.count = 6;
+	for (const int i : { 0, 1, 2, 0, 2, 3 }) { g.vertices.push_back(corners[i]); }
+	g.commands.push_back(std::move(command));
+}
+
+// エフェクトのシェーダー pipeline で、画像 source の全体を target (同じ大きさ) に描く命令を足す
+void AppendFilter(const std::shared_ptr<GpuImage>& target, const std::shared_ptr<GpuImage>& source, SDL_GPUGraphicsPipeline* pipeline,
+	std::shared_ptr<GpuPipeline> keep, gfx::Filter sampler, const std::array<float, gfx::kEffectParams>& params, float originX, float originY, float time) {
+	State& g = G();
+	FilterPass pass;
+	pass.source = source;
+	pass.pipeline = pipeline;
+	pass.keep = std::move(keep);
+	pass.sampler = (int)sampler;
+	pass.uniforms = EffectUniforms{ (float)source->width, (float)source->height, 1.f / (float)source->width, 1.f / (float)source->height,
+		originX, originY, time, 0, params };
+	Command command;
+	command.type = Command::Type::Filter;
+	command.target = target;
+	command.filter = (std::uint32_t)g.filters.size();
+	g.filters.push_back(std::move(pass));
 	g.commands.push_back(std::move(command));
 }
 
@@ -284,7 +584,7 @@ void AppendFill(const std::shared_ptr<GpuImage>& target, float r, float gr, floa
 // 今の明るさ・加える色・濃さを頂点にする
 GpuVertex MakeVertex(const Vertex& v) {
 	State& g = G();
-	const bool usesAlpha = g.blend == gfx::Blend::Alpha;
+	const bool usesAlpha = g.blend != gfx::Blend::Normal && g.blend != gfx::Blend::Copy;
 	const float alpha = usesAlpha ? std::clamp(g.blendAlpha, 0, 255) / 255.f : 1.f;
 	return GpuVertex{
 		v.x, v.y, v.u, v.v,
@@ -293,23 +593,66 @@ GpuVertex MakeVertex(const Vertex& v) {
 	};
 }
 
-// コピーパスで、頂点 (vertexBytes が 0 でなければ) と g.uploads[begin, end) の画像の中身を送る (total: その合計のバイト数)
-bool UploadBatch(SDL_GPUCommandBuffer* commandBuffer, std::uint32_t vertexBytes, std::size_t begin, std::size_t end, std::uint32_t total) {
+// GPU のバッファ (頂点・番号) を need バイト以上にする (足りなければ作り直す)
+bool EnsureBuffer(SDL_GPUBuffer*& buffer, std::uint32_t& size, std::uint32_t need, SDL_GPUBufferUsageFlags usage) {
+	State& g = G();
+	if (need <= size) { return true; }
+	if (buffer != nullptr) { SDL_ReleaseGPUBuffer(g.device, buffer); }
+	size = std::max<std::uint32_t>(need, std::max<std::uint32_t>(size * 2, 1u << 20));
+	SDL_GPUBufferCreateInfo info{};
+	info.usage = usage;
+	info.size = size;
+	buffer = SDL_CreateGPUBuffer(g.device, &info);
+	if (buffer == nullptr) {
+		size = 0;
+		Log(std::string("buffer creation failed: ") + SDL_GetError());
+		return false;
+	}
+	return true;
+}
+
+// 送る頂点・番号の 1 つ (GPU のバッファと、元のメモリ)
+class GeometryPart {
+public:
+	SDL_GPUBuffer* buffer = nullptr;
+	std::span<const std::byte> data;
+	std::uint32_t offset = 0; // 転送の置き場の中の位置
+
+	std::uint32_t Bytes() const { return (std::uint32_t)data.size(); }
+};
+
+// 転送の置き場に並べるときの区切り (バイト)
+constexpr std::uint64_t AlignUpload(std::uint64_t bytes) { return (bytes + 15) / 16 * 16; }
+
+// このフレームの頂点・番号 (2D の頂点・メッシュの頂点・メッシュの番号) と、合わせて送るバイト数
+std::array<GeometryPart, 3> GeometryParts(std::uint64_t& total) {
+	State& g = G();
+	std::array<GeometryPart, 3> parts{};
+	parts[0] = GeometryPart{ g.vertexBuffer, std::as_bytes(std::span(g.vertices)), 0 };
+	parts[1] = GeometryPart{ g.meshVertexBuffer, std::as_bytes(std::span(g.meshVertices)), 0 };
+	parts[2] = GeometryPart{ g.indexBuffer, std::as_bytes(std::span(g.meshIndices)), 0 };
+	total = 0;
+	for (GeometryPart& part : parts) {
+		part.offset = (std::uint32_t)total;
+		total += AlignUpload(part.Bytes());
+	}
+	return parts;
+}
+
+// コピーパスで、頂点・番号 (geometryBytes が 0 でなければ。GeometryParts の合計) と g.uploads[begin, end) の画像の中身を送る (total: その合計のバイト数)
+bool UploadBatch(SDL_GPUCommandBuffer* commandBuffer, std::uint32_t geometryBytes, std::size_t begin, std::size_t end, std::uint32_t total) {
 	State& g = G();
 	if (total == 0) { return true; }
 
-	if (vertexBytes > g.vertexBufferSize) {
-		if (g.vertexBuffer != nullptr) { SDL_ReleaseGPUBuffer(g.device, g.vertexBuffer); }
-		g.vertexBufferSize = std::max<std::uint32_t>(vertexBytes, std::max<std::uint32_t>(g.vertexBufferSize * 2, 1u << 20));
-		SDL_GPUBufferCreateInfo info{};
-		info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
-		info.size = g.vertexBufferSize;
-		g.vertexBuffer = SDL_CreateGPUBuffer(g.device, &info);
-		if (g.vertexBuffer == nullptr) {
-			g.vertexBufferSize = 0;
-			Log(std::string("vertex buffer creation failed: ") + SDL_GetError());
+	std::array<GeometryPart, 3> parts{};
+	if (geometryBytes > 0) {
+		std::uint64_t unused = 0;
+		if (!EnsureBuffer(g.vertexBuffer, g.vertexBufferSize, (std::uint32_t)(g.vertices.size() * sizeof(GpuVertex)), SDL_GPU_BUFFERUSAGE_VERTEX) ||
+			!EnsureBuffer(g.meshVertexBuffer, g.meshVertexBufferSize, (std::uint32_t)(g.meshVertices.size() * sizeof(gfx::MeshVertex)), SDL_GPU_BUFFERUSAGE_VERTEX) ||
+			!EnsureBuffer(g.indexBuffer, g.indexBufferSize, (std::uint32_t)(g.meshIndices.size() * sizeof(std::uint32_t)), SDL_GPU_BUFFERUSAGE_INDEX)) {
 			return false;
 		}
+		parts = GeometryParts(unused); // (作り直したバッファを指す)
 	}
 	// 一度に大きく送るとき (起動・スキンの読み込みで画像を全部送るなど) は、使い捨ての置き場で送ってすぐ手放す。
 	// 毎フレームの置き場をその大きさまで広げると、スキン全体 (数百 MB) の置き場をずっと持ち続けてしまう
@@ -343,28 +686,35 @@ bool UploadBatch(SDL_GPUCommandBuffer* commandBuffer, std::uint32_t vertexBytes,
 	}
 
 	// (cycle = true: 前のフレームの GPU の処理がまだこのバッファを読んでいても、別のバッファに書く)
-	auto* mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(g.device, transfer, !oneShot));
-	if (mapped == nullptr) {
+	MappedTransfer mapped(g.device, transfer, total, !oneShot);
+	if (!mapped.IsOpen()) {
 		Log(std::string("transfer buffer map failed: ") + SDL_GetError());
 		if (oneShot) { SDL_ReleaseGPUTransferBuffer(g.device, transfer); }
 		return false;
 	}
-	if (vertexBytes > 0) { std::memcpy(mapped, g.vertices.data(), vertexBytes); }
-	std::uint32_t offset = vertexBytes;
+	bool written = true;
+	for (const GeometryPart& part : parts) { written = mapped.Write(part.offset, part.data) && written; }
+	std::uint32_t offset = geometryBytes;
 	for (std::size_t i = begin; i < end; ++i) {
 		const Upload& upload = g.uploads[i];
-		std::memcpy(mapped + offset, upload.rgba.data(), upload.rgba.size());
+		written = mapped.Write(offset, std::as_bytes(std::span(upload.rgba))) && written;
 		offset += (std::uint32_t)upload.rgba.size();
 	}
-	SDL_UnmapGPUTransferBuffer(g.device, transfer);
+	mapped.Close();
+	if (!written) { // (並べ方の計算が合っていれば起きない)
+		Log("transfer buffer overflow");
+		if (oneShot) { SDL_ReleaseGPUTransferBuffer(g.device, transfer); }
+		return false;
+	}
 
 	SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commandBuffer);
-	if (vertexBytes > 0) {
-		const SDL_GPUTransferBufferLocation source{ transfer, 0 };
-		const SDL_GPUBufferRegion destination{ g.vertexBuffer, 0, vertexBytes };
+	for (const GeometryPart& part : parts) {
+		if (part.Bytes() == 0) { continue; }
+		const SDL_GPUTransferBufferLocation source{ transfer, part.offset };
+		const SDL_GPUBufferRegion destination{ part.buffer, 0, part.Bytes() };
 		SDL_UploadToGPUBuffer(copy, &source, &destination, true);
 	}
-	offset = vertexBytes;
+	offset = geometryBytes;
 	for (std::size_t i = begin; i < end; ++i) {
 		const Upload& upload = g.uploads[i];
 		SDL_GPUTextureTransferInfo source{};
@@ -393,7 +743,8 @@ bool UploadBatch(SDL_GPUCommandBuffer* commandBuffer, std::uint32_t vertexBytes,
 bool UploadPending(SDL_GPUCommandBuffer* commandBuffer) {
 	State& g = G();
 	constexpr std::uint64_t kMaxUploadBatch = 1ull << 30;
-	const std::uint64_t vertexBytes = (std::uint64_t)g.vertices.size() * sizeof(GpuVertex);
+	std::uint64_t vertexBytes = 0;
+	GeometryParts(vertexBytes);
 	if (vertexBytes > kMaxUploadBatch) {
 		Log("too many vertices to upload");
 		return false;
@@ -424,50 +775,113 @@ void Record(SDL_GPUCommandBuffer* commandBuffer) {
 	SDL_GPURenderPass* pass = nullptr;
 	GpuImage* passTarget = nullptr;
 	int boundBlend = -1;
+	bool spriteBound = false; // 2D の頂点のバッファと uniform を渡してあるか (メッシュを描くと渡し直す)
 	auto endPass = [&] {
 		if (pass != nullptr) { SDL_EndGPURenderPass(pass); }
 		pass = nullptr;
 		passTarget = nullptr;
 		boundBlend = -1;
 	};
+	// (3D の場面の画像は、マルチサンプルの画像に描いて texture に解決する。続きを描けるように、マルチサンプルの画像と奥行きも残す)
 	auto beginPass = [&](GpuImage& target, const SDL_FColor* fill) {
 		endPass();
 		SDL_GPUColorTargetInfo info{};
-		info.texture = target.texture;
+		info.texture = target.msaa != nullptr ? target.msaa : target.texture;
 		info.load_op = fill != nullptr ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
 		info.store_op = SDL_GPU_STOREOP_STORE;
+		if (target.msaa != nullptr) {
+			info.resolve_texture = target.texture;
+			info.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+		}
 		if (fill != nullptr) { info.clear_color = *fill; }
-		pass = SDL_BeginGPURenderPass(commandBuffer, &info, 1, nullptr);
+		SDL_GPUDepthStencilTargetInfo depth{};
+		depth.texture = target.depth;
+		depth.clear_depth = 1;
+		depth.load_op = fill != nullptr ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+		depth.store_op = SDL_GPU_STOREOP_STORE;
+		depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+		depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+		pass = SDL_BeginGPURenderPass(commandBuffer, &info, 1, target.depth != nullptr ? &depth : nullptr);
 		passTarget = &target;
+		spriteBound = false;
 		if (pass == nullptr) { return; }
 		const SDL_GPUViewport viewport{ 0, 0, (float)target.width, (float)target.height, 0, 1 };
 		SDL_SetGPUViewport(pass, &viewport);
+	};
+	auto bindSprite = [&](const GpuImage& target) {
+		if (spriteBound) { return; }
 		const SDL_GPUBufferBinding binding{ g.vertexBuffer, 0 };
 		if (g.vertexBuffer != nullptr) { SDL_BindGPUVertexBuffers(pass, 0, &binding, 1); }
 		const VertexUniforms uniforms{ (float)target.width, (float)target.height, 0, 0 };
 		SDL_PushGPUVertexUniformData(commandBuffer, 0, &uniforms, sizeof(uniforms));
+		spriteBound = true;
+	};
+	// 命令の描く範囲 (描画先の中に収めたもの)
+	auto scissorOf = [](const Command& command, const GpuImage& target) {
+		if (command.clip.full) { return SDL_Rect{ 0, 0, target.width, target.height }; }
+		const int x1 = std::clamp(command.clip.x1, 0, target.width), y1 = std::clamp(command.clip.y1, 0, target.height);
+		const int x2 = std::clamp(command.clip.x2, 0, target.width), y2 = std::clamp(command.clip.y2, 0, target.height);
+		return SDL_Rect{ x1, y1, std::max(0, x2 - x1), std::max(0, y2 - y1) };
 	};
 
 	for (const Command& command : g.commands) {
 		GpuImage& target = *command.target;
+		if (target.texture == nullptr) { continue; } // (閉じていないレイヤーの仮の描画先)
 		if (command.type == Command::Type::Fill) {
 			// 塗りつぶし = 新しいパスを塗りつぶしで始める
 			beginPass(target, &command.fill);
 			continue;
 		}
-		if (!uploaded || command.count == 0) { continue; }
+		if (command.type == Command::Type::Filter) {
+			const FilterPass& filter = g.filters[command.filter];
+			if (!uploaded || filter.pipeline == nullptr || filter.source->texture == nullptr) { continue; }
+			if (pass == nullptr || passTarget != &target) { beginPass(target, nullptr); }
+			if (pass == nullptr) { continue; }
+			SDL_BindGPUGraphicsPipeline(pass, filter.pipeline);
+			boundBlend = -1;
+			const SDL_Rect scissor{ 0, 0, target.width, target.height };
+			SDL_SetGPUScissor(pass, &scissor);
+			const SDL_GPUTextureSamplerBinding sampler{ filter.source->texture, g.samplers[filter.sampler] };
+			SDL_BindGPUFragmentSamplers(pass, 0, &sampler, 1);
+			SDL_PushGPUFragmentUniformData(commandBuffer, 0, &filter.uniforms, sizeof(filter.uniforms));
+			SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+			continue;
+		}
+		if (command.type == Command::Type::Mesh) {
+			const MeshRecord& mesh = g.meshes[command.mesh];
+			if (!uploaded || command.texture->texture == nullptr || g.meshVertexBuffer == nullptr || g.indexBuffer == nullptr) { continue; }
+			const SDL_Rect scissor = scissorOf(command, target);
+			if (scissor.w == 0 || scissor.h == 0) { continue; }
+			if (pass == nullptr || passTarget != &target) { beginPass(target, nullptr); }
+			if (pass == nullptr) { continue; }
+			SDL_GPUGraphicsPipeline* pipeline = MeshPipeline(*mesh.shader, mesh.key | (target.depth != nullptr ? kKeyTarget3D : 0));
+			if (pipeline == nullptr) { continue; }
+			SDL_BindGPUGraphicsPipeline(pass, pipeline);
+			boundBlend = -1;
+			const SDL_GPUBufferBinding vertices{ g.meshVertexBuffer, 0 };
+			SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
+			const SDL_GPUBufferBinding indices{ g.indexBuffer, 0 };
+			SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+			SDL_PushGPUVertexUniformData(commandBuffer, 0, &mesh.uniforms, sizeof(mesh.uniforms));
+			spriteBound = false;
+			SDL_SetGPUScissor(pass, &scissor);
+			const SDL_GPUTextureSamplerBinding sampler{ command.texture->texture, g.samplers[command.sampler] };
+			SDL_BindGPUFragmentSamplers(pass, 0, &sampler, 1);
+			SDL_PushGPUFragmentUniformData(commandBuffer, 0, &command.fragment, sizeof(command.fragment));
+			SDL_DrawGPUIndexedPrimitives(pass, mesh.indexCount, 1, mesh.firstIndex, mesh.vertexOffset, 0);
+			continue;
+		}
+		if (!uploaded || command.count == 0 || command.texture->texture == nullptr) { continue; }
 		if (pass == nullptr || passTarget != &target) { beginPass(target, nullptr); }
 		if (pass == nullptr) { continue; }
+		bindSprite(target);
 		if (boundBlend != command.blend) {
-			SDL_BindGPUGraphicsPipeline(pass, g.pipelines[(size_t)command.blend]);
+			SDL_GPUGraphicsPipeline* pipeline = SpritePipeline(command.blend, target.depth != nullptr);
+			if (pipeline == nullptr) { continue; }
+			SDL_BindGPUGraphicsPipeline(pass, pipeline);
 			boundBlend = command.blend;
 		}
-		SDL_Rect scissor{ 0, 0, target.width, target.height };
-		if (!command.clip.full) {
-			const int x1 = std::clamp(command.clip.x1, 0, target.width), y1 = std::clamp(command.clip.y1, 0, target.height);
-			const int x2 = std::clamp(command.clip.x2, 0, target.width), y2 = std::clamp(command.clip.y2, 0, target.height);
-			scissor = SDL_Rect{ x1, y1, std::max(0, x2 - x1), std::max(0, y2 - y1) };
-		}
+		const SDL_Rect scissor = scissorOf(command, target);
 		if (scissor.w == 0 || scissor.h == 0) { continue; }
 		SDL_SetGPUScissor(pass, &scissor);
 		const SDL_GPUTextureSamplerBinding sampler{ command.texture->texture, g.samplers[command.sampler] };
@@ -479,8 +893,16 @@ void Record(SDL_GPUCommandBuffer* commandBuffer) {
 
 	g.vertices.clear();
 	g.commands.clear();
+	g.filters.clear();
+	g.meshVertices.clear();
+	g.meshIndices.clear();
+	g.meshes.clear();
 	// 画像の中身を送れなかったときは、次のフレームで送り直す (捨てると、その画像はずっと空のままになる)
 	if (uploaded) { g.uploads.clear(); }
+	// (ためた命令は送ったので、使っていないレイヤーの画像は、次の命令からどれでも使える)
+	for (PooledImage& pooled : g.layerPool) {
+		if (!pooled.inUse) { pooled.freeFrom = 0; }
+	}
 }
 
 // コマンドバッファを取れなかったフレームの後始末: ためた描画を捨て、描画先をゲームの画面に戻す
@@ -489,9 +911,18 @@ void DiscardFrame() {
 	State& g = G();
 	g.vertices.clear();
 	g.commands.clear();
+	g.filters.clear();
+	g.meshVertices.clear();
+	g.meshIndices.clear();
+	g.meshes.clear();
 	g.target.reset();
 	g.targetStack.clear();
+	g.layers.clear();
 	g.clip = Clip{};
+	for (PooledImage& pooled : g.layerPool) {
+		pooled.inUse = false;
+		pooled.freeFrom = 0;
+	}
 }
 
 // 描画先の (0, 0)-(width, height) を GPU から読み取る
@@ -533,8 +964,9 @@ bool ReadPixels(GpuImage& source, int width, int height, CpuImage& out) {
 	if (fence != nullptr) {
 		SDL_WaitForGPUFences(g.device, true, &fence, 1);
 		SDL_ReleaseGPUFence(g.device, fence);
-		const auto* pixels = static_cast<const std::uint8_t*>(SDL_MapGPUTransferBuffer(g.device, download, false));
-		if (pixels != nullptr) {
+		MappedTransfer mapped(g.device, download, info.size, false);
+		if (mapped.IsOpen()) {
+			const std::span<const std::uint8_t> pixels = mapped.Bytes();
 			out.width = width;
 			out.height = height;
 			out.pitch = width * 4;
@@ -546,7 +978,7 @@ bool ReadPixels(GpuImage& source, int width, int height, CpuImage& out) {
 				out.pixels[i * 4 + 2] = pixels[i * 4 + 0];
 				out.pixels[i * 4 + 3] = 255;
 			}
-			SDL_UnmapGPUTransferBuffer(g.device, download);
+			mapped.Close();
 			ok = true;
 		}
 	}
@@ -580,12 +1012,308 @@ void PushSolidTriangles(std::span<const float> xy, Color color) {
 	std::vector<Vertex> vertices;
 	vertices.reserve(xy.size() / 2);
 	for (size_t i = 0; i + 1 < xy.size(); i += 2) { vertices.push_back(Vertex{ xy[i], xy[i + 1], 0.5f, 0.5f, r, gr, b, 1.f }); }
-	DrawTriangles(G().white, vertices.data(), vertices.size());
+	DrawTriangles(G().white, vertices);
 }
 
 void PushSolidQuad(float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, Color color) {
 	const float xy[] = { x1, y1, x2, y2, x3, y3, x1, y1, x3, y3, x4, y4 };
 	PushSolidTriangles(xy, color);
+}
+
+// GPU のテクスチャを作る (中身は決まっていない。作れなければ nullptr)
+SDL_GPUTexture* NewTexture(SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int width, int height, SDL_GPUSampleCount samples) {
+	SDL_GPUTextureCreateInfo info{};
+	info.type = SDL_GPU_TEXTURETYPE_2D;
+	info.format = format;
+	info.usage = usage;
+	info.width = (Uint32)width;
+	info.height = (Uint32)height;
+	info.layer_count_or_depth = 1;
+	info.num_levels = 1;
+	info.sample_count = samples;
+	SDL_GPUTexture* texture = SDL_CreateGPUTexture(G().device, &info);
+	if (texture == nullptr) { Log(std::string("texture creation failed: ") + SDL_GetError()); }
+	return texture;
+}
+
+// GPU の画像を作る (中身は決まっていない)
+std::shared_ptr<GpuImage> NewImage(int width, int height, bool alpha, bool renderTarget) {
+	State& g = G();
+	if (g.device == nullptr || width <= 0 || height <= 0) { return nullptr; }
+	SDL_GPUTexture* texture = NewTexture(kImageFormat, SDL_GPU_TEXTUREUSAGE_SAMPLER | (renderTarget ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0),
+		width, height, SDL_GPU_SAMPLECOUNT_1);
+	if (texture == nullptr) { return nullptr; }
+	auto image = std::make_shared<GpuImage>();
+	image->texture = texture;
+	image->width = width;
+	image->height = height;
+	image->alpha = alpha;
+	image->renderTarget = renderTarget;
+	return image;
+}
+
+// 3D の場面の画像 (マルチサンプルの画像と奥行きを持つ。色に透明度を掛けた形)。作れなければ nullptr
+std::shared_ptr<GpuImage> NewSceneImage(int width, int height) {
+	State& g = G();
+	if (g.depthFormat == SDL_GPU_TEXTUREFORMAT_INVALID) { return nullptr; }
+	auto image = NewImage(width, height, true, true);
+	if (!image) { return nullptr; }
+	if (g.sampleCount != SDL_GPU_SAMPLECOUNT_1) {
+		image->msaa = NewTexture(kImageFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height, g.sampleCount);
+		if (image->msaa == nullptr) { return nullptr; }
+	}
+	image->depth = NewTexture(g.depthFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height, g.sampleCount);
+	if (image->depth == nullptr) { return nullptr; }
+	return image;
+}
+
+// ---- レイヤー ----
+
+// レイヤー・エフェクトの画像 (width × height。色に透明度を掛けた形。scene なら 3D の場面の画像) を借りる。firstUse: 初めてこの画像を使う命令の番号
+// (同じフレームの中では、それより前に使い終えたものだけを使い回す。それより後の命令がまだ前の中身を使うので)
+std::shared_ptr<GpuImage> TakeLayerImage(int width, int height, std::size_t firstUse, bool scene = false) {
+	State& g = G();
+	for (PooledImage& pooled : g.layerPool) {
+		if (!pooled.inUse && pooled.freeFrom <= firstUse && pooled.image->width == width && pooled.image->height == height &&
+			(pooled.image->depth != nullptr) == scene) {
+			pooled.inUse = pooled.used = true;
+			return pooled.image;
+		}
+	}
+	auto image = scene ? NewSceneImage(width, height) : NewImage(width, height, true, true);
+	if (!image) { return nullptr; }
+	image->premultiplied = true;
+	PooledImage pooled;
+	pooled.image = image;
+	pooled.inUse = pooled.used = true;
+	g.layerPool.push_back(std::move(pooled));
+	return image;
+}
+
+// 借りた画像を返す (今までに足した命令の後から、ほかで使える)
+void ReturnLayerImage(const std::shared_ptr<GpuImage>& image) {
+	State& g = G();
+	for (PooledImage& pooled : g.layerPool) {
+		if (pooled.image == image) {
+			pooled.inUse = false;
+			pooled.freeFrom = g.commands.size();
+			return;
+		}
+	}
+}
+
+// エフェクトの絵が、描いたものの範囲から広がる幅 (px)
+float LayerPadding(std::span<const gfx::Effect> effects) {
+	float padding = 0;
+	for (const gfx::Effect& effect : effects) {
+		switch (effect.kind) {
+		case gfx::Effect::Kind::Blur:
+		case gfx::Effect::Kind::Glow:    padding += effect.radius; break;
+		case gfx::Effect::Kind::Shadow:  padding += std::max(std::abs(effect.x), std::abs(effect.y)) + effect.radius; break;
+		case gfx::Effect::Kind::Outline: padding += effect.size + effect.radius + 1; break;
+		case gfx::Effect::Kind::Matrix:  break;
+		case gfx::Effect::Kind::Shader:  padding += effect.padding; break;
+		}
+	}
+	return std::clamp(padding, 0.f, 2048.f);
+}
+
+// レイヤーの画像 layer (左上は画面の (originX, originY)) にエフェクトを順にかけた画像を返す。使った画像は temporaries に入れる (呼ぶ側が返す)
+std::shared_ptr<GpuImage> ApplyEffects(std::shared_ptr<GpuImage> layer, std::span<const gfx::Effect> effects, float originX, float originY,
+	std::vector<std::shared_ptr<GpuImage>>& temporaries) {
+	State& g = G();
+	const int width = layer->width, height = layer->height;
+	auto temporary = [&]() {
+		auto image = TakeLayerImage(width, height, g.commands.size());
+		if (image) { temporaries.push_back(image); }
+		return image;
+	};
+	auto builtin = [&](EffectPass pass) { return g.effectPipelines[(size_t)pass]; };
+	// ぼかし (横と縦の 2 回)。silhouette: 透明度だけを使って、その色 (rgb) と濃さ (a) の影にする
+	auto blur = [&](const std::shared_ptr<GpuImage>& source, float radius, const std::array<float, 4>* silhouette) -> std::shared_ptr<GpuImage> {
+		radius = std::clamp(radius, 0.f, 256.f);
+		if (radius <= 0 && silhouette == nullptr) { return source; }
+		std::array<float, gfx::kEffectParams> params{ radius, 1, 0, 0 };
+		if (silhouette != nullptr) { std::copy(silhouette->begin(), silhouette->end(), params.begin() + 4); }
+		auto horizontal = temporary();
+		if (!horizontal) { return source; }
+		AppendFilter(horizontal, source, builtin(EffectPass::Blur), nullptr, gfx::Filter::Bilinear, params, originX, originY, 0);
+		if (radius <= 0) { return horizontal; }
+		auto vertical = temporary();
+		if (!vertical) { return horizontal; }
+		AppendFilter(vertical, horizontal, builtin(EffectPass::Blur), nullptr, gfx::Filter::Bilinear, { radius, 0, 1, 0 }, originX, originY, 0);
+		return vertical;
+	};
+	auto rgba = [](Color color, float alpha) {
+		return std::array<float, 4>{ ((color >> 16) & 0xFF) / 255.f, ((color >> 8) & 0xFF) / 255.f, (color & 0xFF) / 255.f, std::clamp(alpha, 0.f, 1.f) };
+	};
+	// 画像 under の上に layer を重ねた画像 (under は (dx, dy) ずらす)
+	auto stack = [&](const std::shared_ptr<GpuImage>& under, float dx, float dy, const std::shared_ptr<GpuImage>& over, gfx::Blend overBlend, float overAlpha) {
+		auto out = temporary();
+		if (!out) { return over; }
+		AppendFill(out, 0, 0, 0, 0);
+		if (under) { AppendImage(out, under, dx, dy, gfx::Blend::Normal, 1, Clip{}); }
+		AppendImage(out, over, 0, 0, overBlend, overAlpha, Clip{});
+		return out;
+	};
+
+	std::optional<std::array<float, 12>> matrix; // まだかけていない色の行列 (続けてかけるものはまとめる)
+	auto flushMatrix = [&]() {
+		if (!matrix) { return; }
+		std::array<float, gfx::kEffectParams> params{};
+		std::copy(matrix->begin(), matrix->end(), params.begin());
+		matrix.reset();
+		if (auto out = temporary()) {
+			AppendFilter(out, layer, builtin(EffectPass::Matrix), nullptr, gfx::Filter::Nearest, params, originX, originY, 0);
+			layer = out;
+		}
+	};
+	for (const gfx::Effect& effect : effects) {
+		if (effect.kind == gfx::Effect::Kind::Matrix) {
+			matrix = matrix ? gfx::ComposeColorMatrix(*matrix, effect.matrix) : effect.matrix;
+			continue;
+		}
+		flushMatrix();
+		switch (effect.kind) {
+		case gfx::Effect::Kind::Blur:
+			layer = blur(layer, effect.radius, nullptr);
+			break;
+		case gfx::Effect::Kind::Glow: {
+			// 明るい所を取り出してぼかし、元の画像に強さを掛けて加算する
+			auto bright = temporary();
+			if (!bright) { break; }
+			const auto color = rgba(effect.color, 1);
+			AppendFilter(bright, layer, builtin(EffectPass::Threshold), nullptr, gfx::Filter::Nearest,
+				{ std::clamp(effect.threshold, 0.f, 1.f), effect.hasColor ? 1.f : 0.f, 0, 0, color[0], color[1], color[2], 0 }, originX, originY, 0);
+			auto light = blur(bright, std::max(effect.radius, 1.f), nullptr);
+			layer = stack(effect.only ? nullptr : layer, 0, 0, light, gfx::Blend::Add, std::clamp(effect.strength, 0.f, 16.f));
+			break;
+		}
+		case gfx::Effect::Kind::Shadow: {
+			const auto color = rgba(effect.color, effect.alpha);
+			auto shadow = blur(layer, effect.radius, &color);
+			layer = stack(shadow, std::clamp(effect.x, -1024.f, 1024.f), std::clamp(effect.y, -1024.f, 1024.f), layer, gfx::Blend::Normal, 1);
+			break;
+		}
+		case gfx::Effect::Kind::Outline: {
+			// 形のふちからの距離を横・縦の 2 回で出し、太さの中を塗る
+			const float size = std::clamp(effect.size, 0.f, 128.f);
+			auto distance = temporary();
+			auto edge = temporary();
+			if (!distance || !edge) { break; }
+			const auto color = rgba(effect.color, effect.alpha);
+			AppendFilter(distance, layer, builtin(EffectPass::DistanceH), nullptr, gfx::Filter::Nearest, { size }, originX, originY, 0);
+			AppendFilter(edge, distance, builtin(EffectPass::DistanceV), nullptr, gfx::Filter::Nearest,
+				{ size, 0, 0, 0, color[0], color[1], color[2], color[3] }, originX, originY, 0);
+			layer = stack(blur(edge, effect.radius, nullptr), 0, 0, layer, gfx::Blend::Normal, 1);
+			break;
+		}
+		case gfx::Effect::Kind::Shader: {
+			const auto& pipeline = effect.shader.Pipeline();
+			auto out = pipeline ? temporary() : nullptr;
+			if (!out) { break; }
+			AppendFilter(out, layer, pipeline->pipeline, pipeline, gfx::Filter::Bilinear, effect.params, originX, originY, effect.time);
+			layer = out;
+			break;
+		}
+		case gfx::Effect::Kind::Matrix:
+			break;
+		}
+	}
+	flushMatrix();
+	return layer;
+}
+
+// レイヤーを開く (scene があれば 3D の場面)
+void OpenLayer(std::optional<Scene> scene) {
+	State& g = G();
+	// 仮の描画先 (EndLayer で、描いたものの範囲の大きさの画像に付け替える)。大きさは下の本物の描画先と同じ (エフェクトが届く範囲を限るのに使う)
+	const std::shared_ptr<GpuImage>& current = CurrentTarget();
+	auto image = std::make_shared<GpuImage>();
+	image->width = current ? current->width : 0;
+	image->height = current ? current->height : 0;
+	image->renderTarget = true;
+	image->premultiplied = true;
+	LayerRecord layer;
+	layer.image = image;
+	layer.targetDepth = g.targetStack.size();
+	layer.firstCommand = g.commands.size();
+	layer.scene = std::move(scene);
+	g.targetStack.push_back(g.target);
+	g.target = image;
+	AppendFill(image, 0, 0, 0, 0);
+	g.layers.push_back(std::move(layer));
+}
+
+// 今の描画先が 3D の場面なら、その場面 (無ければ nullptr)
+const Scene* CurrentScene() {
+	const State& g = G();
+	if (g.layers.empty() || !g.layers.back().scene || g.target != g.layers.back().image) { return nullptr; }
+	return &*g.layers.back().scene;
+}
+
+// カメラと光を、大きさ width × height の描画先に合わせた場面にする
+Scene MakeScene(const gfx::Camera& camera, const gfx::Light& light, float width, float height) {
+	constexpr float kDegree = std::numbers::pi_v<float> / 180;
+	auto finite = [](float value, float fallback) { return std::isfinite(value) ? value : fallback; };
+	const float fov = std::clamp(finite(camera.fov, 45), 1.f, 179.f) * kDegree;
+	const float tangent = std::tan(fov / 2);
+	const float distance = height / 2 / tangent; // (z = 0 の面が等倍に見える距離)
+	const float nearZ = std::max(finite(camera.nearZ, 10), 0.001f);
+	const float farZ = std::max(finite(camera.farZ, 100000), nearZ * 1.001f);
+	const float eye[3] = { camera.x.value_or(width / 2), camera.y.value_or(height / 2), camera.z.value_or(-distance) };
+	const float target[3] = { camera.lookX.value_or(width / 2), camera.lookY.value_or(height / 2), camera.lookZ.value_or(0) };
+	auto normalize = [](std::array<float, 3> v, std::array<float, 3> fallback) {
+		const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+		if (!(length > 1e-6f) || !std::isfinite(length)) { return fallback; }
+		return std::array<float, 3>{ v[0] / length, v[1] / length, v[2] / length };
+	};
+	auto cross = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+		return std::array<float, 3>{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+	};
+	// カメラから見た空間の軸: 右 (x)・下 (y)・見る向き (z)
+	const std::array<float, 3> forward = normalize({ target[0] - eye[0], target[1] - eye[1], target[2] - eye[2] }, { 0, 0, 1 });
+	const std::array<float, 3> down = std::abs(forward[1]) > 0.999f ? std::array<float, 3>{ 0, 0, forward[1] > 0 ? -1.f : 1.f } : std::array<float, 3>{ 0, 1, 0 };
+	std::array<float, 3> right = normalize(cross(down, forward), { 1, 0, 0 });
+	std::array<float, 3> below = cross(forward, right);
+	const float roll = finite(camera.roll, 0) * kDegree;
+	if (roll != 0) {
+		const float c = std::cos(roll), s = std::sin(roll);
+		const std::array<float, 3> r = right, d = below;
+		for (size_t i = 0; i < 3; ++i) {
+			right[i] = r[i] * c + d[i] * s;
+			below[i] = d[i] * c - r[i] * s;
+		}
+	}
+	Scene scene;
+	const std::array<float, 3> axes[3] = { right, below, forward };
+	for (size_t row = 0; row < 3; ++row) {
+		for (size_t column = 0; column < 3; ++column) { scene.view.m[row * 4 + column] = axes[row][column]; }
+		scene.view.m[row * 4 + 3] = -(axes[row][0] * eye[0] + axes[row][1] * eye[1] + axes[row][2] * eye[2]);
+	}
+	scene.ortho = camera.ortho;
+	auto& p = scene.projection.m;
+	p = {};
+	if (camera.ortho) {
+		// (z = 0 の面と同じく、1 が 1 画素。奥行きは near〜far を 0〜1 に)
+		p[0] = 2 / width;
+		p[5] = -2 / height;
+		p[10] = 1 / (farZ - nearZ);
+		p[11] = -nearZ / (farZ - nearZ);
+		p[15] = 1;
+	}
+	else {
+		p[0] = 1 / (tangent * width / height);
+		p[5] = -1 / tangent; // (カメラから見た空間の y は下向き、クリップ空間の y は上向き)
+		p[10] = farZ / (farZ - nearZ);
+		p[11] = -nearZ * farZ / (farZ - nearZ);
+		p[14] = 1;
+	}
+	const std::array<float, 3> direction = normalize({ finite(light.x, 1), finite(light.y, 1), finite(light.z, 2) }, { 0, 0, 1 });
+	scene.lightDirection = { direction[0], direction[1], direction[2], light.enabled ? 1.f : 0.f };
+	scene.lightColor = { ((light.color >> 16) & 0xFF) / 255.f, ((light.color >> 8) & 0xFF) / 255.f, (light.color & 0xFF) / 255.f,
+		std::clamp(finite(light.ambient, 0.5f), 0.f, 1.f) };
+	return scene;
 }
 
 } // namespace
@@ -595,68 +1323,77 @@ void PushSolidQuad(float x1, float y1, float x2, float y2, float x3, float y3, f
 // ============================================================================
 
 GpuImage::~GpuImage() {
-	if (texture != nullptr && G().device != nullptr) { SDL_ReleaseGPUTexture(G().device, texture); }
+	SDL_GPUDevice* device = G().device;
+	if (device == nullptr) { return; }
+	for (SDL_GPUTexture* t : { texture, msaa, depth }) {
+		if (t != nullptr) { SDL_ReleaseGPUTexture(device, t); }
+	}
 }
 
-std::shared_ptr<GpuImage> CreateImage(int width, int height, bool alpha, bool renderTarget, const std::uint8_t* rgba) {
-	State& g = G();
-	if (g.device == nullptr || width <= 0 || height <= 0) { return nullptr; }
-	SDL_GPUTextureCreateInfo info{};
-	info.type = SDL_GPU_TEXTURETYPE_2D;
-	info.format = kImageFormat;
-	info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (renderTarget ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0);
-	info.width = (Uint32)width;
-	info.height = (Uint32)height;
-	info.layer_count_or_depth = 1;
-	info.num_levels = 1;
-	info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-	SDL_GPUTexture* texture = SDL_CreateGPUTexture(g.device, &info);
-	if (texture == nullptr) {
-		Log(std::string("texture creation failed: ") + SDL_GetError());
-		return nullptr;
+GpuVertexShader::~GpuVertexShader() {
+	SDL_GPUDevice* device = G().device;
+	if (device == nullptr) { return; }
+	for (const auto& [key, pipeline] : pipelines) {
+		if (pipeline != nullptr) { SDL_ReleaseGPUGraphicsPipeline(device, pipeline); }
 	}
-	auto image = std::make_shared<GpuImage>();
-	image->texture = texture;
-	image->width = width;
-	image->height = height;
-	image->alpha = alpha;
-	image->renderTarget = renderTarget;
-	if (rgba != nullptr) { UpdateImage(image, 0, 0, width, height, rgba); }
+	if (shader != nullptr) { SDL_ReleaseGPUShader(device, shader); }
+}
+
+GpuPipeline::~GpuPipeline() {
+	if (pipeline != nullptr && G().device != nullptr) { SDL_ReleaseGPUGraphicsPipeline(G().device, pipeline); }
+}
+
+std::shared_ptr<GpuImage> CreateImage(int width, int height, bool alpha, bool renderTarget, std::span<const std::uint8_t> rgba) {
+	auto image = NewImage(width, height, alpha, renderTarget);
+	if (!image) { return nullptr; }
+	if (!rgba.empty()) {
+		if (rgba.size() < (size_t)width * height * 4) { return nullptr; } // (中身が足りない)
+		UpdateImage(image, 0, 0, width, height, rgba);
+	}
 	else if (renderTarget) { AppendFill(image, 0, 0, 0, 0); } // GPU の画像の中身は決まっていないので塗っておく
 	else {
 		const std::vector<std::uint8_t> clear((size_t)width * height * 4, 0);
-		UpdateImage(image, 0, 0, width, height, clear.data());
+		UpdateImage(image, 0, 0, width, height, clear);
 	}
 	return image;
 }
 
-void UpdateImage(const std::shared_ptr<GpuImage>& image, int x, int y, int width, int height, const std::uint8_t* rgba) {
-	if (!image || width <= 0 || height <= 0 || rgba == nullptr) { return; }
+void UpdateImage(const std::shared_ptr<GpuImage>& image, int x, int y, int width, int height, std::span<const std::uint8_t> rgba) {
+	if (!image || width <= 0 || height <= 0) { return; }
+	const size_t bytes = (size_t)width * height * 4;
+	if (rgba.size() < bytes) { return; }
 	Upload upload;
 	upload.image = image;
 	upload.x = x;
 	upload.y = y;
 	upload.w = width;
 	upload.h = height;
-	upload.rgba.assign(rgba, rgba + (size_t)width * height * 4);
+	upload.rgba.assign(rgba.begin(), rgba.begin() + (std::ptrdiff_t)bytes);
 	G().uploads.push_back(std::move(upload));
 }
 
-void DrawTriangles(const std::shared_ptr<GpuImage>& image, const Vertex* vertices, size_t count) {
+void DrawTriangles(const std::shared_ptr<GpuImage>& image, std::span<const Vertex> vertices) {
 	State& g = G();
-	if (!image || count == 0 || g.device == nullptr) { return; }
+	if (!image || vertices.empty() || g.device == nullptr) { return; }
 	if (image == CurrentTarget()) { return; } // 自分自身には描けない
 	const std::uint32_t first = (std::uint32_t)g.vertices.size();
-	for (size_t i = 0; i < count; ++i) { g.vertices.push_back(MakeVertex(vertices[i])); }
-	AppendDraw(image, first, (std::uint32_t)count);
+	for (const Vertex& vertex : vertices) { g.vertices.push_back(MakeVertex(vertex)); }
+	AppendDraw(image, first, (std::uint32_t)vertices.size());
 }
 
 SDL_GPUDevice* GpuDevice() { return G().device; }
 
-bool GraphicsInit(bool vsync) {
+bool GraphicsInit(bool vsync, const std::string& driver) {
 	State& g = G();
 	const bool debug = std::getenv("TMG_GPU_DEBUG") != nullptr;
-	g.device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL, debug, nullptr);
+	constexpr SDL_GPUShaderFormat shaderFormats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL;
+	// 描画エンジンを決めていれば、それで作る (作れなければ SDL が選ぶもので作り直す)
+	const bool chosen = !driver.empty() && driver != "Auto";
+	g.device = SDL_CreateGPUDevice(shaderFormats, debug, chosen ? driver.c_str() : nullptr);
+	if (g.device == nullptr && chosen) {
+		Log("GPU driver '" + driver + "' failed (" + SDL_GetError() + "), using the default");
+		g.device = SDL_CreateGPUDevice(shaderFormats, debug, nullptr);
+	}
 	if (g.device == nullptr) { return false; }
 	const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(g.device);
 	g.shaderFormat = (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0 ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_DXIL;
@@ -668,16 +1405,20 @@ bool GraphicsInit(bool vsync) {
 	}
 	g.vsync = vsync;
 	SDL_SetGPUSwapchainParameters(g.device, Window(), SDL_GPU_SWAPCHAINCOMPOSITION_SDR, ChoosePresentMode(vsync));
-	if (!CreatePipelines()) {
+	ChooseSceneFormats();
+	if (!CreatePipelines() || !CreateEffectPipelines()) {
 		GraphicsShutdown();
 		return false;
 	}
-	g.samplers[(int)gfx::Filter::Nearest] = CreateSampler(SDL_GPU_FILTER_NEAREST);
-	g.samplers[(int)gfx::Filter::Bilinear] = CreateSampler(SDL_GPU_FILTER_LINEAR);
+	for (int repeat = 0; repeat < 2; ++repeat) {
+		const SDL_GPUSamplerAddressMode address = repeat != 0 ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT : SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+		g.samplers[repeat * 2 + (int)gfx::Filter::Nearest] = CreateSampler(SDL_GPU_FILTER_NEAREST, address);
+		g.samplers[repeat * 2 + (int)gfx::Filter::Bilinear] = CreateSampler(SDL_GPU_FILTER_LINEAR, address);
+	}
 	const std::uint8_t whitePixel[4] = { 255, 255, 255, 255 };
 	g.white = CreateImage(1, 1, true, false, whitePixel);
-	g.screen = CreateImage(ScreenWidth(), ScreenHeight(), false, true, nullptr);
-	if (g.samplers[0] == nullptr || g.samplers[1] == nullptr || !g.white || !g.screen) {
+	g.screen = CreateImage(ScreenWidth(), ScreenHeight(), false, true, {});
+	if (std::count(std::begin(g.samplers), std::end(g.samplers), nullptr) > 0 || !g.white || !g.screen) {
 		GraphicsShutdown();
 		return false;
 	}
@@ -687,6 +1428,18 @@ bool GraphicsInit(bool vsync) {
 		const char* frames = std::getenv("TMG_CAPTURE_FRAMES");
 		g.captureFrames = frames != nullptr ? frames : "60";
 	}
+	return true;
+}
+
+// ゲームの画面を、今の大きさ (ScreenWidth × ScreenHeight) で作り直す (sys::SetScreenSize)。前のものは何フレームか後に放す
+bool GraphicsResizeScreen() {
+	State& g = G();
+	if (g.device == nullptr) { return true; }
+	auto screen = CreateImage(ScreenWidth(), ScreenHeight(), false, true, {});
+	if (!screen) { return false; }
+	constexpr int kRetireFrames = 4;
+	if (g.screen) { g.retiredScreens.emplace_back(std::move(g.screen), kRetireFrames); }
+	g.screen = std::move(screen);
 	return true;
 }
 
@@ -700,23 +1453,47 @@ void GraphicsShutdown() {
 	g.vertices.clear();
 	g.commands.clear();
 	g.uploads.clear();
+	g.filters.clear();
+	g.meshVertices.clear();
+	g.meshIndices.clear();
+	g.meshes.clear();
 	g.targetStack.clear();
+	g.layers.clear();
+	g.layerPool.clear();
 	g.target.reset();
 	g.screen.reset();
+	g.retiredScreens.clear();
 	g.white.reset();
+	g.meshShader.reset();
 	for (auto*& pipeline : g.pipelines) {
 		if (pipeline != nullptr) { SDL_ReleaseGPUGraphicsPipeline(g.device, pipeline); }
 		pipeline = nullptr;
 	}
+	for (const auto& [key, pipeline] : g.spritePipelines3d) {
+		if (pipeline != nullptr) { SDL_ReleaseGPUGraphicsPipeline(g.device, pipeline); }
+	}
+	g.spritePipelines3d.clear();
+	for (SDL_GPUShader** shader : { &g.spriteVertexShader, &g.spriteFragmentShader }) {
+		if (*shader != nullptr) { SDL_ReleaseGPUShader(g.device, *shader); }
+		*shader = nullptr;
+	}
+	for (auto*& pipeline : g.effectPipelines) {
+		if (pipeline != nullptr) { SDL_ReleaseGPUGraphicsPipeline(g.device, pipeline); }
+		pipeline = nullptr;
+	}
+	if (g.effectVertexShader != nullptr) { SDL_ReleaseGPUShader(g.device, g.effectVertexShader); }
+	g.effectVertexShader = nullptr;
 	for (auto*& sampler : g.samplers) {
 		if (sampler != nullptr) { SDL_ReleaseGPUSampler(g.device, sampler); }
 		sampler = nullptr;
 	}
-	if (g.vertexBuffer != nullptr) { SDL_ReleaseGPUBuffer(g.device, g.vertexBuffer); }
+	for (SDL_GPUBuffer** buffer : { &g.vertexBuffer, &g.meshVertexBuffer, &g.indexBuffer }) {
+		if (*buffer != nullptr) { SDL_ReleaseGPUBuffer(g.device, *buffer); }
+		*buffer = nullptr;
+	}
 	if (g.uploadBuffer != nullptr) { SDL_ReleaseGPUTransferBuffer(g.device, g.uploadBuffer); }
-	g.vertexBuffer = nullptr;
 	g.uploadBuffer = nullptr;
-	g.vertexBufferSize = g.uploadBufferSize = 0;
+	g.vertexBufferSize = g.meshVertexBufferSize = g.indexBufferSize = g.uploadBufferSize = 0;
 	if (Window() != nullptr) { SDL_ReleaseWindowFromGPUDevice(g.device, Window()); }
 	SDL_DestroyGPUDevice(g.device);
 	g.device = nullptr;
@@ -749,24 +1526,33 @@ Texture Texture::Load(const std::string& fileName) {
 		return Texture();
 	}
 	int w = 0, h = 0, components = 0;
-	unsigned char* pixels = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &w, &h, &components, 4);
+	const std::unique_ptr<unsigned char, void (*)(void*)> pixels(stbi_load_from_memory(bytes.data(), (int)bytes.size(), &w, &h, &components, 4), &stbi_image_free);
 	if (pixels == nullptr) {
 		Log("image decode failed: " + path + " (" + stbi_failure_reason() + ")");
 		return Texture();
 	}
+	const std::span<std::uint8_t> rgba(pixels.get(), (size_t)w * h * 4);
 	// 透明度の無い画像は、黒 (0, 0, 0) を透明にする (DxLib の既定の透過色と同じ)
 	if (components == 3 || components == 1) {
-		for (size_t i = 0; i < (size_t)w * h; ++i) {
-			unsigned char* p = pixels + i * 4;
-			if (p[0] == 0 && p[1] == 0 && p[2] == 0) { p[3] = 0; }
+		for (size_t i = 0; i < rgba.size(); i += 4) {
+			if (rgba[i] == 0 && rgba[i + 1] == 0 && rgba[i + 2] == 0) { rgba[i + 3] = 0; }
 		}
 	}
 	Texture texture;
-	texture.image_ = CreateImage(w, h, true, false, pixels);
-	stbi_image_free(pixels);
+	texture.image_ = CreateImage(w, h, true, false, rgba);
 	if (!texture.image_) { return Texture(); }
 	texture.w_ = w;
 	texture.h_ = h;
+	return texture;
+}
+
+Texture Texture::FromPixels(int width, int height, std::span<const std::uint8_t> rgba, bool alpha) {
+	Texture texture;
+	if (width <= 0 || height <= 0 || rgba.size() < (size_t)width * height * 4) { return texture; }
+	texture.image_ = CreateImage(width, height, alpha, false, rgba);
+	if (!texture.image_) { return Texture(); }
+	texture.w_ = width;
+	texture.h_ = height;
 	return texture;
 }
 
@@ -775,6 +1561,16 @@ bool Texture::ImageSize(const std::string& fileName, int& width, int& height) {
 	if (!ReadWholeFile(ResolvePath(fileName), bytes) || bytes.empty()) { return false; }
 	int components = 0;
 	return stbi_info_from_memory(bytes.data(), (int)bytes.size(), &width, &height, &components) != 0;
+}
+
+bool Texture::GpuView(std::shared_ptr<sdl::GpuImage>& image, float& u0, float& v0, float& u1, float& v1) const {
+	if (!image_ || image_->width <= 0 || image_->height <= 0) { return false; }
+	image = image_;
+	u0 = (float)x_ / (float)image_->width;
+	v0 = (float)y_ / (float)image_->height;
+	u1 = (float)(x_ + w_) / (float)image_->width;
+	v1 = (float)(y_ + h_) / (float)image_->height;
+	return true;
 }
 
 bool Texture::EditorView(std::uint64_t& texture, float& u0, float& v0, float& u1, float& v1) const {
@@ -809,7 +1605,7 @@ void DrawQuad(const std::shared_ptr<GpuImage>& image, const float px[4], const f
 		{ px[0], py[0], u0, v0, 1, 1, 1, 1 }, { px[1], py[1], u1, v0, 1, 1, 1, 1 }, { px[2], py[2], u1, v1, 1, 1, 1, 1 },
 		{ px[0], py[0], u0, v0, 1, 1, 1, 1 }, { px[2], py[2], u1, v1, 1, 1, 1, 1 }, { px[3], py[3], u0, v1, 1, 1, 1, 1 },
 	};
-	DrawTriangles(image, quad, 6);
+	DrawTriangles(image, quad);
 }
 
 } // namespace
@@ -851,7 +1647,7 @@ void Texture::DrawRectExtend(float x1, float y1, float x2, float y2, int srcX, i
 
 RenderTarget RenderTarget::Make(int width, int height, bool alpha) {
 	RenderTarget target;
-	target.image_ = CreateImage(width, height, alpha, true, nullptr);
+	target.image_ = CreateImage(width, height, alpha, true, {});
 	if (!target.image_) { return RenderTarget(); }
 	target.w_ = width;
 	target.h_ = height;
@@ -934,6 +1730,315 @@ void SetClip(int x1, int y1, int x2, int y2) {
 }
 
 void ResetClip() { G().clip = Clip{}; }
+
+// ---- レイヤー・エフェクト ----
+
+std::array<float, 12> ComposeColorMatrix(const std::array<float, 12>& first, const std::array<float, 12>& second) {
+	std::array<float, 12> m{};
+	for (size_t row = 0; row < 3; ++row) {
+		for (size_t column = 0; column < 4; ++column) {
+			float sum = column == 3 ? second[row * 4 + 3] : 0.f;
+			for (size_t k = 0; k < 3; ++k) { sum += second[row * 4 + k] * first[k * 4 + column]; }
+			m[row * 4 + column] = sum;
+		}
+	}
+	return m;
+}
+
+const char* EffectShader::FileExtension() {
+	return G().shaderFormat == SDL_GPU_SHADERFORMAT_SPIRV ? ".spv" : ".dxil";
+}
+
+namespace {
+
+// スキンのシェーダーのファイル (path + 今の GPU のドライバの拡張子) を読む。読めない・形が違えば false (error に理由)
+bool ReadShaderCode(const std::string& path, std::vector<unsigned char>& code, std::string& file, std::string& error) {
+	State& g = G();
+	if (g.device == nullptr) {
+		error = "no GPU device";
+		return false;
+	}
+	const bool spirv = g.shaderFormat == SDL_GPU_SHADERFORMAT_SPIRV;
+	file = path + EffectShader::FileExtension();
+	if (!ReadWholeFile(ResolvePath(file), code) || code.empty()) {
+		error = "cannot read " + file;
+		return false;
+	}
+	// (形だけ確かめる: SPIR-V は 0x07230203 で始まり 4 バイトずつ、DXIL は "DXBC" で始まる。ほかのものをドライバに渡さないように)
+	const bool valid = spirv ? code.size() >= 20 && code.size() % 4 == 0 && code[0] == 0x03 && code[1] == 0x02 && code[2] == 0x23 && code[3] == 0x07
+		: code.size() >= 32 && code[0] == 'D' && code[1] == 'X' && code[2] == 'B' && code[3] == 'C';
+	if (!valid) {
+		error = file + (spirv ? ": not a SPIR-V file" : ": not a DXIL file");
+		return false;
+	}
+	return true;
+}
+
+} // namespace
+
+EffectShader EffectShader::Load(const std::string& path, std::string& error) {
+	State& g = G();
+	EffectShader shader;
+	std::vector<unsigned char> code;
+	std::string file;
+	if (!ReadShaderCode(path, code, file, error)) { return shader; }
+	SDL_GPUShader* fragment = CreateShader(SDL_GPU_SHADERSTAGE_FRAGMENT, std::span<const std::uint8_t>(code.data(), code.size()), "main", 1, 1);
+	SDL_GPUGraphicsPipeline* pipeline = fragment != nullptr ? CreateEffectPipeline(fragment) : nullptr;
+	if (fragment != nullptr) { SDL_ReleaseGPUShader(g.device, fragment); }
+	if (pipeline == nullptr) {
+		error = file + ": " + SDL_GetError();
+		return shader;
+	}
+	shader.pipeline_ = std::make_shared<GpuPipeline>();
+	shader.pipeline_->pipeline = pipeline;
+	return shader;
+}
+
+VertexShader VertexShader::Load(const std::string& path, std::string& error) {
+	State& g = G();
+	VertexShader result;
+	std::vector<unsigned char> code;
+	std::string file;
+	if (!ReadShaderCode(path, code, file, error)) { return result; }
+	auto shader = std::make_shared<GpuVertexShader>();
+	shader->shader = CreateShader(SDL_GPU_SHADERSTAGE_VERTEX, std::span<const std::uint8_t>(code.data(), code.size()), "main", 0, 1);
+	if (shader->shader == nullptr) {
+		error = file + ": " + SDL_GetError();
+		return result;
+	}
+	// (よく使う描き方を作ってみて確かめる: 入力・出力がメッシュの形と合わなければ作れない)
+	const int key = g.depthFormat != SDL_GPU_TEXTUREFORMAT_INVALID ? kKeyTarget3D | kKeyDepthTest | kKeyDepthWrite : 0;
+	if (MeshPipeline(*shader, key) == nullptr) {
+		error = file + ": " + SDL_GetError();
+		return result;
+	}
+	result.shader_ = std::move(shader);
+	return result;
+}
+
+void BeginLayer() {
+	// (3D の場面の中では、レイヤーも同じカメラの 3D の場面にする)
+	const Scene* scene = CurrentScene();
+	OpenLayer(scene != nullptr ? std::optional<Scene>(*scene) : std::nullopt);
+}
+
+void Begin3D(const Camera& camera, const Light& light) {
+	const std::shared_ptr<GpuImage>& current = CurrentTarget();
+	const float width = current ? (float)std::max(current->width, 1) : 1.f, height = current ? (float)std::max(current->height, 1) : 1.f;
+	OpenLayer(MakeScene(camera, light, width, height));
+}
+
+void DrawInScene(const std::function<void()>& draw) {
+	State& g = G();
+	if (CurrentScene() != nullptr) {
+		draw();
+		return;
+	}
+	const Blend blend = g.blend;
+	const int alpha = blend == Blend::Normal || blend == Blend::Copy ? 255 : g.blendAlpha;
+	Camera camera;
+	camera.ortho = true;
+	Begin3D(camera, Light{});
+	g.blend = Blend::Normal;
+	if (CurrentScene() != nullptr) { draw(); }
+	g.blend = blend;
+	EndLayer({}, blend, alpha);
+}
+
+void DrawMesh(const Mesh& mesh) {
+	State& g = G();
+	if (g.device == nullptr || mesh.vertices.empty() || !g.meshShader) { return; }
+	const Scene* scene = CurrentScene();
+	if (scene == nullptr) {
+		// (3D の場面の外: 縁をアンチエイリアスするため、場面に描いて重ねる)
+		DrawInScene([&] { DrawMesh(mesh); });
+		return;
+	}
+	const LayerRecord& layer = g.layers.back();
+	const float width = (float)layer.image->width, height = (float)layer.image->height;
+	std::shared_ptr<GpuImage> texture;
+	float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+	if (!mesh.texture.GpuView(texture, u0, v0, u1, v1)) { texture = g.white; }
+	if (!texture) { return; }
+
+	MeshRecord record;
+	const std::uint32_t count = (std::uint32_t)mesh.vertices.size();
+	record.vertexOffset = (std::int32_t)g.meshVertices.size();
+	record.firstIndex = (std::uint32_t)g.meshIndices.size();
+	// 三角形 (頂点の番号が範囲の外のものは除く)
+	if (mesh.indices.empty()) {
+		for (std::uint32_t i = 0; i < count / 3 * 3; ++i) { g.meshIndices.push_back(i); }
+	}
+	else {
+		for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+			const std::uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+			if (a < count && b < count && c < count) { g.meshIndices.insert(g.meshIndices.end(), { a, b, c }); }
+		}
+	}
+	record.indexCount = (std::uint32_t)g.meshIndices.size() - record.firstIndex;
+	if (record.indexCount == 0) {
+		g.meshIndices.resize(record.firstIndex);
+		return;
+	}
+	// 頂点 (uv は、画像の中のこの画像の範囲にする)
+	g.meshVertices.reserve(g.meshVertices.size() + count);
+	for (const MeshVertex& v : mesh.vertices) {
+		MeshVertex out = v;
+		out.u = u0 + v.u * (u1 - u0);
+		out.v = v0 + v.v * (v1 - v0);
+		g.meshVertices.push_back(out);
+	}
+
+	MeshUniforms& u = record.uniforms;
+	const Matrix4 modelViewProjection = scene->projection * scene->view * mesh.model;
+	u.model = mesh.model.m;
+	u.view = scene->view.m;
+	u.projection = scene->projection.m;
+	u.modelViewProjection = modelViewProjection.m;
+	u.normalMatrix = mesh.model.Inverse().Transposed().m;
+	const bool usesAlpha = g.blend != Blend::Normal && g.blend != Blend::Copy;
+	u.tint = { g.bright[0] / 255.f, g.bright[1] / 255.f, g.bright[2] / 255.f, usesAlpha ? std::clamp(g.blendAlpha, 0, 255) / 255.f : 1.f };
+	u.add = { g.add[0] / 255.f, g.add[1] / 255.f, g.add[2] / 255.f, 0 };
+	u.lightDirection = scene->lightDirection;
+	if (!mesh.lit) { u.lightDirection[3] = 0; }
+	u.lightColor = scene->lightColor;
+	u.targetSize = { width, height, std::isfinite(mesh.time) ? mesh.time : 0.f, scene->ortho ? 1.f : 0.f };
+	u.clipAdjust = { 1, 1, 0, 0 };
+	u.params = mesh.params;
+
+	// 描く範囲 (頂点を画面に写したもの。頂点シェーダーが動かすもの・カメラの後ろに回る頂点があるものは、描画先の全体)
+	bool whole = mesh.shader.IsValid();
+	record.x1 = record.y1 = std::numeric_limits<float>::infinity();
+	record.x2 = record.y2 = -std::numeric_limits<float>::infinity();
+	for (std::uint32_t i = 0; i < count && !whole; ++i) {
+		const MeshVertex& v = mesh.vertices[i];
+		const std::array<float, 4> p = modelViewProjection.Apply(v.x, v.y, v.z);
+		if (!(p[3] > 1e-6f) || !std::isfinite(p[0]) || !std::isfinite(p[1])) {
+			whole = true;
+			break;
+		}
+		const float x = (p[0] / p[3] + 1) * 0.5f * width, y = (1 - p[1] / p[3]) * 0.5f * height;
+		record.x1 = std::min(record.x1, x);
+		record.y1 = std::min(record.y1, y);
+		record.x2 = std::max(record.x2, x);
+		record.y2 = std::max(record.y2, y);
+	}
+	if (whole) {
+		record.x1 = record.y1 = 0;
+		record.x2 = width;
+		record.y2 = height;
+	}
+
+	record.shader = mesh.shader.IsValid() ? mesh.shader.Shader() : g.meshShader;
+	record.key = (int)g.blend | ((int)mesh.cull << kKeyCullShift) | (mesh.depthTest ? kKeyDepthTest : 0) | (mesh.depthWrite ? kKeyDepthWrite : 0);
+	Command command;
+	command.type = Command::Type::Mesh;
+	command.target = layer.image;
+	command.texture = texture;
+	command.blend = (int)g.blend;
+	command.sampler = (int)g.filter + (mesh.repeat ? 2 : 0);
+	command.clip = g.clip;
+	command.fragment = MakeFragment(*texture, g.blend, g.alphaTest == AlphaTest::Always);
+	command.mesh = (std::uint32_t)g.meshes.size();
+	g.meshes.push_back(std::move(record));
+	g.commands.push_back(std::move(command));
+}
+
+void EndLayer(std::span<const Effect> effects, Blend blend, int alpha) {
+	State& g = G();
+	if (g.layers.empty()) { return; }
+	const LayerRecord layer = std::move(g.layers.back());
+	g.layers.pop_back();
+	// 描画先を BeginLayer の前に戻す (中で閉じていない BeginDraw も閉じる)
+	if (g.targetStack.size() > layer.targetDepth) {
+		g.targetStack.resize(layer.targetDepth + 1);
+		g.target = std::move(g.targetStack.back());
+		g.targetStack.pop_back();
+	}
+	const auto first = g.commands.begin() + (std::ptrdiff_t)layer.firstCommand;
+	auto discard = [&] { g.commands.erase(std::remove_if(first, g.commands.end(), [&](const Command& c) { return c.target == layer.image; }), g.commands.end()); };
+
+	// 描いたものの範囲 (今の描画先の座標。描く範囲 (clip) の外は除く)
+	constexpr float kNone = std::numeric_limits<float>::infinity();
+	float x1 = kNone, y1 = kNone, x2 = -kNone, y2 = -kNone;
+	for (auto c = first; c != g.commands.end(); ++c) {
+		if (c->target != layer.image || (c->type == Command::Type::Draw ? c->count == 0 : c->type != Command::Type::Mesh)) { continue; }
+		float cx1 = kNone, cy1 = kNone, cx2 = -kNone, cy2 = -kNone;
+		if (c->type == Command::Type::Mesh) {
+			const MeshRecord& mesh = g.meshes[c->mesh];
+			cx1 = mesh.x1;
+			cy1 = mesh.y1;
+			cx2 = mesh.x2;
+			cy2 = mesh.y2;
+		}
+		for (std::uint32_t i = c->first; c->type == Command::Type::Draw && i < c->first + c->count; ++i) {
+			const GpuVertex& v = g.vertices[i];
+			cx1 = std::min(cx1, v.x);
+			cy1 = std::min(cy1, v.y);
+			cx2 = std::max(cx2, v.x);
+			cy2 = std::max(cy2, v.y);
+		}
+		if (!c->clip.full) {
+			cx1 = std::max(cx1, (float)c->clip.x1);
+			cy1 = std::max(cy1, (float)c->clip.y1);
+			cx2 = std::min(cx2, (float)c->clip.x2);
+			cy2 = std::min(cy2, (float)c->clip.y2);
+		}
+		if (cx1 < cx2 && cy1 < cy2) {
+			x1 = std::min(x1, cx1);
+			y1 = std::min(y1, cy1);
+			x2 = std::max(x2, cx2);
+			y2 = std::max(y2, cy2);
+		}
+	}
+	// 画像の範囲: 描いたものと、エフェクトが広がる分 (下の描画先の外は、エフェクトが届く分まで)
+	const float padding = LayerPadding(effects);
+	const int reach = (int)std::ceil(padding);
+	const int left = std::max((int)std::floor(x1 - padding), -reach), top = std::max((int)std::floor(y1 - padding), -reach);
+	const int right = std::min((int)std::ceil(x2 + padding), layer.image->width + reach), bottom = std::min((int)std::ceil(y2 + padding), layer.image->height + reach);
+	if (!(x1 < x2 && y1 < y2) || right <= left || bottom <= top) {
+		discard(); // (何も描いていない)
+		return;
+	}
+	auto align = [](int size) { return std::min((size + kLayerAlign - 1) / kLayerAlign * kLayerAlign, kMaxLayerSize); };
+	std::shared_ptr<GpuImage> image = TakeLayerImage(align(right - left), align(bottom - top), layer.firstCommand, layer.scene.has_value());
+	if (!image) {
+		discard();
+		return;
+	}
+	// ためた命令の描画先を画像に付け替え、座標を画像の左上からにする
+	// (メッシュの頂点は GPU で動かすので、仮の描画先のクリップ空間から画像のクリップ空間への倍率と足す値にする)
+	const float baseWidth = (float)layer.image->width, baseHeight = (float)layer.image->height;
+	const float imageWidth = (float)image->width, imageHeight = (float)image->height;
+	for (auto c = first; c != g.commands.end(); ++c) {
+		if (c->target != layer.image) { continue; }
+		c->target = image;
+		if (c->type == Command::Type::Mesh) {
+			g.meshes[c->mesh].uniforms.clipAdjust = { baseWidth / imageWidth, baseHeight / imageHeight,
+				baseWidth / imageWidth - 1 - 2 * (float)left / imageWidth, 1 - baseHeight / imageHeight + 2 * (float)top / imageHeight };
+		}
+		if (c->type != Command::Type::Draw && c->type != Command::Type::Mesh) { continue; }
+		for (std::uint32_t i = c->first; c->type == Command::Type::Draw && i < c->first + c->count; ++i) {
+			g.vertices[i].x -= (float)left;
+			g.vertices[i].y -= (float)top;
+		}
+		if (!c->clip.full) {
+			c->clip.x1 -= left;
+			c->clip.y1 -= top;
+			c->clip.x2 -= left;
+			c->clip.y2 -= top;
+		}
+	}
+	std::vector<std::shared_ptr<GpuImage>> temporaries;
+	const std::shared_ptr<GpuImage> result = ApplyEffects(image, effects, (float)left, (float)top, temporaries);
+	// 元の描画先に重ねる (濃さは、どのブレンドでも頂点の透明度にする)
+	const float strength = blend == Blend::Copy ? 1.f : std::clamp(alpha, 0, 255) / 255.f;
+	if (strength > 0) { AppendImage(CurrentTarget(), result, (float)left, (float)top, blend == Blend::Alpha ? Blend::Normal : blend, strength, g.clip); }
+	ReturnLayerImage(image);
+	for (const auto& temporary : temporaries) { ReturnLayerImage(temporary); }
+}
+
+int LayerDepth() { return (int)G().layers.size(); }
 
 struct StateScope::Saved {
 	Blend blend;
@@ -1021,31 +2126,48 @@ void DrawLine(float x1, float y1, float x2, float y2, Color color, float thickne
 		const int j = (i + 1) % 4;
 		quad(in[i], out[i], out[j], in[j]);
 	}
-	DrawTriangles(G().white, v, n);
+	DrawTriangles(G().white, std::span(v).first(n));
 }
 
 void DrawCircle(float x, float y, float radius, Color color, bool fill, float thickness) {
-	if (radius <= 0) { return; }
+	if (radius <= 0 || (!fill && !(thickness > 0))) { return; }
 	const int segments = std::clamp((int)(radius * 1.5f), 24, 512);
 	const double step = 2 * std::numbers::pi / segments;
-	const float half = std::max(thickness, 1.0f) * 0.5f;
-	std::vector<float> xy;
-	xy.reserve((size_t)segments * 12);
+	const float r = ((color >> 16) & 0xFF) / 255.f, gr = ((color >> 8) & 0xFF) / 255.f, b = (color & 0xFF) / 255.f;
+	// 真ん中からの距離ごとの濃さ (距離, 濃さ) の並び。縁は 1px かけて透明にする (DrawLine と同じく、ジャギーを出さない)
+	float profile[4][2];
+	int points = 0;
+	auto add = [&](float distance, float alpha) {
+		profile[points][0] = std::max(0.f, distance);
+		profile[points][1] = alpha;
+		++points;
+	};
+	if (fill) {
+		if (radius > 0.5f) { add(0, 1); add(radius - 0.5f, 1); add(radius + 0.5f, 0); }
+		else { add(0, radius * 2); add(radius + 0.5f, 0); } // (とても小さい円は、薄く)
+	}
+	else {
+		const float half = std::max(thickness, 1.0f) * 0.5f;
+		const float coverage = std::min(thickness, 1.0f); // (1px より細い輪は、薄く)
+		const float outer = radius + half, inner = radius - half;
+		if (inner <= 0.5f) { add(0, coverage); add(outer - 0.5f, coverage); add(outer + 0.5f, 0); } // (真ん中まで埋まる輪)
+		else { add(inner - 0.5f, 0); add(inner + 0.5f, coverage); add(outer - 0.5f, coverage); add(outer + 0.5f, 0); }
+	}
+	std::vector<Vertex> vertices;
+	vertices.reserve((size_t)segments * (size_t)(points - 1) * 6);
 	for (int i = 0; i < segments; ++i) {
 		const double a0 = step * i, a1 = step * (i + 1);
 		const float c0 = (float)std::cos(a0), s0 = (float)std::sin(a0), c1 = (float)std::cos(a1), s1 = (float)std::sin(a1);
-		if (fill) {
-			xy.insert(xy.end(), { x, y, x + c0 * radius, y + s0 * radius, x + c1 * radius, y + s1 * radius });
-		}
-		else {
-			// 線の太さの分だけ内側と外側に広げた輪
-			const float outer = radius + half, inner = std::max(0.f, radius - half);
-			const float ox0 = x + c0 * outer, oy0 = y + s0 * outer, ox1 = x + c1 * outer, oy1 = y + s1 * outer;
-			const float ix0 = x + c0 * inner, iy0 = y + s0 * inner, ix1 = x + c1 * inner, iy1 = y + s1 * inner;
-			xy.insert(xy.end(), { ox0, oy0, ox1, oy1, ix1, iy1, ox0, oy0, ix1, iy1, ix0, iy0 });
+		for (int k = 0; k + 1 < points; ++k) {
+			const float d0 = profile[k][0], al0 = profile[k][1], d1 = profile[k + 1][0], al1 = profile[k + 1][1];
+			if (d1 <= d0) { continue; }
+			const Vertex p0{ x + c0 * d0, y + s0 * d0, 0.5f, 0.5f, r, gr, b, al0 }, p1{ x + c1 * d0, y + s1 * d0, 0.5f, 0.5f, r, gr, b, al0 };
+			const Vertex q0{ x + c0 * d1, y + s0 * d1, 0.5f, 0.5f, r, gr, b, al1 }, q1{ x + c1 * d1, y + s1 * d1, 0.5f, 0.5f, r, gr, b, al1 };
+			if (d0 > 0) { vertices.insert(vertices.end(), { p0, q0, q1, p0, q1, p1 }); }
+			else { vertices.insert(vertices.end(), { p0, q0, q1 }); } // (真ん中からの扇)
 		}
 	}
-	PushSolidTriangles(xy, color);
+	DrawTriangles(G().white, vertices);
 }
 
 // 画面に出す画像の大きさが窓と合わなければ作り直す (swapW・swapH: このフレームで取った画像の大きさ。GPU に送った後に呼ぶ)。
@@ -1067,6 +2189,8 @@ void FixSwapchainSize(int swapW, int swapH) {
 void Present() {
 	State& g = G();
 	if (g.device == nullptr) { return; }
+	// (閉じていないレイヤーは、エフェクトをかけずに重ねる)
+	while (!g.layers.empty()) { EndLayer({}, Blend::Normal, 255); }
 	CaptureIfRequested();
 	if (g.gpuStats) {
 		g.statsCommands += g.commands.size();
@@ -1154,6 +2278,16 @@ void Present() {
 	g.target.reset();
 	g.targetStack.clear();
 	g.clip = Clip{};
+	// 作り直す前のゲームの画面を、何フレームか後に放す
+	std::erase_if(g.retiredScreens, [](auto& retired) { return --retired.second <= 0; });
+	// しばらく使っていないレイヤーの画像を放す
+	for (PooledImage& pooled : g.layerPool) {
+		pooled.idleFrames = pooled.used ? 0 : pooled.idleFrames + 1;
+		pooled.used = false;
+		pooled.inUse = false;
+		pooled.freeFrom = 0;
+	}
+	std::erase_if(g.layerPool, [](const PooledImage& pooled) { return pooled.idleFrames > kPoolIdleFrames; });
 	CountFrame();
 }
 
@@ -1202,10 +2336,7 @@ bool AsyncCapture::Begin(int width, int height) {
 	width = std::min(width, target->width);
 	height = std::min(height, target->height);
 	if (width <= 0 || height <= 0) { return false; }
-	if (fence_ != nullptr) {
-		int pitch = 0;
-		Wait(pitch); // 前の読み取りを片付ける
-	}
+	if (fence_ != nullptr) { Wait(); } // 前の読み取りを片付ける
 	Unmap();
 	const Uint32 size = (Uint32)width * (Uint32)height * 4;
 	if (buffer_ == nullptr || size_ != size) {
@@ -1241,18 +2372,17 @@ bool AsyncCapture::Begin(int width, int height) {
 	return fence_ != nullptr;
 }
 
-const std::uint8_t* AsyncCapture::Wait(int& pitch) {
+PixelView AsyncCapture::Wait() {
 	State& g = G();
-	if (fence_ == nullptr) { return nullptr; }
+	if (fence_ == nullptr) { return PixelView(); }
 	SDL_GPUFence* fence = (SDL_GPUFence*)fence_;
 	SDL_WaitForGPUFences(g.device, true, &fence, 1);
 	SDL_ReleaseGPUFence(g.device, fence);
 	fence_ = nullptr;
 	const auto* pixels = static_cast<const std::uint8_t*>(SDL_MapGPUTransferBuffer(g.device, (SDL_GPUTransferBuffer*)buffer_, false));
-	if (pixels == nullptr) { return nullptr; }
+	if (pixels == nullptr) { return PixelView(); }
 	mapped_ = true;
-	pitch = width_ * 4;
-	return pixels;
+	return PixelView(std::span(pixels, size_), width_, height_, width_ * 4);
 }
 
 const std::string& DriverName() { return ::tmg::sdl::G().driver; }

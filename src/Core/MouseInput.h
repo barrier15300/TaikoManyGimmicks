@@ -19,7 +19,7 @@ public:
 	};
 
 	void Poll() {
-		input::MousePosition(x_, y_);
+		if (!replaying_) { input::MousePosition(x_, y_); }
 		wheel_ = input::MouseWheel();
 		wheelTotal_ += wheel_;
 		presses_.clear();
@@ -45,6 +45,17 @@ public:
 
 	int X() const { return x_; }
 	int Y() const { return y_; }
+	// 位置だけを読み直す (スキンがマウスを動かしたとき。次の Poll を待たずに、動かした位置を読めるように)
+	void RefreshPosition() {
+		if (!replaying_) { input::MousePosition(x_, y_); }
+	}
+	// 演奏データの書き出し中: 位置を演奏データのものにする (EndReplayPosition まで、Poll・RefreshPosition は実際のマウスを読まない)
+	void SetReplayPosition(int x, int y) {
+		replaying_ = true;
+		x_ = x;
+		y_ = y;
+	}
+	void EndReplayPosition() { replaying_ = false; }
 
 	// このティックのホイール回転量 (奥へ回すと正)
 	int Wheel() const { return wheel_; }
@@ -79,6 +90,7 @@ private:
 
 	int x_ = 0;
 	int y_ = 0;
+	bool replaying_ = false; // 位置を演奏データのものにしている (SetReplayPosition)
 	int wheel_ = 0;
 	int wheelTotal_ = 0;
 	std::array<Button, 3> buttons_{ Button{ Mouse::Left }, Button{ Mouse::Right }, Button{ Mouse::Middle } };

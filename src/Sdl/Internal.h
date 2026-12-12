@@ -31,14 +31,19 @@ Viewport PresentViewport(int drawableW, int drawableH);
 // ---------------------------------------------------------------------------
 // 各部の初期化 (System.cpp から呼ぶ)
 // ---------------------------------------------------------------------------
-bool GraphicsInit(bool vsync);
+// driver: 描画エンジン (WindowSettings::renderDriver。作れなければ SDL が選ぶものに戻す)
+bool GraphicsInit(bool vsync, const std::string& driver);
 void GraphicsShutdown();
+// ゲームの画面を、今の大きさ (ScreenWidth × ScreenHeight) で作り直す (sys::SetScreenSize)
+bool GraphicsResizeScreen();
 void GraphicsSetVSync(bool vsync);
 bool FontInit();
 void FontShutdown();
 void InputHandleEvent(const SDL_Event& event);
 void InputShutdown();
 bool AudioInit();
+// 音の出力だけを閉じる (鳴っている音はミキサーに残す。AudioInit で開き直せる: sys::ReopenAudio)
+void AudioCloseOutput();
 void AudioShutdown();
 // 譜面エディターのウィンドウ (EditorWindow.cpp)。PumpEvents が最初に渡し、エディターのウィンドウのイベントなら受け取って true
 bool EditorHandleEvent(const SDL_Event& event);

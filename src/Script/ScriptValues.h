@@ -2,15 +2,37 @@
 #include "Platform.h"
 #include "Core/SceneState.h"
 #include <span>
-
-struct lua_State;
+#include <variant>
 
 namespace tmg {
 
 class GameContext;
 class SongData;
 
-// スキンの要素 (Lua) から読める本体の値 (game.combo など。読むだけ)
+// 本体の値 1 つ (無い・真偽・整数・数・文字)
+using ScriptScalar = std::variant<std::monostate, bool, long long, double, std::string>;
+
+// 本体の値の表 (game.pause_items の並び・コースごとの★など)
+class ScriptTable {
+public:
+	std::vector<ScriptScalar> items;                          // 並び (Lua では 1 から)
+	std::vector<std::pair<std::string, ScriptScalar>> fields; // 名前の付いた値
+};
+
+// 本体の値を書く先 (Lua のスタック・WebAssembly に渡す値)。値 1 つにつき、どれか 1 つを 1 回だけ呼ぶ
+class ScriptOut {
+public:
+	virtual ~ScriptOut() = default;
+	virtual void Nil() = 0;
+	virtual void Bool(bool value) = 0;
+	virtual void Integer(long long value) = 0;
+	virtual void Number(double value) = 0;
+	virtual void String(std::string_view value) = 0;
+	virtual void Table(const ScriptTable& table) = 0;
+	void Scalar(const ScriptScalar& value);
+};
+
+// スキンの要素 (Lua・WebAssembly) から読める本体の値 (game.combo など。読むだけ)
 //
 // 値を増やすときは、ScriptValues.cpp の表に 1 行足すだけでよい (説明は SKIN_SCRIPT.md にも足す)。
 // 読んだときに、その値だけを作って渡す (毎フレーム全部は作らない)。
@@ -59,7 +81,7 @@ public:
 	public:
 		const char* name;
 		Where where;
-		void (*push)(lua_State* L, const Source& source); // 値を 1 つ積む
+		void (*write)(ScriptOut& out, const Source& source); // 値を 1 つ書く
 	};
 	static std::span<const Value> All();
 	// source の画面で読めるか
@@ -67,8 +89,10 @@ public:
 
 	// コースの名前 ("easy" など。Easy・Normal・Hard・Oni・Edit の順)
 	static std::span<const char* const> CourseNames();
-	// コース → ★の数の表を積む ({ easy = 3, oni = 8 } のような表。無いコースは入れない)
-	static void PushLevels(lua_State* L, const SongData& song);
+	// コース → ★の数の表 ({ easy = 3, oni = 8 } のような表。無いコースは入れない)
+	static ScriptTable Levels(const SongData& song);
+	// スキンの設定 (skinconfig.json の "Settings") の今の値を書く (オン・オフは真偽値、整数・数は数、選ぶ項目・文字は文字)。無い名前なら false
+	static bool Setting(const GameContext& ctx, std::string_view name, ScriptOut& out);
 	// 画面の名前 (game.scene)
 	static const char* SceneName(SceneId id);
 };

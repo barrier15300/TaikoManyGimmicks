@@ -1,5 +1,6 @@
 ﻿#include "Record/Ffmpeg.h"
 #include "Util/Encoding.h"
+#include "Util/ExternalTools.h"
 #include "Util/FileIo.h"
 #include "Util/Localization.h"
 #include "Util/NumberParse.h"
@@ -8,14 +9,16 @@
 namespace tmg {
 
 std::string Ffmpeg::Executable(const std::string& configured) {
-	std::filesystem::path executable = configured.empty() ? std::filesystem::path(L"ffmpeg") : Encoding::ToPath(configured);
+	const std::filesystem::path folder = Encoding::ToPath(configured);
 	std::error_code error;
-#ifndef _WIN32
-	if (!configured.empty() && std::filesystem::is_directory(executable, error)) { executable /= L"ffmpeg"; }
+	if (!configured.empty() && std::filesystem::is_directory(folder, error)) {
+#ifdef _WIN32
+		return Encoding::FromPath(folder / L"ffmpeg.exe");
 #else
-	if (!configured.empty() && std::filesystem::is_directory(executable, error)) { executable /= L"ffmpeg.exe"; }
+		return Encoding::FromPath(folder / L"ffmpeg");
 #endif
-	return Encoding::FromPath(executable);
+	}
+	return ExternalTools::Locate(configured.empty() ? std::string("ffmpeg") : configured);
 }
 
 ChildProcess::Arguments Ffmpeg::BaseArguments(const Settings& settings) {
@@ -90,25 +93,20 @@ bool Ffmpeg::StartVideo(const Settings& settings, int width, int height, int fps
 	const unsigned long pipeBytes = (unsigned long)std::clamp((long long)width * height * 4 * 2, 1ll << 20, 1ll << 28);
 	WriteCommand(settings.logPath, args);
 	if (!video_.StartWithInput(args, settings.logPath, pipeBytes)) {
-		error = lang_.Tr("ffmpeg を起動できませんでした (config.json の FfmpegPath を確認してください)");
+		error = lang_.Tr("ffmpeg を起動できませんでした (ゲームのフォルダの tools に置くか、config.json の FfmpegPath を確認してください)");
 		return false;
 	}
 	return true;
 }
 
-bool Ffmpeg::WriteFrame(const unsigned char* pixels, int pitch, int width, int height) {
-	if (pixels == nullptr) { return false; }
-	if (vulkan_) { return !aborted_ && vulkan_->WriteFrame(pixels, pitch); }
-	const size_t rowBytes = (size_t)width * 4;
-	if ((size_t)pitch == rowBytes) {
-		return video_.WriteInput(pixels, rowBytes * height);
-	}
+bool Ffmpeg::WriteFrame(const PixelView& frame) {
+	if (frame.Empty()) { return false; }
+	if (vulkan_) { return !aborted_ && vulkan_->WriteFrame(frame); }
+	if (frame.Packed()) { return video_.WriteInput(std::as_bytes(frame.Bytes())); }
 	// 1 行ごとに余りがあるときは詰めてから送る
-	packed_.resize(rowBytes * height);
-	for (int y = 0; y < height; ++y) {
-		std::memcpy(packed_.data() + rowBytes * y, pixels + (size_t)pitch * y, rowBytes);
-	}
-	return video_.WriteInput(packed_.data(), packed_.size());
+	packed_.resize(frame.RowBytes() * (size_t)frame.Height());
+	frame.CopyPacked(packed_);
+	return video_.WriteInput(std::as_bytes(std::span(packed_)));
 }
 
 bool Ffmpeg::FinishVideo(std::string& error) {
@@ -172,7 +170,7 @@ bool Ffmpeg::Mux(const std::filesystem::path& video, const std::filesystem::path
 		}
 		WriteCommand(settings.logPath, args);
 		if (!mux_.StartWithInput(args, settings.logPath, 4096)) {
-			error = lang_.Tr("ffmpeg を起動できませんでした (config.json の FfmpegPath を確認してください)");
+			error = lang_.Tr("ffmpeg を起動できませんでした (ゲームのフォルダの tools に置くか、config.json の FfmpegPath を確認してください)");
 			return false;
 		}
 	}

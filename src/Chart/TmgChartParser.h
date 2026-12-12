@@ -5,25 +5,27 @@
 #include "Chart/ChartInfo.h"
 #include "Chart/ChartSyntax.h"
 #include "Chart/ChartParseCommon.h"
+#include "Chart/ChartReadOptions.h"
 #include "Util/Formula.h"
 
 namespace tmg {
 
-class GameConfig;
-class Skin;
-
 // .tmg 譜面の 1 コースを ChartData::TMGNoteDatas に変換する (旧 ChartLoadProcess の TMG 部分)
 //
 // TjaChartParser と同じく、ChartInfoReader が求めたコースの範囲 ("#START()" ～ "#END()") だけを読む。
-// #INCLUDE は ChartSource が読み込み時に展開済み。
-// 書き方の誤りは例外ではなく ChartResult (行・文字位置つき) で返す。
+// #INCLUDE は、その行に来たときに取り込むファイルを読む (ChartSource は Includes::Defer で読んでおく)。
+// 読んでいる場所は「ファイルと行」の並び (frames_。取り込みの入れ子の分だけ積む) で持ち、
+// 選ばれなかった #IF の枝の中・0 回の #LOOP の中の #INCLUDE は読まない。#LOOP の中では回ごとに読む。
+// 書き方の誤りは例外ではなく ChartResult (ファイル・行・文字位置つき) で返す。
 class TmgChartParser {
 public:
 	// seed: ドンカッ入れ替え (RandomRate) などの乱数の種。解析は読み込み用のスレッドで行うので、DxLib の GetRand は使わない
 	// lang: 数式のエラー・知らせの文の訳 (読むだけ。ワーカースレッドから使う)
-	TmgChartParser(GameConfig& config, const Skin& skin, ChartData& chart, unsigned int seed, const Localization& lang);
+	// options: 読み方 (パーサーより長く持っておく)
+	TmgChartParser(const ChartReadOptions& options, ChartData& chart, unsigned int seed, const Localization& lang);
 
-	ChartResult<void> Parse(const ChartSource& source, const ChartInfo& info, const CourseInfo& course);
+	// (source は、取り込むファイルをその行に来たときに読むので、書き換える)
+	ChartResult<void> Parse(ChartSource& source, const ChartInfo& info, const CourseInfo& course);
 	// 進み具合を書く先 (読み込み画面の表示用。なくてよい)
 	void SetProgress(LoadProgress* progress) { progress_ = progress; }
 
@@ -43,12 +45,44 @@ private:
 	//   どちらでも読めない → FormulaError (今までどおり読み込みのエラー)
 	double Evaluate(const std::string& expression);
 
+	// ---- 読んでいる場所 ----
+	// ファイル (ChartSource::FilePath の番号。0 は譜面のファイル) と行 (0 から)
+	class Position {
+	public:
+		int file = 0;
+		int line = 0;
+	};
+	// 読んでいるファイル 1 つ: 次に読む行と、読み終わりの行 (その手前まで)
+	class Frame {
+	public:
+		int file = 0;
+		int line = 0;
+		int end = 0;
+	};
+	std::vector<Frame> frames_;   // [0] が譜面のファイル (コースの範囲)。#INCLUDE で取り込むファイルを積む
+	std::vector<Frame> ahead_;    // 小節の先読みに使う、読む場所の写し (ReadNoteLine。器を使い回す)
+	Position position_;           // 今読んでいる行 (知らせ・エラーの場所)
+	long long includeCount_ = 0;  // #INCLUDE で取り込んだ回数 (多すぎれば止める)
+	std::vector<bool> includeChecked_; // 取り込むファイルとして確かめたファイル (CheckIncluded。ファイルの番号ごと)
+	// #INCLUDE の行: ファイル名 ({式} を計算したもの) のファイルを開いて、読む場所に積む。読めなければエラー
+	std::optional<ChartDiagnosis> Include(const std::string& line);
+	// 取り込むファイルに書けないもの (#START()・#END()・ヘッダー) が無いか。あればエラー
+	std::optional<ChartDiagnosis> CheckIncluded(int file);
+	// #INCLUDE の引数 (ファイル名) の {式} を計算して、ファイル名にする。式が読めなければ FormulaError
+	std::string IncludeName(const std::string& text);
+	// ファイル file の [from, to) 行の #INCLUDE で取り込むファイルの中の、ノーツを置く数の目安 (配列を先に確保するため。ReserveNoteCapacity)。
+	// ファイル名に {式} の無いものを、#IF・#LOOP を見ずにたどる (開けないものは数えない)。ファイルごとの目安は includeEstimates_ に覚える
+	ChartParseCommon::NoteEstimate IncludedEstimate(int file, int from, int to, size_t depth);
+	std::vector<std::optional<ChartParseCommon::NoteEstimate>> includeEstimates_;
+
 	// ---- #IF・#ELSEIF・#ELSE・#IFEND・#LOOP・#LOOPEND (読み込みのときに決める) ----
 	class Control {
 	public:
 		enum class Kind { If, Loop };
 		Kind kind = Kind::If;
-		int openLine = 0;          // #IF・#LOOP の行 (閉じていないときの知らせ)
+		Position open;             // #IF・#LOOP の行 (閉じていないときの知らせ)
+		std::vector<Frame> resume; // #LOOP: その次の行から読み直すときの、読む場所 (取り込むファイルの境目をまたいでもよい)
+		long long mark = 0;        // #LOOP: 前にくり返したときの、読んだ行の数 (readLines_)
 		bool parentActive = true;  // 外側が読む区間か
 		bool active = true;        // 今の区間を読むか (#IF: 今の枝が選ばれた。#LOOP: 1 回以上くり返す)
 		bool taken = false;        // #IF: どれかの枝をもう選んだ
@@ -62,8 +96,9 @@ private:
 	bool ControlActive() const {
 		return control_.empty() || (control_.back().parentActive && control_.back().active);
 	}
-	// line が #IF などの命令なら処理して true (#LOOPEND でくり返すときは、i を #LOOP の行へ戻す)。書き方が違えば FormulaError
-	bool HandleControl(const std::string& line, int& i);
+	long long readLines_ = 0;      // 読んだ行の数 (#LOOP でくり返した分も)
+	// line が #IF などの命令なら処理して true (#LOOPEND でくり返すときは、読む場所を #LOOP の次の行へ戻す)。書き方が違えば FormulaError
+	bool HandleControl(const std::string& line);
 	// 条件の式 (== != < <= > >= && || ! と括弧。両辺は数式。0 でなければ真)
 	bool Condition(std::string_view text);
 	// "1~2~3" を Evaluate で読む (ChartSyntax::GradationValues と同じ区切り方)
@@ -117,23 +152,26 @@ private:
 	void BarlineSize(const std::string& line);
 	void ResetCommand(const std::string& line);
 	void Gradation(const std::string& line);
+	// 効果音の音量 (#CHANGESEVOL(百分率))・演奏を終える (#FORCEEND())。演奏中に、その時刻を過ぎたときに効く (PlayingScene)
+	void ChangeSeVolume(const std::string& line);
+	void ForceEnd(const std::string& line);
 
 	// #GRADATION Set 中なら Param に、そうでなければ値そのものに入れる (#SCROLL 以外の単純なパラメータ用)
 	void SetOrGradate(GradationParamType param, const std::string& text, double scale = 1);
 
 	// ---- ノーツ行 ----
-	void ReadNoteLine(const ChartSource& source, const std::string& line, int lineIndex, int endLine);
+	// 今の行 (position_) の音符を読む。小節の頭なら、小節の終わりの ',' まで先読みする (取り込むファイルの中も)
+	void ReadNoteLine(const std::string& line);
 	void CommitNote(char type, bool emptyBar);
 	void Finish();
 
 	TMGNoteData& LastNote() { return chart_.TMGNoteDatas.back(); }
 	std::string line_; // 読んでいる行 (定数を置き換えた後)
-	const ChartSource* source_ = nullptr; // 読んでいる譜面 (知らせの場所を出すため。Parse の間だけ)
-	int lineIndex_ = 0;                   // 読んでいる行 (0 から)
+	ChartSource* source_ = nullptr;       // 読んでいる譜面 (Parse の間だけ)
 	const Localization& lang_;
 	FormulaScope scope_{ lang_ };         // #VARIABLE・#FUNCTION で定義した名前
 	std::set<std::string> warned_;        // 知らせた内容 (同じ式は最初の 1 か所だけ知らせる)
-	bool IsGradationSet() const { return current_.Gradation.Flag == GradationType::Set; }
+	bool IsGradationSet() const { return pending_.gradation.Flag == GradationType::Set; }
 	// 値を書く命令 (GRADATION の Set の外): 普通は式の値を書く。#GRADATION(Start)〜(End) の間で、GRADATION で動く変数を使った式なら、
 	// そこから後ろの音符もその変数と同じ時刻で動かす (GradateInSection)
 	void Assign(GradationParamType param, const std::string& text, double scale = 1);
@@ -142,19 +180,31 @@ private:
 	bool liveNowValues_ = false;
 	void UpdateLiveValues();
 
-	GameConfig& config_;
-	const Skin& skin_;
+	const ChartReadOptions& options_;
 	ChartData& chart_;
 	CommandTable<TmgChartParser> commands_;
 
 	// ---- 解析中の状態 ----
 	TMGNoteData current_;     // 次に置くノーツの雛形 (旧 TMGMainData)
 	TMGNoteData branchBase_;  // 分岐開始時点の雛形 (旧 TMGMemData)
+	// 次に置くノーツに付ける #GRADATION・#NOTESPAWN・#CHANGESEVOL・#FORCEEND (ノーツの外に置くもの。
+	// 置くときに ChartData::Gradations・NoteSpawns・SeVolumeChanges・ForceEndNotes へ移す。CommitNote)
+	class PendingEvents {
+	public:
+		GradationData gradation;
+		std::vector<NoteSpawnData> spawns;
+		std::optional<double> seVolume;
+		bool forceEnd = false;
+	};
+	// pending_ の #CHANGESEVOL・#FORCEEND を、置いた音符 (TMGNoteDatas の添字) に付けて、pending_ から下ろす
+	void AttachSoundEvents(int note);
+	PendingEvents pending_;            // current_ に付ける分
+	PendingEvents branchBasePending_;  // branchBase_ に付ける分
 	std::vector<int> balloon_;
 
 	int barlinecount_[2]{ 0,0 };
 	int barlinenote_ = 0;
-	int noteSourceLine_ = -1;    // 今読んでいる音符の行 (展開後の行。小節線の SourceLine にする)
+	Position noteSource_;        // 今読んでいる音符の行 (小節線の SourceFile・SourceLine にする)
 	ChartParseCommon::SlotSpanRecorder slotSpans_; // (譜面エディター用: 小節の中の文字ごとの時刻)
 	int branchcount_ = 0;
 	int gradationstartindex_ = 0;

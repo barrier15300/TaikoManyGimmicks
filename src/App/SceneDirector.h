@@ -41,6 +41,15 @@ private:
 	static bool SongsReloadAllowedIn(SceneId scene);
 	void ReloadSkin();
 	void OnSceneChanged(SceneId next);
+	// 自動更新 (Updater) の知らせを出し、頼まれていれば終えて入れ替える (演奏中・読み込み中・書き出し中は待つ)
+	void PollUpdater();
+	// 再起動を頼まれていれば、設定を保存して終える (起動し直すのは Application::Shutdown。演奏中・読み込み中・書き出し中は待つ)
+	void PollRestart();
+	// 画面の下の知らせを押した (action: PostNotice に渡したもの)
+	void RunNoticeAction(const std::string& action);
+	// 知らせの action
+	static inline constexpr std::string_view UpdateAction = "update";   // 新しい版をダウンロードする
+	static inline constexpr std::string_view RestartAction = "restart"; // 再起動して入れ替える
 
 	// ---- 描画 1 回分 ----
 	void DrawFrame();

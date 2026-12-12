@@ -9,7 +9,7 @@ class GameConfig;
 // 演奏データの記録と、録画 (書き出し) の予約 (GameContext が持つ)
 //
 // 演奏データ (Replay):
-//   演奏画面は普通の演奏のたびに、叩いた打面と時刻・オート演奏の切り替えを記録し (譜面制作モードを除く)、曲が終わったら
+//   演奏画面は普通の演奏のたびに、叩いた打面と時刻・オート演奏の切り替え・マウスの位置を記録し (譜面制作モードを除く)、曲が終わったら
 //   結果と一緒に Replays/last.tmgreplay に保存する (最初から最後までオート演奏だったときは保存しない)。
 //   /SaveReplay 名前 で、最後の演奏データに名前を付けて残せる。
 // 録画 (RecordSession。演奏画面を 1 フレームずつ描いて ffmpeg で動画にする):
@@ -18,6 +18,7 @@ class GameConfig;
 //   /Record auto    … 次の演奏を、オート演奏でその場で書き出す
 //   演奏データを書き出すときは、譜面を同じ乱数の種で読み直し、解析・判定に効く設定を演奏したときの値にして
 //   (終わったら元に戻す)、記録した入力を同じ時刻に与える。判定・分岐・スコアが演奏どおりに再現される。
+//   マウスの位置も、その時刻のものにする (スキンの game.mouse_x・mouse_y)。
 class RecordState {
 public:
 	// ---- /Record auto ----
@@ -30,6 +31,7 @@ public:
 	void BeginCapture(Replay header) {
 		capture_ = std::move(header);
 		capture_.events.clear();
+		capture_.mouse.clear();
 		captureAuto_ = capture_.autoAtStart;
 		capturing_ = true;
 		resultNote.clear();
@@ -44,6 +46,18 @@ public:
 		captureAuto_ = autoPlay;
 		capture_.events.push_back(Replay::Event{ time, autoPlay ? Replay::Event::Kind::AutoOn : Replay::Event::Kind::AutoOff });
 	}
+	// マウスの位置を毎ティック渡す (前に記録した位置から動いていて、MouseInterval 秒以上たっていれば記録する。
+	// 止まったときの位置は、間隔を過ぎた次のティックで記録される)
+	void CaptureMouse(double time, int x, int y) {
+		if (!capturing_) { return; }
+		if (!capture_.mouse.empty()) {
+			const Replay::MouseMove& last = capture_.mouse.back();
+			if ((last.x == x && last.y == y) || time - last.time < MouseInterval) { return; }
+		}
+		capture_.mouse.push_back(Replay::MouseMove{ time, x, y });
+	}
+	// マウスの位置を記録する最短の間隔 (秒。動かし続けても 1 秒に 240 回まで。ファイルが大きくなりすぎないように)
+	static inline constexpr double MouseInterval = 1.0 / 240;
 	void CancelCapture() { capturing_ = false; }
 	// 曲が終わった: 結果を付けて Replays/last.tmgreplay に保存する (オート演奏だけなら保存しない)
 	void FinishCapture(const Replay::Result& result, const Localization& lang);

@@ -103,27 +103,26 @@ bool AudioMix::WavWriter::MixUntil(unsigned long long frames, const std::atomic<
 			const Voice& voice = voices_[index];
 			const Clip& clip = *voice.clip;
 			if (clip.rate <= 0 || clip.Frames() == 0 || !(voice.speed > 0)) { continue; }
-			const double end = (std::min)(voice.endSec, voice.startSec + clip.Seconds() / voice.speed);
+			const double end = voice.EndSec();
 			const double from = (std::max)(0.0, std::ceil((voice.startSec - blockStart) * rate));
 			const double to = (std::min)((double)count, std::ceil((end - blockStart) * rate));
 			const size_t clipFrames = clip.Frames();
 			for (size_t k = (size_t)from; k < (size_t)(std::max)(from, to); ++k) {
 				// 元の音のどこを鳴らすか (サンプル単位。周波数の倍率だけ速く進む)
-				const double position = ((first + k) / (double)rate - voice.startSec) * clip.rate * voice.speed;
+				double position = ((first + k) / (double)rate - voice.startSec) * clip.rate * voice.speed;
 				if (position < 0) { continue; }
+				if (voice.loop) { position = std::fmod(position, (double)clipFrames); }
 				const size_t i = (size_t)position;
 				if (i >= clipFrames) { break; }
 				const float t = (float)(position - (double)i);
-				const size_t j = i + 1 < clipFrames ? i + 1 : i;
+				const size_t j = i + 1 < clipFrames ? i + 1 : (voice.loop ? 0 : i);
 				mix_[k * 2] += voice.gain * (clip.samples[i * 2] + (clip.samples[j * 2] - clip.samples[i * 2]) * t);
 				mix_[k * 2 + 1] += voice.gain * (clip.samples[i * 2 + 1] + (clip.samples[j * 2 + 1] - clip.samples[i * 2 + 1]) * t);
 			}
 		}
 		// 鳴り終わったものを外す
 		std::erase_if(active_, [&](size_t index) {
-			const Voice& voice = voices_[index];
-			const double length = voice.clip->rate > 0 && voice.speed > 0 ? voice.clip->Seconds() / voice.speed : 0;
-			return (std::min)(voice.endSec, voice.startSec + length) <= blockEnd;
+			return voices_[index].EndSec() <= blockEnd;
 		});
 
 		for (size_t k = 0; k < count * 2; ++k) {

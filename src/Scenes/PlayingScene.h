@@ -7,6 +7,7 @@
 #include "Play/NoteProgress.h"
 #include "Record/RecordSession.h"
 #include "Scenes/PlayingRenderer.h"
+#include <limits>
 
 namespace tmg {
 
@@ -54,6 +55,8 @@ private:
 	void BeginRecording();             // 演奏画面に入ったとき: 予約・書き出し待ちに応じて始める
 	void UpdateExport();               // 書き出し: 1 フレーム分のゲーム処理を進め、描いて送る
 	void RunExportTick(double now);  // 書き出しのゲーム処理 1 回分
+	// 書き出し: マウスの位置を、演奏データの time までのいちばん新しいもの (まだ無ければ最初のもの) にする
+	void ApplyReplayMouse(double time);
 	void CancelExport();             // 書き出しを Esc で取り消して選曲画面へ
 	void ReloadForEdit();            // 曲を止め、譜面制作モード (停止中) で譜面を読み直す
 	void LeaveToSongSelect();        // 曲を捨てて選曲画面へ
@@ -63,6 +66,12 @@ private:
 	void DrawPause();
 	void Restart();                  // 同じ譜面・同じコースを、読み直して初めから
 	Replay::Result ResultOf(const ChartData& chart) const;
+	// .tmg の #CHANGESEVOL: 効果音の音量を、time (秒) までに過ぎたものにする (変わったときだけ。設定 ChartHeaderSound を切っていれば、譜面の音量は使わない)
+	void ApplyChartSeVolume(double time);
+	std::optional<double> appliedSeVolume_; // 今の効果音の音量 (百分率。ApplyChartSeVolume が決めたもの)
+	bool forceEnded_ = false;               // .tmg の #FORCEEND で演奏を終えた (この後は判定を進めない)
+	// 演奏を始めた譜面の時刻 (譜面制作モードで小節から再生したとき)。#FORCEEND はこの時刻から後のものだけを見る
+	double playFrom_ = -std::numeric_limits<double>::infinity();
 
 	GameContext& ctx_;
 	NoteJudge judge_;
@@ -79,6 +88,7 @@ private:
 	bool exportAuto_ = false;     // 今オート演奏で進めているか (演奏データのオートの切り替えで変わる)
 	Replay exportReplay_;         // 書き出す演奏データ
 	size_t replayIndex_ = 0;      // 次に起こす演奏データの出来事
+	size_t mouseIndex_ = 0;       // 今のマウスの位置 (演奏データの mouse の番号)
 	double exportLast_ = 0;       // 書き出しで最後にゲーム処理をした譜面上の時刻 (秒)
 	Replay::Result exportResult_; // 書き出しで曲が終わった時点の成績
 	Stopwatch resultHold_;        // 書き出しが終わってから結果画面へ進むまでの表示

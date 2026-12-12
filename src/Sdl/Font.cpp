@@ -365,7 +365,7 @@ Page NewPage() {
 	std::vector<std::uint8_t> clear((size_t)kPageSize * kPageSize * 4, 0);
 	for (size_t i = 0; i < clear.size(); i += 4) { clear[i] = clear[i + 1] = clear[i + 2] = 255; }
 	Page page;
-	page.image = CreateImage(kPageSize, kPageSize, true, false, clear.data());
+	page.image = CreateImage(kPageSize, kPageSize, true, false, clear);
 	return page;
 }
 
@@ -411,7 +411,7 @@ GlyphImage Pack(FontData& font, const FT_Bitmap& bitmap, int left, int top) {
 			p[3] = coverage;
 		}
 	}
-	UpdateImage(page->image, image.x, image.y, image.w, image.h, rgba.data());
+	UpdateImage(page->image, image.x, image.y, image.w, image.h, rgba);
 	return image;
 }
 
@@ -508,10 +508,10 @@ void DrawWith(FontData& font, float x, float y, std::string_view text, Color col
 		penX += glyph.advance + font.space;
 	}
 	for (size_t page = 0; page < edgeQuads.size(); ++page) {
-		if (!edgeQuads[page].empty()) { DrawTriangles(font.pages[page].image, edgeQuads[page].data(), edgeQuads[page].size()); }
+		if (!edgeQuads[page].empty()) { DrawTriangles(font.pages[page].image, edgeQuads[page]); }
 	}
 	for (size_t page = 0; page < fillQuads.size(); ++page) {
-		if (!fillQuads[page].empty()) { DrawTriangles(font.pages[page].image, fillQuads[page].data(), fillQuads[page].size()); }
+		if (!fillQuads[page].empty()) { DrawTriangles(font.pages[page].image, fillQuads[page]); }
 	}
 }
 

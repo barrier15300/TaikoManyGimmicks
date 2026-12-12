@@ -85,15 +85,7 @@ std::string Text::FromDouble(double d, int digit) {
 	// 固定小数点で小数点以下 digit 桁 (ロケールに依らない。std::fixed と setprecision(digit) と同じ書き方)
 	// (NumberParse::ToFixed は 17 桁までに丸めるので、1e-20 のような小さな値が 0 にならないよう、ここでは digit 桁のまま書く)
 	if (!std::isfinite(d)) { return NumberParse::ToString(d); }
-	std::string text(512, '\0');
-	for (;;) {
-		const auto result = std::to_chars(text.data(), text.data() + text.size(), d, std::chars_format::fixed, (std::max)(digit, 0));
-		if (result.ec == std::errc{}) {
-			text.resize((size_t)(result.ptr - text.data()));
-			return text;
-		}
-		text.resize(text.size() * 2); // 1e308 を 32 桁で書いても 350 文字ほど。足りなければ広げる
-	}
+	return NumberParse::ToChars(d, std::chars_format::fixed, (std::max)(digit, 0));
 }
 
 bool Text::StartsWith(const std::string& str, std::string_view prefix) {

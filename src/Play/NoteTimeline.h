@@ -145,9 +145,11 @@ private:
 	static inline constexpr size_t kMaxJiroPrefix = 64;
 
 	// GRADATION の値 (範囲ごと) と、各ノーツに反映済みかどうか
-	static inline constexpr int kGradationParams = (int)GradationParamType::Count;
 	int gradationRevision_ = -1;                                       // NoteIndex::BuildRevision (譜面が変わったら作り直す)
-	std::vector<std::array<double, kGradationParams>> slotValues_;     // 範囲ごとの今の値
+	// 範囲ごとの今の値: 範囲 slot の開始ノーツの GradationData::Tracks の k 番目の値は slotValues_[slotValueFirst_[slot] + k]
+	// (変える値の分だけ持つ。範囲は何十万にもなるので、16 種類分の置き場は持たない)
+	std::vector<double> slotValues_;
+	std::vector<int> slotValueFirst_;
 	std::vector<unsigned int> slotStamp_;                              // 範囲ごとの値の版 (計算するたびに増える)
 	std::vector<unsigned int> noteStamp_;                              // ノーツごとに反映した版
 

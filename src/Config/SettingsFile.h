@@ -32,6 +32,9 @@ public:
 
 	// 読み込む。読めないところがあったときはその内容 (表示用。lang で訳す)、問題が無ければ空
 	std::string Load(GameConfig& config, KeyConfig& keys, const Localization& lang, const std::string& path = DefaultPath);
+	// 読み直す (ゲームの途中で: SettingActions::Reload)。Load と違い、ファイルが無いときに旧ファイルから作らない。
+	// ファイルが無い・読めないところがあれば、その理由 (表示用) を返す (このときの config・keys は使わないこと。途中までしか読んでいない)。問題が無ければ空
+	std::string Reload(GameConfig& config, KeyConfig& keys, const Localization& lang, const std::string& path = DefaultPath);
 	// 書き出す。書けなければ false。notice があれば、元のファイルの写しを残したときにその知らせ (表示用。lang で訳す) を入れる
 	// (書けなかったときは理由を入れる)
 	bool Save(const GameConfig& config, const KeyConfig& keys, const Localization& lang, const std::string& path = DefaultPath, std::string* notice = nullptr);
@@ -39,6 +42,8 @@ public:
 private:
 	// 読めないところがあったので、上書きする前に写しを残すファイル (Load で決め、Save で写したら空にする)
 	std::string backupPending_;
+	// file を読んで config・keys に入れる。読めないところは problems に足す。ファイルを開けなければ false
+	static bool Read(const std::filesystem::path& file, GameConfig& config, KeyConfig& keys, const Localization& lang, std::vector<std::string>& problems);
 	// 写しの名前を決めて写す。写した名前を返す (失敗なら空)
 	static std::filesystem::path Backup(const std::filesystem::path& target);
 };

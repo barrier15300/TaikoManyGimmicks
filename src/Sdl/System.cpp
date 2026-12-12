@@ -81,10 +81,11 @@ HWND NativeWindow() {
 
 std::string WideToUtf8(const wchar_t* text) {
 	if (text == nullptr || *text == L'\0') { return ""; }
-	const int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
-	std::string utf8((size_t)std::max(length, 1), '\0');
-	if (length > 0) { WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8.data(), length, nullptr, nullptr); }
-	utf8.resize(std::strlen(utf8.c_str()));
+	const int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr); // (終わりの '\0' を含む)
+	if (length <= 1) { return ""; }
+	std::string utf8((size_t)length, '\0');
+	if (WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8.data(), length, nullptr, nullptr) != length) { return ""; }
+	utf8.resize((size_t)length - 1);
 	return utf8;
 }
 #endif
@@ -142,6 +143,18 @@ bool SystemReady() {
 bool InModalFrame() { return Sys().inModalFrame; }
 
 namespace {
+
+// WSL の中で動いているか (/proc/sys/kernel/osrelease に "microsoft" か "WSL" が入っている)
+bool RunningOnWsl() {
+#ifdef _WIN32
+	return false;
+#else
+	std::ifstream file("/proc/sys/kernel/osrelease");
+	std::string release;
+	std::getline(file, release);
+	return release.find("microsoft") != std::string::npos || release.find("Microsoft") != std::string::npos || release.find("WSL") != std::string::npos;
+#endif
+}
 
 // ウィンドウを動かしている・大きさを変えている間に SDL が送る SDL_EVENT_WINDOW_EXPOSED (data1 = 1) で、ゲームを 1 フレーム進める
 bool SDLCALL ModalFrameWatch(void*, SDL_Event* event) {
@@ -257,6 +270,45 @@ using namespace tmg::sdl;
 
 std::int64_t NowNs() { return sdl::NowNs(); }
 
+namespace {
+
+// 音の出力を開く (Initialize・ReopenAudio)。音を出す仕組みを決めていれば、それで開く (開けなければ SDL の既定に戻して開き直す)。
+// 音はなくても動く (音の出力を開けなければ、音は読み込めない = Sound が無効になる)
+bool OpenAudio(const std::string& driver, int bufferFrames) {
+	// 音の遅れを小さくする (48kHz で約 10ms)。WSL (WSLg の PulseAudio) では、512 だと先に用意しておける音が 8ms しかなく、
+	// 音を作るスレッドが少し待たされるだけで途切れる (CPU が混んでいると 20 秒で 200 回ほど) ので、2048 (約 32ms) にする。
+	// (設定 AudioBufferFrames で決めることもできる。環境変数 SDL_AUDIO_DEVICE_SAMPLE_FRAMES があれば、そちらが勝つ)
+	const int frames = bufferFrames > 0 ? bufferFrames : (RunningOnWsl() ? 2048 : 512);
+	SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(frames).c_str());
+	const bool chosen = !driver.empty() && driver != "Auto";
+	if (chosen) { SDL_SetHint(SDL_HINT_AUDIO_DRIVER, driver.c_str()); }
+	else { SDL_ResetHint(SDL_HINT_AUDIO_DRIVER); }
+	const auto open = [] {
+		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { return false; }
+		if (AudioInit()) { return true; }
+		const std::string error = SDL_GetError();
+		SDL_QuitSubSystem(SDL_INIT_AUDIO);
+		SDL_SetError("%s", error.c_str());
+		return false;
+	};
+	bool opened = open();
+	if (!opened && chosen) {
+		Log("audio driver '" + driver + "' failed (" + SDL_GetError() + "), using the default");
+		SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+		opened = open();
+	}
+	if (!opened) {
+		Log(std::string("audio initialization failed (sound is disabled): ") + SDL_GetError());
+		return false;
+	}
+	const char* name = SDL_GetCurrentAudioDriver();
+	const char* hint = SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
+	Log(std::string("audio driver: ") + (name != nullptr ? name : "?") + " (buffer " + (hint != nullptr ? hint : "?") + " frames)");
+	return true;
+}
+
+} // namespace
+
 bool Initialize(const WindowSettings& settings) {
 	SystemState& sys = Sys();
 	if (sys.initialized) { return true; }
@@ -268,8 +320,6 @@ bool Initialize(const WindowSettings& settings) {
 
 	SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
 	SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
-	// 音の遅れを小さくする (48kHz で約 10ms)
-	SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
 		sys.error = std::string("SDL_Init: ") + SDL_GetError();
 		Log(sys.error);
@@ -278,7 +328,9 @@ bool Initialize(const WindowSettings& settings) {
 
 	const int windowW = settings.windowWidth > 0 ? settings.windowWidth : sys.screenW;
 	const int windowH = settings.windowHeight > 0 ? settings.windowHeight : sys.screenH;
-	sys.window = SDL_CreateWindow(settings.title.c_str(), windowW, windowH, SDL_WINDOW_HIGH_PIXEL_DENSITY); // 大きさは設定 (WindowSizeWidth/Height) で決める。マウスでは変えさせない
+	// 大きさは設定 (WindowSizeWidth/Height) で決める。マウスでは変えさせない。フルスクリーンは、画面の解像度を変えない (デスクトップの大きさの、枠の無いウィンドウ)
+	const SDL_WindowFlags windowFlags = SDL_WINDOW_HIGH_PIXEL_DENSITY | (settings.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
+	sys.window = SDL_CreateWindow(settings.title.c_str(), windowW, windowH, windowFlags);
 	if (sys.window == nullptr) {
 		sys.error = std::string("SDL_CreateWindow: ") + SDL_GetError();
 		Log(sys.error);
@@ -289,7 +341,7 @@ bool Initialize(const WindowSettings& settings) {
 	// 文字入力は入力欄 (TextInput) が有効なときだけ受け付ける
 	SDL_StopTextInput(sys.window);
 
-	if (!GraphicsInit(sys.vsync)) {
+	if (!GraphicsInit(sys.vsync, settings.renderDriver)) {
 		sys.error = std::string("GPU: ") + SDL_GetError();
 		Log(sys.error);
 		SDL_DestroyWindow(sys.window);
@@ -298,20 +350,7 @@ bool Initialize(const WindowSettings& settings) {
 		return false;
 	}
 	if (!FontInit()) { Log("font initialization failed (text will not be drawn)"); }
-	// 音はなくても動く (音の出力を開けなければ、音は読み込めない = Sound が無効になる)。
-	// 音を出す仕組みを決めていれば、それで開く (開けなければ SDL の既定に戻して開き直す)
-	const bool chosenDriver = !settings.audioDriver.empty() && settings.audioDriver != "Auto";
-	if (chosenDriver) { SDL_SetHint(SDL_HINT_AUDIO_DRIVER, settings.audioDriver.c_str()); }
-	bool audioOpened = SDL_InitSubSystem(SDL_INIT_AUDIO);
-	if (!audioOpened && chosenDriver) {
-		Log("audio driver '" + settings.audioDriver + "' failed (" + SDL_GetError() + "), using the default");
-		SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
-		audioOpened = SDL_InitSubSystem(SDL_INIT_AUDIO);
-	}
-	if (!audioOpened || !AudioInit()) {
-		Log(std::string("audio initialization failed (sound is disabled): ") + SDL_GetError());
-	}
-	else if (const char* driver = SDL_GetCurrentAudioDriver()) { Log(std::string("audio driver: ") + driver); }
+	OpenAudio(settings.audioDriver, settings.audioBufferFrames);
 	sys.mainThread = std::this_thread::get_id();
 	sys.initialized = true;
 	SDL_AddEventWatch(ModalFrameWatch, nullptr);
@@ -338,6 +377,25 @@ void Shutdown() {
 }
 
 const std::string& LastError() { return Sys().error; }
+
+bool SetScreenSize(int width, int height) {
+	SystemState& sys = Sys();
+	width = std::max(1, width);
+	height = std::max(1, height);
+	if (width == sys.screenW && height == sys.screenH) { return true; }
+	const int oldW = sys.screenW, oldH = sys.screenH;
+	sys.screenW = width;
+	sys.screenH = height;
+	if (!GraphicsResizeScreen()) {
+		sys.error = std::string("screen: ") + SDL_GetError();
+		Log(sys.error);
+		sys.screenW = oldW;
+		sys.screenH = oldH;
+		return false;
+	}
+	Log("screen: " + std::to_string(width) + "x" + std::to_string(height));
+	return true;
+}
 
 bool PumpEvents(bool mainLoop) {
 	SystemState& sys = Sys();
@@ -465,6 +523,43 @@ std::string CurrentAudioDriver() {
 	return driver != nullptr ? driver : "";
 }
 
+bool ReopenAudio(const std::string& driver, int bufferFrames) {
+	if (!Sys().initialized) { return false; }
+	// (鳴っている音 (Sound) はミキサーに残したまま、出力だけを閉じて開き直す)
+	AudioCloseOutput();
+	if (SDL_WasInit(SDL_INIT_AUDIO) != 0) { SDL_QuitSubSystem(SDL_INIT_AUDIO); }
+	return OpenAudio(driver, bufferFrames);
+}
+
+std::vector<std::string> RenderDrivers() {
+	// (作れるかは、作るときに確かめる: GraphicsInit)
+	std::vector<std::string> drivers;
+	for (int i = 0; i < SDL_GetNumGPUDrivers(); ++i) {
+		const std::string name = SDL_GetGPUDriver(i);
+		if (name == "direct3d12" || name == "vulkan") { drivers.push_back(name); }
+	}
+	return drivers;
+}
+
+std::string ExecutablePath() {
+#ifdef _WIN32
+	std::wstring path(MAX_PATH, L'\0');
+	for (;;) {
+		const DWORD length = GetModuleFileNameW(nullptr, path.data(), (DWORD)path.size());
+		if (length == 0) { return {}; }
+		if (length < path.size()) {
+			path.resize(length);
+			return WideToUtf8(path.c_str());
+		}
+		path.resize(path.size() * 2); // (長いパス: 広げて読み直す)
+	}
+#else
+	std::error_code error;
+	const std::filesystem::path path = std::filesystem::read_symlink("/proc/self/exe", error);
+	return error ? std::string() : path.string();
+#endif
+}
+
 bool MoveToTrash(const std::string& path, std::string& error) {
 #ifdef _WIN32
 	// 絶対パスで渡す: 相対パス (既定の "Songs\…" など) だと、SHFileOperation は FOF_ALLOWUNDO を無視して、
@@ -526,6 +621,23 @@ void SetWindowTitle(const std::string& title) {
 
 void SetWindowSize(int width, int height) {
 	if (Sys().window != nullptr && width > 0 && height > 0) { SDL_SetWindowSize(Sys().window, width, height); }
+}
+
+bool SetFullscreen(bool fullscreen) {
+	SDL_Window* window = Sys().window;
+	if (window == nullptr) { return false; }
+	// (画面の解像度は変えない: SDL_SetWindowFullscreenMode を呼ばないと、デスクトップの大きさのフルスクリーンになる)
+	if (!SDL_SetWindowFullscreen(window, fullscreen)) {
+		Sys().error = std::string("SDL_SetWindowFullscreen: ") + SDL_GetError();
+		Log(Sys().error);
+		return false;
+	}
+	Log(fullscreen ? "fullscreen: on" : "fullscreen: off");
+	return true;
+}
+
+bool IsFullscreen() {
+	return Sys().window != nullptr && (SDL_GetWindowFlags(Sys().window) & SDL_WINDOW_FULLSCREEN) != 0;
 }
 
 void SetVSync(bool vsync) {

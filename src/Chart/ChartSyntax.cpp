@@ -1,5 +1,6 @@
 ﻿#include "Chart/ChartSyntax.h"
 #include "Util/Formula.h"
+#include "Util/NumberParse.h"
 #include "Util/Text.h"
 
 namespace tmg {
@@ -26,6 +27,38 @@ std::optional<ChartSyntax::ComplexScroll> ChartSyntax::SplitComplexScroll(const 
 		return result;
 	}
 	return std::nullopt;
+}
+
+double ChartSyntax::TjaReal(const std::string& text) {
+	const std::string trimmed = Text::Trim(text);
+	std::string_view body = trimmed;
+	const bool negative = !body.empty() && body.front() == '-';
+	if (!body.empty() && (body.front() == '+' || body.front() == '-')) { body.remove_prefix(1); }
+	if (Text::EqualsIgnoreCase(body, "inf") || Text::EqualsIgnoreCase(body, "infinity")) {
+		return negative ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+	}
+	return NumberParse::Double(Text::ExtractNumber(trimmed));
+}
+
+std::pair<double, double> ChartSyntax::TjaComplex(const std::string& text) {
+	std::string s;
+	for (const char c : text) {
+		if (c != ' ' && c != '\t') { s.push_back(c); }
+	}
+	if (s.empty() || (s.back() != 'i' && s.back() != 'I')) { return { TjaReal(s), 0.0 }; }
+	s.pop_back();
+	// 実部と虚部の区切り: 先頭と、指数の e の直後を除いた、最後の '+' か '-'
+	size_t split = std::string::npos;
+	for (size_t k = s.size(); k-- > 1;) {
+		if ((s[k] == '+' || s[k] == '-') && s[k - 1] != 'e' && s[k - 1] != 'E') {
+			split = k;
+			break;
+		}
+	}
+	const std::string real = split == std::string::npos ? std::string() : s.substr(0, split);
+	std::string imag = split == std::string::npos ? s : s.substr(split);
+	if (imag.empty() || imag == "+" || imag == "-") { imag += "1"; } // ("i"・"+i"・"-i")
+	return { real.empty() ? 0.0 : TjaReal(real), TjaReal(imag) };
 }
 
 bool ChartSyntax::IsCommand(std::string_view line, std::string_view name) {

@@ -14,7 +14,8 @@ std::optional<ChartFormat> ChartFormatOf(const std::filesystem::path& path);
 // 読み込んだ譜面ファイルの全行 (BaseTaikoProject の TextfileReader に相当)
 //
 //   .tja: 各行のコメント ("//" 以降) と前後の空白を取り除く
-//   .tmg: コメントだけ取り除き (行頭の空白は残す)、#INCLUDE(ファイル名) をその場に展開する
+//   .tmg: コメントだけ取り除き (行頭の空白は残す)。#INCLUDE(ファイル名) は、演奏では展開せずに行のまま残し、
+//         パーサーがその行に来たときに読む (Includes::Defer・OpenInclude)。譜面エディターの文の並びでは、その場に展開する (Includes::Expand)
 //
 // 文字コードは TextFileReader が UTF-8 にそろえる (Shift-JIS などは自動変換)。
 // エラー表示のため、各行が元はどのファイルの何行目だったかを覚えておく。
@@ -37,15 +38,17 @@ public:
 	};
 
 	enum class Includes {
-		Expand, // #INCLUDE を展開する (演奏用)
+		Expand, // #INCLUDE をその場に展開する (譜面エディターの文の並び。ファイル名に {式} があるもの・読めないものは、展開せずに行のまま残す)
 		Skip,   // #INCLUDE の行は読み飛ばし、取り込むファイルも読まない (曲リスト用。ヘッダとコースの情報だけ使う)
+		Defer,  // #INCLUDE を展開せず、行のまま残す (演奏用。TmgChartParser がその行に来たときに OpenInclude で読む)
 	};
 
 	// progress: 読んだファイル数・展開した行数を書く先 (読み込み画面の表示用。なくてよい)
 	static ChartResult<ChartSource> Load(const std::string& path, ChartFormat format, Includes includes = Includes::Expand, LoadProgress* progress = nullptr);
 	// path のファイルの中身の代わりに text を読む (#INCLUDE 先はファイルから。譜面エディターが保存していない文を確かめる: ChartLint)
-	// texts: #INCLUDE で取り込むファイルのうち、ファイルの代わりに読む文 (無ければファイルから)
-	static ChartResult<ChartSource> LoadText(const std::string& path, std::string text, ChartFormat format, const Texts* texts = nullptr);
+	// texts: #INCLUDE で取り込むファイルのうち、ファイルの代わりに読む文 (無ければファイルから)。
+	// Includes::Defer なら、OpenInclude で使うので、この ChartSource を使い終えるまで残しておくこと
+	static ChartResult<ChartSource> LoadText(const std::string& path, std::string text, ChartFormat format, const Texts* texts = nullptr, Includes includes = Includes::Expand);
 
 	ChartFormat Format() const { return format_; }
 	const std::string& Path() const { return files_[0]->path; }
@@ -65,6 +68,19 @@ public:
 	// 譜面本体の開始・終了の命令か (.tja は "#START"、.tmg は "#START()" など)
 	bool IsStart(std::string_view line) const;
 	bool IsEnd(std::string_view line) const;
+
+	// ---- その行に来たときに読む #INCLUDE (Includes::Defer。TmgChartParser) ----
+	// ファイル from の #INCLUDE から、ファイル name (from のファイルのフォルダから探す) を開く (読んであればそれを使う)。
+	// 番号を返す。読めなければ nullopt (included に、探したパス)
+	std::optional<int> OpenInclude(int from, const std::string& name, std::string& included);
+	// ファイル file (FilePath の番号) の行の数・line 行目 (0 から。コメントを除いたもの)・コメントを除く前の行
+	int FileLineCount(int file) const { return (int)files_[(size_t)file]->lines.size(); }
+	std::string_view FileLine(int file, int line) const { return files_[(size_t)file]->lines[(size_t)line]; }
+	std::string_view FileRawLine(int file, int line) const { return files_[(size_t)file]->reader.Line((size_t)line); }
+	// ファイル file の line 行目 (0 から) のエラー情報。column は行内の位置 (0 から)
+	ChartDiagnosis DiagnoseAt(ChartError code, int file, int line, size_t column = std::string::npos) const;
+	// #INCLUDE の行か (コメントを除く前の行の頭で見分ける。字下げした行は空白の後ろ)
+	static bool IsIncludeLine(std::string_view rawLine);
 
 private:
 	// 読んだファイル 1 つ (同じパスは 1 回だけ読む)

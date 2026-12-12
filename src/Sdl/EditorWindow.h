@@ -5,11 +5,12 @@
 // フレームごとに別のコマンドバッファで描いて送る。ウィンドウのイベント (キー・マウス・閉じる操作) は
 // sys::PumpEvents がウィンドウの ID で振り分けて、ここ (Dear ImGui) に渡す (ゲームには渡さない)。
 // 閉じるボタンではウィンドウを閉じず、TakeEditorCloseRequest で知らせる (閉じるかどうかは呼ぶ側が決める)。
-// Dear ImGui の画面の中身 (ウィジェット) は BeginEditorFrame と EndEditorFrame の間でゲーム側 (Editor/ChartEditor) が作る。
+// Dear ImGui の画面の中身 (ウィジェット) は BeginEditorFrame と EndEditorFrame の間でゲーム側 (EditorUi/ChartEditor) が作る。
 //
 // TMG_EDITOR (CMake の TMG_EDITOR) が無いビルドでは開けない (OpenEditorWindow が false)。
 
 #include <cstdint>
+#include <span>
 #include <string>
 
 namespace tmg::ui {
@@ -73,10 +74,10 @@ int EditorWindowGeneration();
 // 見つからない・開けなければ既定のフォントにして false。result: 使うことにしたファイル (既定のフォントなら空)
 bool SetEditorFont(const std::string& spec, float size, std::string& result);
 
-// エディターの画面に出す画像 (RGBA8。rgba は幅 × 高さ。1 画素が 0xAABBGGRR) を作って、すぐ GPU に送る。
+// エディターの画面に出す画像 (RGBA8。rgba は幅 × 高さ (足りなければ作らない)。1 画素が 0xAABBGGRR) を作って、すぐ GPU に送る。
 // 返すのは Dear ImGui の ImTextureID (ImGui::Image・ImDrawList::AddImage に渡す)。作れなければ 0。
 // 開いている間だけ使える (閉じるとすべて捨てる。EditorWindowGeneration が変わる)
-std::uint64_t CreateEditorTexture(int width, int height, const std::uint32_t* rgba);
+std::uint64_t CreateEditorTexture(int width, int height, std::span<const std::uint32_t> rgba);
 // 作った画像を捨てる (GPU が使い終わってから解放される)。0 や、もう捨てたものなら何もしない
 void DestroyEditorTexture(std::uint64_t texture);
 

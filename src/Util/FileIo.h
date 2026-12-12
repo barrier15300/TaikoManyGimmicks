@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "Platform.h"
+#include "PlatformBase.h"
 
 namespace tmg {
 
@@ -13,6 +13,9 @@ public:
 	// bytes を temp に書いてから target に置き換える (途中で失敗しても target を壊さない)。
 	// どこで失敗しても temp は消して false を返す
 	static bool WriteFileAtomic(const std::filesystem::path& target, std::string_view bytes, const std::filesystem::path& temp);
+	// あるフォルダからの相対パスとして使ってよいか (空・絶対パス・. や .. を含むもの・: を含むもの (ドライブ・NTFS のストリーム) はだめ)。
+	// 外から来たパス (パッケージの中の名前など) が、そのフォルダの外を指さないように
+	static bool IsSafeRelative(const std::filesystem::path& path);
 };
 
 } // namespace tmg

@@ -1,5 +1,6 @@
 ﻿#include "Song/AudioFetcher.h"
 #include "Util/Encoding.h"
+#include "Util/ExternalTools.h"
 #include "Util/NumberParse.h"
 
 namespace tmg {
@@ -112,10 +113,14 @@ void AudioFetcher::Run(std::string url, std::string ytDlpPath, std::string ffmpe
 		outputTemplate.insert(at, "%"); // 出力の書式では "%%" が '%' (フォルダの名前の '%' を書式として読ませない)
 	}
 	outputTemplate += ".%(ext)s";
-	ChildProcess::Arguments command = { ytDlpPath.empty() ? std::string("yt-dlp") : ytDlpPath,
+	ChildProcess::Arguments command = { ExternalTools::Locate(ytDlpPath.empty() ? std::string("yt-dlp") : ytDlpPath),
 		"--no-playlist", "--newline", "--color", "never", "--encoding", "utf-8", "-f", "bestaudio/best",
 		"-x", "--audio-format", "vorbis", "-o", outputTemplate };
-	if (!ffmpegPath.empty()) { command.insert(command.end(), { "--ffmpeg-location", ffmpegPath }); }
+	std::string ffmpeg = ffmpegPath;
+	if (ffmpeg.empty()) {
+		if (const auto found = ExternalTools::Find("ffmpeg")) { ffmpeg = Encoding::FromPath(*found); }
+	}
+	if (!ffmpeg.empty()) { command.insert(command.end(), { "--ffmpeg-location", ffmpeg }); }
 	command.insert(command.end(), { "--", url });
 
 	ChildProcess process;
@@ -126,7 +131,7 @@ void AudioFetcher::Run(std::string url, std::string ytDlpPath, std::string ffmpe
 			return;
 		}
 		if (!process.Start(command)) {
-			message_ = lang.Tr("yt-dlp を起動できませんでした (config.json の YtDlpPath を確認してください)");
+			message_ = lang.Tr("yt-dlp を起動できませんでした (ゲームのフォルダの tools に置くか、config.json の YtDlpPath を確認してください)");
 			state_ = State::Failed;
 			return;
 		}

@@ -7,10 +7,11 @@
 
 namespace tmg {
 
-std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::string text, GameConfig config, const Skin& skin, const Localization& lang, std::optional<std::vector<Course>>* courses, const std::map<std::string, std::string>* texts) {
+std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::string text, const ChartReadOptions& options, const Localization& lang, std::optional<std::vector<Course>>* courses, const std::map<std::string, std::string>* texts) {
 	try {
 		const ChartFormat format = ChartFormatOf(Encoding::ToPath(path)).value_or(ChartFormat::Tmg);
-		auto source = ChartSource::LoadText(path, std::move(text), format, texts);
+		// (#INCLUDE は、演奏と同じく、パーサーがその行に来たときに読む。取り込むファイルの文も texts から)
+		auto source = ChartSource::LoadText(path, std::move(text), format, texts, ChartSource::Includes::Defer);
 		if (!source) { return source.Error(); }
 		auto info = ChartInfoReader().Read(*source);
 		if (!info) { return info.Error(); }
@@ -30,11 +31,11 @@ std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::str
 			chart.TMGChartFlag = format == ChartFormat::Tmg;
 			ChartResult<void> result;
 			if (format == ChartFormat::Tja) {
-				TjaChartParser parser(config, chart, 0);
+				TjaChartParser parser(options, chart, 0);
 				result = parser.Parse(*source, *info, course);
 			}
 			else {
-				TmgChartParser parser(config, skin, chart, 0, lang);
+				TmgChartParser parser(options, chart, 0, lang);
 				result = parser.Parse(*source, *info, course);
 			}
 			if (!result) { return result.Error(); }
@@ -46,10 +47,10 @@ std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::str
 	}
 }
 
-ChartResult<void> ChartLint::ParseCourse(const std::string& path, std::string text, GameConfig config, const Skin& skin, const Localization& lang, int course, ChartData& chart, unsigned int seed, const std::map<std::string, std::string>* texts) {
+ChartResult<void> ChartLint::ParseCourse(const std::string& path, std::string text, const ChartReadOptions& options, const Localization& lang, int course, ChartData& chart, unsigned int seed, const std::map<std::string, std::string>* texts) {
 	try {
 		const ChartFormat format = ChartFormatOf(Encoding::ToPath(path)).value_or(ChartFormat::Tmg);
-		auto source = ChartSource::LoadText(path, std::move(text), format, texts);
+		auto source = ChartSource::LoadText(path, std::move(text), format, texts, ChartSource::Includes::Defer);
 		if (!source) { return source.Error(); }
 		auto info = ChartInfoReader().Read(*source);
 		if (!info) { return info.Error(); }
@@ -62,10 +63,10 @@ ChartResult<void> ChartLint::ParseCourse(const std::string& path, std::string te
 		chart.TJAChartFlag = format == ChartFormat::Tja;
 		chart.TMGChartFlag = format == ChartFormat::Tmg;
 		if (format == ChartFormat::Tja) {
-			TjaChartParser parser(config, chart, seed);
+			TjaChartParser parser(options, chart, seed);
 			return parser.Parse(*source, *info, *selected);
 		}
-		TmgChartParser parser(config, skin, chart, seed, lang);
+		TmgChartParser parser(options, chart, seed, lang);
 		return parser.Parse(*source, *info, *selected);
 	}
 	catch (const std::exception& error) {

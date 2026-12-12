@@ -51,6 +51,7 @@ private:
 	std::vector<NoteSprite> plannedNotes_; // PlanNotes: このフレームに描くノーツ (奥から。使い回す)
 	bool gridDrawn_ = false;               // このフレームのグリッドを描いたか
 	double planSeconds_ = 0;               // PlanNotes でノーツを選ぶのにかかった時間 (デバッグ表示)
+	long long drawNotesNs_ = 0;            // このフレームに、スキンの要素から頼まれてノーツを描いた時間 (スキンの要素の時間から除く)
 	// 画面をほぼ不透明に覆う小節線 (あれば): それより奥のノーツ (plannedNotes_ の firstVisible_ より前) は、覆われない画面の端の帯だけに描く
 	std::optional<NoteRenderer::PixelRect> covered_;
 	size_t firstVisible_ = 0;

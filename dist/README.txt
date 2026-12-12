@@ -62,7 +62,7 @@ screen, open the "Display" page and set "Language", or press / and type: Languag
 
 - スキンに書いていた次の 2 つは、ゲームの設定に移りました。
   - SCROLLFIELDEXTENSION       → 設定「レーンの外にも描く」（ScrollFieldExtension）
-  - SKIN_PLAYING_HITNOTE の displayflag → 設定「叩いたノーツを飛ばす」（HitNoteDisplay）
+  - SKIN_PLAYING_HITNOTE の displayflag → 設定「隠すスキンの要素」で、flying_notes・soul_explosion を隠します
 
 - そのほかに、値の意味や既定の値が変わった設定があります。
   - RandomRate：0〜100（%）の小数になりました。
@@ -78,6 +78,7 @@ screen, open the "Display" page and set "Language", or press / and type: Languag
 - Direct3D 12 か Vulkan が使える GPU
 - 録画を使うときは ffmpeg（「10. 演奏データと録画」）
 - 譜面の WAVEURL: を使うときは yt-dlp
+  どちらも、ゲームのフォルダの tools に置けば（tools\ffmpeg.exe・tools\yt-dlp.exe）、設定に場所を書かなくても使います。
 
 ほかに入れておくもの（ランタイムや DLL）はありません。
 
@@ -89,10 +90,14 @@ screen, open the "Display" page and set "Language", or press / and type: Languag
 exe と同じフォルダに、次のものを置きます。
 
 - TaikoManyGimmicks.exe（前の版では TaikoManyGimmicks_Refactored.exe という名前でした）
-- Skins\      スキン（既定は Skins\Default。無いと画面に何も出ません）
+- Skins\      スキン（Skins\Default。無いと画面に何も出ません）
 - Songs\      譜面を置くところ（無ければ、起動したときに作ります）
 - Languages\  画面の言葉（ja.json・en.json）
 - Docs\       説明書（このファイルなど）
+- tools\       ゲームが使うほかのプログラムを置くところ
+  - tools\dxc\     スキンのシェーダー（….hlsl）を変換するもの（DirectX Shader Compiler。ライセンスの文も入っています）
+  - ffmpeg.exe・yt-dlp.exe を自分で入れるときも、ここに置けます（前の版では dxc は exe の隣の dxc\ にありました）
+- ReleaseFiles.txt  この版に入っているファイルの一覧（自動更新が使います）
 
 遊ぶと、次のものが自動でできます。
 
@@ -101,6 +106,8 @@ exe と同じフォルダに、次のものを置きます。
 - Replays\            演奏データ（.tmgreplay）
 - Recordings\         録画した動画
 - Cache\Audio\        WAVEURL: で取ってきた曲
+- Cache\Shaders\      スキンのシェーダーを変換したもの
+- Update\             自動更新でダウンロードしたもの・入れ替える前の版（Update\Previous）
 - SongLoadErrors.log  読めなかった譜面の一覧（読めない譜面が無ければ作りません）
 - TaikoManyGimmicks.log       本体のログ（起動のたびに書き直します。起動してから何をしたか・エラー・落ちた場所）
 - TaikoManyGimmicks.prev.log  前に起動したときのログ
@@ -121,6 +128,7 @@ Skins・Songs・config.json などを使います。譜面が 1 つも無いと�
 
 読めない譜面があった・設定に読めないところがあった、などの知らせは、画面の下に数秒出て消えます（ゲームは止まりません）。
 知らせをクリックすると、すぐに閉じます。マウスを乗せている間は消えません。
+押すと何かする知らせ（新しい版の知らせなど。文に「ここを押すと」と書いてあるもの）は、押すとそれをします（右上の × なら閉じるだけ）。
 全文は TaikoManyGimmicks.log にあります。
 知らせ・確かめのダイアログは、ゲームの画面の中に出ます。Enter（か Space）で選んでいるボタン、Esc で取り消し、
 ← → でボタンを選びます。マウスでも押せます。長い文は ↑ ↓ かホイールで送れます。出ている間、ゲームは止まります。
@@ -154,6 +162,21 @@ Songs フォルダの中に、曲ごとのフォルダを作って、譜面（.t
       TaikoManyGimmicks.exe 譜面のパス --record    オート演奏を動画に書き出す
       TaikoManyGimmicks.exe 譜面のパス --editor    譜面制作モードで開いて、譜面エディターも開く
 
+### 新しい版にする（自動更新）
+
+起動したときに、新しい版が出ていないかを GitHub（このゲームの Releases）で確かめます。出ていれば、画面の下に知らせが出ます。
+
+- 知らせを押すと、確かめのダイアログが出ます。OK を押すとダウンロードし、終わったら知らせます。
+- 入れ替えるのは、ゲームを終えるときです（開いているファイルは入れ替えられないため）。
+  準備ができたときの知らせを押すと、すぐにゲームを再起動して入れ替えます。
+- コマンド /Update でも更新できます（「7. コマンド」）。
+- Songs・config.json・演奏データ・録画と、自分で入れたスキン（Skins の、同梱していない名前のフォルダ）には触りません。
+  同梱のスキン（Default）は、新しい版のものに入れ替わります。書き換えて使うときは、別の名前のフォルダに写してください。
+- 入れ替える前のファイルは Update\Previous に残します（戻したいとき用。次に更新するときに消します）。
+- 入れ替えられなかったとき（ほかのアプリでファイルを開いていたなど）は、元に戻して前の版のままにし、次に起動したときに知らせます。
+- 確かめたくないときは、設定の「新しい版を確かめる」（CheckUpdates）を切ります。
+- ダウンロードには、Windows に入っている curl を使います（展開はゲームがします）。
+
 
 --------------------------------------------------------------------------------
 ## 4. 操作
@@ -173,8 +196,10 @@ Songs フォルダの中に、曲ごとのフォルダを作って、譜面（.t
     Shift+F3   当たり枠の表示の切り替え
     F4         グリッドの切り替え（譜面制作モード）
     F5         曲の一覧を読み直す
-    F6         スキンを読み直す（画面の大きさだけは、起動し直したときに変わります）
+    F6         スキンを読み直す（画面の大きさ（skinconfig.json の rx・ry）も変わります）
     F7         譜面エディターを開く
+    F8         config.json を読み直す（/ReloadConfig と同じ）
+    F11        フルスクリーンの切り替え（すぐに保存します）
     Shift+Tab  設定画面を開く（選曲画面で）
     /          コマンドの入力欄を開く（「7. コマンド」）
 
@@ -257,8 +282,11 @@ Shift・Ctrl との組み合わせも割り当てられます。
 - F1〜F4 などで切り替えた値と、コマンド（「7. コマンド」）で変えた値は、その場では保存されません。
   残したいときは /SaveConfig と打つか、設定画面で何か変えてください（そのとき、今の値を全部保存します）。
   例外として、コマンドで変えた EnvironmentMode・Language・スキンの設定（/SkinSetting）と、/Shortcut で変えた
-  ショートカットは、すぐに保存します（このときも、F1 などで切り替えた分を含めて、今の値を全部保存します）。
-- 起動し直したときに効く項目は、音を出す仕組み（AudioDriver）と、スキンの画面の大きさ（skinconfig.json の rx・ry）です。
+  ショートカットと、F11 で切り替えたフルスクリーンは、すぐに保存します（このときも、F1 などで切り替えた分を含めて、今の値を全部保存します）。
+- config.json を手で書き換えたときは、F8 か /ReloadConfig で読み直せます。変わった設定だけを反映します。
+  書き間違いがあれば、何も変えずに知らせます（演奏中に変えられない項目は、今の値のままにします）。
+- 起動し直したときに効く項目は、描画エンジン（RenderDriver）です。変えると画面の下に知らせが出て、
+  押すと（または /Restart で）、今の設定を保存してゲームを再起動します。
 
 ### 項目（かっこの中は config.json の名前と既定の値）
 
@@ -282,7 +310,9 @@ Shift・Ctrl との組み合わせも割り当てられます。
 - 曲の前の空白（SongBlankTime, 0）  ミリ秒
 - 曲のタイミング（SongOffset, 0）  ミリ秒
 - 曲の音量・効果音の音量（SongVolume 100 / SEVolume 100）  0〜100
-- 音を出す仕組み（AudioDriver, Auto）  wasapi・directsound などから選べます。起動し直すと効きます
+- 音を出す仕組み（AudioDriver, Auto）  wasapi・directsound などから選べます。変えるとすぐ、音の出力を開き直します
+- 音のバッファの大きさ（AudioBufferFrames, 0）  先に用意しておく音の長さ（フレーム数）。音がプツプツ途切れるときは大きくします。
+                                             0 なら自動（512。WSL では 2048）。変えるとすぐ効きます
 - 曲の位置合わせ（SongSyncThreshold, 10）  ミリ秒。曲の再生位置がこれ以上ずれたら合わせ直します（0 以下で合わせない）
 - 効果音も再生速度に（SEFollowPlaySpeed, true）  効果音の速さ（音の高さ）も、再生速度に合わせます
 - 譜面の音量指定（ChartHeaderSound, true）  譜面の SONGVOL:・SEVOL: を使うか
@@ -295,32 +325,43 @@ Shift・Ctrl との組み合わせも割り当てられます。
 - フレーム数で時刻を決める（FrameCountTimer, false）  ノーツの動きを、画面の更新の回数で決めます（前の名前 StableVSyncFlag）
 - ウィンドウの幅・高さ（WindowSizeWidth 1280 / WindowSizeHeight 720）
   ウィンドウの大きさは、ここで決めます（マウスでは変えられません）。絵は縦と横の比を保って広げます
+- フルスクリーン（Fullscreen, false）  画面いっぱいに映します（画面の解像度は変えません）。F11 でも切り替えられます
+- 描画エンジン（RenderDriver, Auto）  絵を描く仕組み。Windows は direct3d12・vulkan、Linux は vulkan から選べます。
+                                     Auto なら自動（Windows では direct3d12）。起動し直すと効きます（作れなければ Auto と同じ）
+- 設定画面の大きさ（ConfigGuiScale, 0）  設定画面の文字や枠の大きさ（倍）。0 なら画面の高さに合わせます（720 px で 1 倍）
 - コンソールのフォント（ConsoleFont, 空）  デバッグ表示・コマンドの欄の文字。空なら等幅のフォントを自動で選びます
 - 言語（Language, ja）  日本語（ja）・英語（en）。すぐに切り替わります
-- 叩いたノーツを飛ばす（HitNoteDisplay, true）
 - レーンの外にも描く（ScrollFieldExtension, true）
 - 描画範囲（DrawRangeWidth 800 / DrawRangeHeight 800）  画面の真ん中から ±この px の中のノーツを描きます
+  （px はスキンのエミュレート解像度（ふつうは 1280 × 720）のもので、画面の大きいスキンでは、その割合で広がります）
 
 スキン
-- スキン（SkinFolderName, Default）  Skins の中のフォルダから選びます。すぐにスキンを読み直します（画面の大きさだけは起動し直したとき）
+- スキン（SkinFolderName, Default）  Skins の中のフォルダから選びます。すぐにスキンを読み直します（画面の大きさも変わります）
+- 譜面が決めたスキンを使う（UseChartSkin, true）  譜面に SKIN: があれば、その譜面の間だけそのスキンにします（「8. 譜面」）
 - 隠すスキンの要素（HiddenSkinElements, 空）  今のスキンの要素（スコア・コンボ・音符の名前など）を、画面ごとに選んで隠せます。
                                             スキンごとに覚えます
-- その下に、今のスキンが持っている設定が並びます（Skins\Default なら「色」：1P（赤）・2P（青））。
+- その下に、今のスキンが持っている設定が並びます（Skins\Default なら「色」：1P（赤）・2P（青）と、
+  「飛ばすノーツの数」（128）：同時に魂へ飛んでいるノーツの数の上限。いっぱいのときに叩くと、一番古いものが消えて新しいものが飛びます。
+  飛ばしたくないときは、「隠すスキンの要素」で flying_notes・soul_explosion を隠します）。
   スキンごとに覚えます（config.json の SkinSettings）。変えると、すぐにスキンを読み直します
 
 録画（「10. 演奏データと録画」）
-- ffmpeg の場所（FfmpegPath, 空）  ffmpeg.exe か、それのあるフォルダ。空なら PATH から探します
+- ffmpeg の場所（FfmpegPath, 空）  ffmpeg.exe か、それのあるフォルダ。空なら tools\ffmpeg.exe、無ければ PATH から探します
 - 録画の保存先（RecordFolder, Recordings）
 - 録画のフレームレート（RecordFps, 60）
 - 録画中のプレビュー（RecordPreview, 1）  0 出さない / 1 控えめ（点滅を抑える） / 2 普通
 - 映像のエンコーダ・引数（RecordEncoder / RecordEncoderArgs, Auto）
 - 音声のエンコーダ・引数（RecordAudioEncoder aac / RecordAudioArgs -b:a 192k）
-- 録画の拡張子（RecordExtension, mp4）
+  エンコーダは ▼ で、この環境の ffmpeg と録画の拡張子で使えるものから選べます（選ぶと、引数をそのエンコーダのおすすめにします）
+- 録画の拡張子（RecordExtension, mp4）  動画の入れ物の形です。▼ で mp4・mkv・mov・webm から選べます（ほかの拡張子も書けます）
+  今のエンコーダを入れられない形には、▼ に「× … は入れられません」と出ます。選んだときも知らせます
+  （webm に入るのは AV1・VP9・VP8 と Opus・Vorbis だけ。mov には AV1・Opus・FLAC が入りません。mkv には何でも入ります）
 
 その他
 - グリッド（GridScreen, false）・デバッグ表示（DebugScreen, false）・当たり枠の表示（DebugBound, false）
 - カリングの確認（DebugCullCheck, false）  開発用。重くなります
-- yt-dlp の場所（YtDlpPath, yt-dlp）
+- yt-dlp の場所（YtDlpPath, yt-dlp）  名前だけなら tools\yt-dlp.exe、無ければ PATH から探します
+- 新しい版を確かめる（CheckUpdates, true）  起動したときに確かめます（「3. はじめかた」の「新しい版にする」）
 
 config.json は手で書き直しても構いません（// と /* */ のコメントが書けます）。
 読めないところがあった config.json は、書き直す前に config.json.bak に写しておきます。
@@ -334,11 +375,20 @@ config.json は手で書き直しても構いません（// と /* */ のコメ�
 - 画面に見えるものは、すべてスキンの Lua のファイルが描きます。skinconfig.json に、画面ごとに並べる Lua のファイルと、
   演奏に使う寸法（レーン・音符・小節線の大きさ）・効果音を書きます（UTF-8）。
   コンボや成績などの値を使った表示を、いくつでも足せます。書き方は SKIN_SCRIPT.md に、見本は Skins\Default にあります。
+- 入っているスキンは Skins\Default（1280 × 720）です。
 - 0.6.6α のスキン（skinconfig.ini）は読みません。Skins\Default を写して、画像を入れ替え、
   Elements の Lua の位置や大きさを書き直してください。
 - おかしな値があっても止まらず、起動したときに知らせます。F6 で読み直せます。
-- 設定画面の「隠すスキンの要素」で、要素（Lua のファイル）ごとに表示・非表示を切り替えられます（録画で表示を減らしたいときなど）。
+- 要素は、Lua のほかに WebAssembly（C++ などで書いた ….wasm）でも書けます（SKIN_SCRIPT.md の 8 章。見本は Skins\Default\Wasm）。
+- 描くものに、加算などの重ね方と、ぼかし・発光・影・縁取り・色調補正のエフェクトをかけられます。エフェクトは HLSL（カスタムシェーダー）でも書けます
+  （SKIN_SCRIPT.md の 4 章。見本は Skins\Default\Shaders）。HLSL は、ゲームが読むときに同梱の DXC（tools\dxc）で変換します
+  （変換したものは Cache\Shaders に残します）。
+- Skins\Default は、叩いたときの演出（爆発・判定文字・足した点・飛んでいく音符・魂ではじけるもの）と音符の名前を、
+  C++ で書いた要素（….wasm）で描きます。同じ動きの Lua 版も入れてあるので、位置などを書き換えるときは、
+  skinconfig.json の elems の ….wasm を ….lua に戻して、Lua のほうを書き換えてください。
+- 設定画面の「隠すスキンの要素」で、要素（Lua・WebAssembly のファイル）ごとに表示・非表示を切り替えられます（録画で表示を減らしたいときなど）。
 - スキンは、遊ぶ人が変えられる設定を持てます（skinconfig.json の Settings。設定画面の「スキン」のページに出ます）。
+- 譜面ごとにスキンを決められます（譜面のヘッダー SKIN:。スキンを譜面と一緒に配ることもできます。「8. 譜面」）。
 - Skins\Default は、レーンの下の音符の名前（ドン・カッ…）、50 コンボごとの吹き出し、連打の数、風船の残りの打数、
   ゴーゴータイムの始まりの光、結果画面のフルコンボの王冠も出します。スキンの設定「色」で 2P（青）にできます。
 
@@ -354,6 +404,8 @@ Tab で、コマンドの名前と値の候補を補えます。入力してい�
 - /設定の名前 値    設定を変えます（例: /AutoPlayFlag true、/Language en）。値を省くと、今の値と既定の値を出します
                      "" と書くと空にできます
 - /SaveConfig        今の設定とキー設定を config.json に保存します
+- /ReloadConfig      config.json を読み直して、変わった設定を反映します（F8 でも）
+- /Restart          今の設定を保存して、ゲームを再起動します（演奏中・読み込み中は、終わってから）
 - /SkinSetting 名前 値  スキンの設定を変えて、すぐに保存します（例: /SkinSetting color 2p）。/SkinSetting だけで一覧を出します
 - /Shortcut          ショートカットの一覧を出します
 - /Shortcut 名前 キー  ショートカットを割り当てます（例: /Shortcut AutoPlayFlag Shift+F1。外すときは none）
@@ -363,6 +415,8 @@ Tab で、コマンドの名前と値の候補を補えます。入力してい�
 - /Record auto       次に開く譜面を、オート演奏で動画に書き出します（/Record off でやめる）
 - /Editor            譜面エディターを開きます（譜面制作モードで譜面を開いているとき）
 - /MakeChart 名前 [tmg|tja]  選んでいるジャンルのフォルダに、ひな形の譜面を作って、譜面エディターで開きます
+- /Update [check | restart]  新しい版に更新します（省くと、新しい版があればダウンロード。check は確かめ直す。
+                             restart はダウンロードしてから、ゲームを再起動して入れ替える）
 - /barlinecount 数   譜面制作モードで止まっているとき、その小節へ移ります
 - /gridtype・/gridmode・/cgridbeat などのグリッドのコマンド  譜面制作モードのグリッドの形を変えます
 
@@ -381,6 +435,9 @@ Tab で、コマンドの名前と値の候補を補えます。入力してい�
   - DEMOSTART  選曲画面で試聴を始める位置（秒）
   - TOTAL      魂ゲージの増え方（%。100 で普通、200 で 2 倍）
   - WAVEURL    WAVE: のファイルが無いとき、この URL から曲を取ってきて使います（yt-dlp を使います。Cache\Audio に残します）
+  - SKIN       この譜面を遊ぶ間（読み込み・演奏・結果）だけ使うスキン。Skins の中のフォルダ名か、譜面のフォルダからの
+               スキンのフォルダのパス（スキンを譜面と一緒に配るとき。例 SKIN:MySkin・SKIN:../Skins/MySkin）。
+               見つからなければ今のスキンで遊びます（知らせが出ます）。設定 UseChartSkin を切ると使いません
 - BALLOON: と #BMSCROLL・#HBSCROLL は、書いたコースにだけ効きます（0.6.6α はほかのコースにも効いていました）。
 - BPM: が無い譜面は BPM 120 として読みます。
 - SUBTITLE: の頭に -- を付けると、演奏画面に出しません（++ で出す）。TITLE: の -- / ++ は .tmg だけで効きます。
@@ -400,6 +457,8 @@ TJAPlayer3 に近い命令が使えます。
 
 - #START・#END・#BPMCHANGE・#MEASURE・#SCROLL（実数と a+bi の複素数）・#DELAY・#BMSCROLL・#HBSCROLL
 - #BARLINEON・#BARLINEOFF・#GOGOSTART・#GOGOEND・#LYRIC・#SUDDEN・#JPOSSCROLL
+  #JPOSSCROLL の距離は 30+20i のような複素数でも書けます（虚部の分だけ縦にも動きます。正なら下）。向きを省くと 0 です。
+  #SUDDEN の秒には inf（無限）も書けます。
 - 譜面分岐：#BRANCHSTART（p 精度・r 連打・s スコア）・#N・#E・#M・#BRANCHEND・#SECTION・#LEVELHOLD
   スコアで決まる分岐（s）が効くようになりました（0.6.6α は効いていませんでした）。
 
@@ -413,6 +472,7 @@ TJAPlayer3 に近い命令が使えます。
 - Taikojiro    太鼓さん次郎（時刻を 1 ミリ秒単位に切り捨てる、#BPMCHANGE でのずれ、BMSCROLL の止まり方、
                #BPMCHANGE・#MEASURE は行の先頭 18 文字まで・#DELAY は 16 文字までしか読まない、など）
 - TJAPlayer    TJAPlayer3（複素数のスクロールの向き、#SUDDEN の出方、小節線の回り方、JPOSSCROLL の動きなど）
+- OpenTaiko    OpenTaiko（#SUDDEN の 0 の意味、小節線・連打への #SUDDEN の効き方、#JPOSSCROLL が重なったときの動き）
 - Taikodaijiro 太鼓さん大次郎（分岐の決め方、分岐のまとまりの重なり、判定枠を過ぎてから消える位置など）
 
 #### 0.6α より前の .tmg の命令が入った .tja
@@ -477,12 +537,13 @@ TJAPlayer3 に近い命令が使えます。
 ### 演奏データ
 
 - 最後まで演奏すると、その演奏を Replays\last.tmgreplay に残します。
+  叩いた打面と時刻のほかに、マウスの位置も残します（スキンがマウスの位置を使っていれば、書き出しでも同じに動きます）。
   途中で抜けた演奏・最初から最後までオートの演奏・譜面制作モードの演奏は残しません。
 - /SaveReplay 名前 で、名前を付けて残せます（last.tmgreplay は次の演奏で上書きされます）。
 
 ### 録画（動画に書き出す）
 
-ffmpeg が要ります。ffmpeg を入れて、設定の FfmpegPath に場所を書くか、PATH を通してください。
+ffmpeg が要ります。ffmpeg.exe をゲームのフォルダの tools に置くか、設定の FfmpegPath に場所を書くか、PATH を通してください。
 
 - /Record          最後の演奏を書き出す
 - /Record 名前      名前を付けて残した演奏を書き出す
@@ -523,7 +584,7 @@ ffmpeg が要ります。ffmpeg を入れて、設定の FfmpegPath に場所を
 - 譜面エディター
 - 演奏データと録画
 - 日本語と英語の切り替え
-- 再現する環境（太鼓さん次郎・TJAPlayer3・太鼓さん大次郎）
+- 再現する環境（太鼓さん次郎・TJAPlayer3・太鼓さん大次郎・OpenTaiko）
 - .tmg の変数・関数・新しい数式
 - ヘッダー DEMOSTART・TOTAL・WAVEURL・TMGVERSION
 - 高速入力（FastInput）：入力と判定を画面の更新とは別に全力で処理する方式

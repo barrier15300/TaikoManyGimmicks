@@ -19,6 +19,9 @@ namespace tmg {
 //   キーボード: ↑↓ 項目を選ぶ / ←→ 値を変える (Shift で ×10、Ctrl で ×0.1) / Enter 切り替え・入力・割り当て /
 //               Delete 既定値に戻す / BackSpace 割り当てを外す (キー) / Tab・Shift+Tab・PageUp・PageDown ページ / Esc 戻る
 //   マウス:     クリックで選ぶ・押す / ホイールで一覧を動かす / 右クリックで戻る (入力中・割り当て待ちは取り消し)
+//
+// 大きさ: 配置は「配置の px」(1280 × 720 の画面で読みやすい大きさ) で決め、描くときに倍率 (設定 ConfigGuiScale。0 なら画面の高さ / 720) を掛ける。
+// マウスの位置は倍率で割って配置の px にする。フォントは倍率を掛けた大きさで作る (文字をぼかさないため)
 class ConfigScene : public Scene {
 public:
 	explicit ConfigScene(GameContext& ctx);
@@ -119,6 +122,39 @@ private:
 	void SetStatus(std::string text, bool error);
 	void Back();
 
+	// ---- 大きさ (設定 ConfigGuiScale) ----
+	// 倍率を大きくしても、配置の画面がこれより狭くならないようにする (項目の値の欄・キーの枠が収まる大きさ)
+	static inline constexpr int MinLayoutWidth = 960;
+	static inline constexpr int MinLayoutHeight = 540;
+	double WantedScale() const;  // 今の設定と画面の大きさでの倍率
+	void UpdateScale();          // 倍率を決め直す (変わったらフォントを作り直す)
+	int LayoutWidth() const;     // 配置の px での画面の幅・高さ
+	int LayoutHeight() const;
+	int ToScreen(int v) const;   // 配置の px → 画面の px
+	int ToLayout(int px) const;  // 画面の px → 配置の px
+	int MouseX() const;          // マウスの位置 (配置の px)
+	int MouseY() const;
+	// 塗る・枠を描く・描く範囲を切る (配置の px で受け取って、倍率を掛ける)
+	void Fill(int x, int y, int w, int h, Color color) const;
+	void Frame(int x, int y, int w, int h, Color color) const;
+	void SetClip(int x1, int y1, int x2, int y2) const;
+	double scale_ = 1;           // 今の倍率
+	double fontScale_ = 0;       // フォントを作ったときの倍率 (0 ならまだ作っていない)
+
+	// 倍率に合わせて作るフォント。位置と幅は配置の px で受け渡す
+	class ScaledFont {
+	public:
+		// size・edge は配置の px (倍率を掛けて作る)。thick は Font::Create と同じ
+		void Create(int size, int thick, int edge, double scale);
+		bool IsValid() const { return font_.IsValid(); }
+		const Font& Raw() const { return font_; } // 画面の px で描くとき (文字入力欄)
+		int Width(const std::string& text) const;
+		void Draw(float x, float y, const std::string& text, Color color, Color edgeColor = 0) const;
+	private:
+		Font font_;
+		double scale_ = 1;
+	};
+
 	// ---- 配置 ----
 	Rect TabRect(int index) const;
 	Rect ListRect() const;
@@ -159,9 +195,9 @@ private:
 	void DrawButton(const Rect& rect, const std::string& text, bool hovered, bool enabled = true) const;
 	void DrawSettingValue(const RowParts& parts, const SettingInfo& info, bool selected) const;
 	// 幅に収まらない文字列は末尾を "…" にする
-	std::string Fit(const Font& font, const std::string& text, int width) const;
+	std::string Fit(const ScaledFont& font, const std::string& text, int width) const;
 	// 幅で折り返す (結果は同じ引数の間だけ覚えておく)
-	const std::vector<std::string>& Wrap(const Font& font, const std::string& text, int width) const;
+	const std::vector<std::string>& Wrap(const ScaledFont& font, const std::string& text, int width) const;
 
 	// キーの使われ方 (重なりの警告): key を割り当てている、自分以外の打面・ショートカットの名前
 	std::vector<std::string> OtherUsesOfPadKey(int key, DrumPad pad, int slot) const;
@@ -201,10 +237,10 @@ private:
 
 	KeyRepeat repeat_;          // 押し続けている矢印キー
 
-	Font titleFont_;            // 見出し
-	Font itemFont_;             // 項目の名前・値
-	Font textFont_;             // 説明
-	Font smallFont_;            // 設定の名前・案内
+	ScaledFont titleFont_;      // 見出し
+	ScaledFont itemFont_;       // 項目の名前・値
+	ScaledFont textFont_;       // 説明
+	ScaledFont smallFont_;      // 設定の名前・案内
 
 	// Wrap の結果 (描画のたびに測り直さない)
 	mutable std::string wrapText_;

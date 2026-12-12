@@ -1,5 +1,7 @@
 #include "Script/SkinElements.h"
 #include "App/GameContext.h"
+#include "Core/Dialog.h"
+#include "Script/SkinDraw.h"
 #include "Util/Encoding.h"
 #include "Util/FileIo.h"
 
@@ -29,6 +31,7 @@ SceneId SceneOf(SkinScreen screen) {
 std::string FirstLine(const std::string& text) { return text.substr(0, text.find('\n')); }
 
 bool IsScript(std::string_view name) { return name.ends_with(".lua"); }
+bool IsWasm(std::string_view name) { return name.ends_with(".wasm"); }
 
 } // namespace
 
@@ -67,13 +70,13 @@ void SkinElements::LoadScreen(SkinScreen id, std::vector<std::string>& problems)
 		return;
 	}
 	for (const std::string& name : *names) {
-		if (!IsScript(name)) {
-			problems.push_back(ctx_.lang.Format("{0} の {1}: 「{2}」は使えません (Lua のファイル (….lua) を並べてください)", ctx_.skin.ConfigPath(), std::string(Skin::ScreenName(id)) + ".elems", name));
+		if (!IsScript(name) && !IsWasm(name)) {
+			problems.push_back(ctx_.lang.Format("{0} の {1}: 「{2}」は使えません (Lua のファイル (….lua) か WebAssembly (….wasm) を並べてください)", ctx_.skin.ConfigPath(), std::string(Skin::ScreenName(id)) + ".elems", name));
 			continue;
 		}
 		Element element;
 		element.name = name;
-		if (LoadScript(element, problems)) { screens_[(size_t)id].push_back(std::move(element)); }
+		if (IsWasm(name) ? LoadWasm(element, problems) : LoadScript(element, problems)) { screens_[(size_t)id].push_back(std::move(element)); }
 	}
 }
 
@@ -114,6 +117,69 @@ bool SkinElements::LoadScript(Element& element, std::vector<std::string>& proble
 	return false;
 }
 
+bool SkinElements::LoadWasm(Element& element, std::vector<std::string>& problems) {
+	const std::optional<std::string> path = ResolvePath(element.name);
+	if (!path) {
+		problems.push_back(ctx_.lang.Format("「{0}」は使えません (スキンのフォルダの中のパスを / で区切って書いてください)", element.name));
+		return false;
+	}
+	std::optional<std::string> bytes = FileIo::ReadFileBytes(Encoding::ToPath(*path));
+	if (!bytes) {
+		problems.push_back(ctx_.lang.Format("スキンの「{0}」を読めませんでした", element.name));
+		return false;
+	}
+	if (wasm_ == nullptr) { wasm_ = std::make_unique<WasmRuntime>(); }
+	if (!wasm_->IsValid()) {
+		problems.push_back(element.name + ": " + ctx_.lang.Tr("WebAssembly を動かす準備ができませんでした"));
+		return false;
+	}
+	element.wasm = WasmElement::Load(*wasm_, *this, element.name, std::span(reinterpret_cast<const std::uint8_t*>(bytes->data()), bytes->size()), problems);
+	return element.wasm != nullptr;
+}
+
+void SkinElements::ReportError(const std::string& where, const std::string& error) {
+	WriteLog(where + ": " + error);
+	message_ = ctx_.lang.Format("スキンの要素のエラー ({0}): {1}", where, FirstLine(error));
+}
+
+void SkinElements::CallStart(Element& element) {
+	std::string error;
+	if (element.wasm == nullptr) { Call(element, element.functions.start, "start"); }
+	else if (!element.wasm->Start(error)) { ReportError(element.name + " start", error); }
+}
+
+void SkinElements::CallUpdate(Element& element) {
+	std::string error;
+	if (element.wasm == nullptr) {
+		Call(element, element.functions.update, "update", [&](lua_State* L) {
+			lua_pushnumber(L, source_.delta);
+			return 1;
+		});
+	}
+	else if (!element.wasm->Update(source_.delta, error)) { ReportError(element.name + " update", error); }
+}
+
+void SkinElements::CallHit(Element& element, const HitRecord& hit) {
+	std::string error;
+	if (element.wasm == nullptr) {
+		Call(element, element.functions.hit, "hit", [&](lua_State* L) {
+			lua_pushlightuserdata(L, const_cast<HitRecord*>(&hit)); // (読むだけ)
+			return 1;
+		}, &ScriptApi::CallHit);
+	}
+	else if (!element.wasm->Hit(hit, error)) { ReportError(element.name + " hit", error); }
+}
+
+void SkinElements::CallDraw(Element& element) {
+	std::string error;
+	if (element.wasm == nullptr) { Call(element, element.functions.draw, "draw"); }
+	else if (!element.wasm->Draw(error)) { ReportError(element.name + " draw", error); }
+}
+
+bool SkinElements::HasDraw(const Element& element) {
+	return element.wasm != nullptr ? element.wasm->Has(WasmElement::Export::Draw) : element.functions.draw.has_value();
+}
+
 std::optional<std::string> SkinElements::ResolvePath(std::string_view relative) const {
 	// フォルダの外へ出られる書き方 (絶対パス・ドライブ・..) を断る
 	if (relative.empty() || relative.find_first_of(std::string_view("\\:\0", 3)) != std::string_view::npos) { return std::nullopt; }
@@ -140,9 +206,7 @@ void SkinElements::Call(Element& element, std::optional<int>& function, const ch
 	// エラーになった関数だけを外す (毎フレーム同じエラーを出し続けないように。スキンを読み直すと戻る)
 	luaL_unref(L, LUA_REGISTRYINDEX, *function);
 	function.reset();
-	const std::string where = element.name + " " + what;
-	WriteLog(where + ": " + error);
-	message_ = ctx_.lang.Format("スキンの要素のエラー ({0}): {1}", where, FirstLine(error));
+	ReportError(element.name + " " + what, error);
 }
 
 void SkinElements::Call(Element& element, std::optional<int>& function, const char* what) {
@@ -156,12 +220,7 @@ void SkinElements::CallHits(Screen& screen) {
 	const size_t fresh = (size_t)(std::min)(count - seenHits_, (std::uint64_t)hits.Size());
 	seenHits_ = count;
 	for (size_t i = hits.Size() - fresh; i < hits.Size(); ++i) {
-		for (Element& element : screen) {
-			Call(element, element.functions.hit, "hit", [&](lua_State* L) {
-				lua_pushlightuserdata(L, const_cast<HitRecord*>(&hits[i])); // (読むだけ)
-				return 1;
-			}, &ScriptApi::CallHit);
-		}
+		for (Element& element : screen) { CallHit(element, hits[i]); }
 	}
 }
 
@@ -185,14 +244,9 @@ void SkinElements::BeginFrame(SkinScreen id) {
 		overlayNow_ = source.now;
 		source_ = source;
 		if (shown) {
-			for (Element& element : screen) { Call(element, element.functions.start, "start"); }
+			for (Element& element : screen) { CallStart(element); }
 		}
-		for (Element& element : screen) {
-			Call(element, element.functions.update, "update", [&](lua_State* L) {
-				lua_pushnumber(L, source_.delta);
-				return 1;
-			});
-		}
+		for (Element& element : screen) { CallUpdate(element); }
 		return;
 	}
 	// (重ねて描く画面を、前のフレームで描かなかった: 閉じた)
@@ -221,29 +275,30 @@ void SkinElements::BeginFrame(SkinScreen id) {
 
 	if (entered) {
 		// 乱数の並びを譜面の種から決める (同じ演奏データの書き出しで、同じ絵になるように)
-		lua_State* L = state_->Get();
-		std::string ignored;
-		lua_pushcfunction(L, &ScriptApi::SeedRandom);
-		lua_pushinteger(L, id == SkinScreen::Playing ? (lua_Integer)ctx_.session.chart.ParseSeed : (lua_Integer)sys::NowNs());
-		state_->Call(1, 0, ScriptState::CallBudget, ignored);
+		const long long seed = id == SkinScreen::Playing ? (long long)ctx_.session.chart.ParseSeed : sys::NowNs();
+		if (state_ != nullptr) {
+			lua_State* L = state_->Get();
+			std::string ignored;
+			lua_pushcfunction(L, &ScriptApi::SeedRandom);
+			lua_pushinteger(L, (lua_Integer)seed);
+			state_->Call(1, 0, ScriptState::CallBudget, ignored);
+		}
+		for (Element& element : screen) {
+			if (element.wasm != nullptr) { element.wasm->Seed((std::uint64_t)seed); }
+		}
 		seenHits_ = ctx_.session.hits.Count();
 	}
 	if (entered) {
-		for (Element& element : screen) { Call(element, element.functions.start, "start"); }
+		for (Element& element : screen) { CallStart(element); }
 	}
 	if (id == SkinScreen::Playing) { CallHits(screen); }
-	for (Element& element : screen) {
-		Call(element, element.functions.update, "update", [&](lua_State* L) {
-			lua_pushnumber(L, source_.delta);
-			return 1;
-		});
-	}
+	for (Element& element : screen) { CallUpdate(element); }
 }
 
 void SkinElements::Draw(SkinScreen id, const ScreenView& view) {
 	Screen& screen = screens_[(size_t)id];
 	clickAreas_.clear();
-	if (state_ == nullptr || screen.empty()) {
+	if (screen.empty()) {
 		if (id == SkinScreen::Pause) { overlayShown_ = overlayDrawn_ = true; }
 		else { screen_ = id; }
 		return;
@@ -252,13 +307,15 @@ void SkinElements::Draw(SkinScreen id, const ScreenView& view) {
 	BeginFrame(id);
 	RefreshHidden();
 	for (Element& element : screen) {
-		if (!element.functions.draw || element.hidden) { continue; }
+		if (!HasDraw(element) || element.hidden) { continue; }
 		// (次の要素や本体の描き方に影響しないように、描く設定は元に戻す)
 		const gfx::StateScope keep;
-		ScriptApi::ResetDrawState();
+		SkinDraw::ResetState();
 		drawing_ = true;
-		Call(element, element.functions.draw, "draw");
+		CallDraw(element);
 		drawing_ = false;
+		// (閉じていないレイヤー (end_layer を忘れた・途中でエラーになった) は、ここで閉じる)
+		while (SkinDraw::EndLayer(*this)) {}
 	}
 	view_ = nullptr;
 	source_.loading = nullptr; // (読み込み画面の値は、その画面の Draw の間だけ生きている。後で読み直し (load) から読まれないように)
@@ -279,8 +336,15 @@ void SkinElements::DrawNotes(const NoteLook& look) {
 	noteLook_ = look;
 	if (view_ == nullptr || !view_->drawNotes) { return; }
 	const gfx::StateScope keep;
-	ScriptApi::ResetDrawState();
+	SkinDraw::ResetState();
 	view_->drawNotes(look);
+}
+
+bool SkinElements::SetMouse(double x, double y) {
+	// (録画の書き出し中は、遊ぶ人のマウスを動かさない)
+	if (ctx_.skin.SeLogOf() != nullptr || !input::SetMousePosition(x, y)) { return false; }
+	ctx_.mouse.RefreshPosition(); // (この後の game.mouse_x・mouse_y が、動かした位置になるように)
+	return true;
 }
 
 std::optional<ClickArea> SkinElements::ClickAreaAt(SkinScreen screen, double x, double y) const {

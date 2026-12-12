@@ -141,9 +141,8 @@ private:
 	stb_vorbis* vorbis_ = nullptr;
 };
 
-bool StartsWith(const std::vector<unsigned char>& bytes, const char* magic) {
-	const size_t n = std::strlen(magic);
-	return bytes.size() >= n && std::memcmp(bytes.data(), magic, n) == 0;
+bool StartsWith(const std::vector<unsigned char>& bytes, std::string_view magic) {
+	return bytes.size() >= magic.size() && std::equal(magic.begin(), magic.end(), bytes.begin(), [](char a, unsigned char b) { return (unsigned char)a == b; });
 }
 
 template<class T>
@@ -215,6 +214,8 @@ struct Voice {
 	bool playing = false;
 	bool loop = false;
 	double position = 0; // 元のデータでのフレーム位置 (ストリーミングでは通しのフレーム番号)
+	float gain = 1;      // この声だけの音量の倍率 (Sound::PlayVoice。SoundObject::gain に掛ける)
+	double speed = 1;    // この声だけの速さの倍率 (Sound::PlayVoice。周波数に掛ける)
 };
 
 } // namespace
@@ -396,9 +397,10 @@ void MixData(SoundObject& sound, float* out, int frames) {
 			const long long next = index + 1 < data.frames ? index + 1 : (voice.loop ? 0 : index);
 			const float* a = &data.samples[(size_t)index * 2];
 			const float* b = &data.samples[(size_t)next * 2];
-			out[i * 2] += (a[0] + (b[0] - a[0]) * frac) * sound.gain;
-			out[i * 2 + 1] += (a[1] + (b[1] - a[1]) * frac) * sound.gain;
-			voice.position += step;
+			const float gain = sound.gain * voice.gain;
+			out[i * 2] += (a[0] + (b[0] - a[0]) * frac) * gain;
+			out[i * 2 + 1] += (a[1] + (b[1] - a[1]) * frac) * gain;
+			voice.position += step * voice.speed;
 		}
 	}
 }
@@ -481,12 +483,16 @@ bool AudioInit() {
 	return true;
 }
 
+void AudioCloseOutput() {
+	Mixer& m = M();
+	if (m.output == nullptr) { return; }
+	SDL_DestroyAudioStream(m.output); // (オーディオのスレッドが止まってから戻る)
+	m.output = nullptr;
+}
+
 void AudioShutdown() {
 	Mixer& m = M();
-	if (m.output != nullptr) {
-		SDL_DestroyAudioStream(m.output); // (オーディオのスレッドが止まってから戻る)
-		m.output = nullptr;
-	}
+	AudioCloseOutput();
 	std::vector<std::shared_ptr<SoundObject>> sounds;
 	{
 		std::lock_guard<std::mutex> lock(m.mutex);
@@ -612,10 +618,29 @@ void Sound::PlayBack(bool fromTop) const {
 		SeekLocked(sound, *voice, 0);
 	}
 	voice->loop = false;
+	voice->gain = 1;
+	voice->speed = 1;
 	if (sound.stream) {
 		std::lock_guard<std::mutex> streamLock(sound.stream->mutex);
 		sound.stream->loop = false;
 	}
+	voice->playing = true;
+}
+
+void Sound::PlayVoice(int volume255, double speed, bool loop) const {
+	if (!object_ || object_->loadState != 0 || object_->stream) { return; }
+	std::lock_guard<std::mutex> lock(M().mutex);
+	SoundObject& sound = *object_;
+	Voice* voice = &sound.voices[(size_t)sound.current];
+	// 鳴っていれば次の声で鳴らす (PlayBack と同じ)
+	if (voice->playing && sound.voices.size() > 1) {
+		sound.current = (sound.current + 1) % (int)sound.voices.size();
+		voice = &sound.voices[(size_t)sound.current];
+	}
+	voice->position = 0;
+	voice->loop = loop;
+	voice->gain = GainOf(volume255);
+	voice->speed = speed > 0 && std::isfinite(speed) ? speed : 1;
 	voice->playing = true;
 }
 
@@ -644,6 +669,8 @@ void Sound::PlayLoop(double startSeconds) const {
 		voice.position = sound.data ? (double)startFrame(sound.data->rate, sound.data->frames) : 0;
 	}
 	voice.loop = true;
+	voice.gain = 1;
+	voice.speed = 1;
 	voice.playing = true;
 }
 

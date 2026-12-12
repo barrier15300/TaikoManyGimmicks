@@ -6,6 +6,7 @@
 
 namespace tmg {
 
+class ChartData;
 class Localization;
 
 // 譜面エディター: 音符・小節線のトランスフォーム (位置・向き・大きさ・見え方。譜面の命令にする前の値)
@@ -48,9 +49,10 @@ public:
 	double jposX = 0, jposY = 0;
 	bool jposDefault = false;
 
-	// 読み込んだ譜面の音符 notes[index] の値 (.tja はスクロール・SUDDEN・JPOSSCROLL・小節線を出すかだけ)。barlines: 譜面の小節線 (小節線を出すか)
-	static NoteTransform Of(const std::vector<TMGNoteData>& notes, size_t index, const std::vector<BarlineData>& barlines);
-	static NoteTransform Of(const std::vector<TJANoteData>& notes, size_t index, const std::vector<BarlineData>& barlines);
+	// 読み込んだ譜面 chart の音符 notes[index] (notes は chart のノーツの配列) の値 (.tja はスクロール・SUDDEN・JPOSSCROLL・小節線を出すかだけ)。
+	// chart からは、小節線 (小節線を出すか) と #NOTESPAWN を読む
+	static NoteTransform Of(const std::vector<TMGNoteData>& notes, size_t index, const ChartData& chart);
+	static NoteTransform Of(const std::vector<TJANoteData>& notes, size_t index, const ChartData& chart);
 	// seconds 秒後の音符から見た値 (#NOTESPAWN の出る・消えるは、命令のあった音符の時刻で決まるので、後ろの音符からは秒数が増える)
 	NoteTransform SeenLater(double seconds) const;
 	// 続いていく値か (#JPOSSCROLL は命令のあった音符だけのもの。後ろの音符を元の値に戻すときに見る)
@@ -127,9 +129,9 @@ public:
 	double polarDiv = 360;
 	PolarSeries polarSeries;       //   その半径と角度
 
-	// notes[index] が #GRADATION(Start) の音符なら読む。base: 変わらないまとまりの値 (その音符の値)。
+	// 譜面 chart の音符 chart.TMGNoteDatas[index] が #GRADATION(Start) の音符なら読む。base: 変わらないまとまりの値 (その音符の値)。
 	// addScroll: 設定の AddSCROLL (スクロールの実部は、読み込んだ音符の値と同じく、これを掛けた値にする)
-	static GradationRead Of(const std::vector<TMGNoteData>& notes, size_t index, const NoteTransform& base, double addScroll = 1);
+	static GradationRead Of(const ChartData& chart, size_t index, const NoteTransform& base, double addScroll = 1);
 };
 
 // トランスフォームを譜面の命令にする

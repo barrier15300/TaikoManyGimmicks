@@ -2,10 +2,12 @@
 #include "Util/Localization.h"
 #include "App/SettingActions.h"
 #include "Core/Clock.h"
+#include "Record/RecordContainers.h"
 #include "Sdl/System.h"
 #include "Util/Encoding.h"
 #include <filesystem>
 #include "Util/NumberParse.h"
+#include "Util/Text.h"
 
 namespace tmg {
 
@@ -58,9 +60,6 @@ int DecimalsOf(double value, int max) {
 	return digits;
 }
 
-void Fill(int x, int y, int w, int h, unsigned int color) { gfx::DrawBox(x, y, x + w, y + h, color); }
-void Frame(int x, int y, int w, int h, unsigned int color) { gfx::DrawBox(x, y, x + w, y + h, color, false); }
-
 } // namespace
 
 ConfigScene::ConfigScene(GameContext& ctx) : ctx_(ctx) {
@@ -94,21 +93,16 @@ ConfigScene::ConfigScene(GameContext& ctx) : ctx_(ctx) {
 }
 
 void ConfigScene::OnEnter() {
-	// フォントは sys::Initialize の後に作る (最初に入ったとき)
-	if (!itemFont_.IsValid()) {
-		titleFont_ = Font::Create("", 28, 6, 1);
-		itemFont_ = Font::Create("", 20, 5, 1);
-		textFont_ = Font::Create("", 16, 4, 1);
-		smallFont_ = Font::Create("", 14, 4, 1);
-	}
+	UpdateScale(); // (フォントは sys::Initialize の後に作る: 最初に入ったとき)
 	editing_ = false;
 	capture_.reset();
 	dropdown_.reset();
 	RefreshSkinItems();
 	if (const char* test = std::getenv("TMG_TEST_CONFIG")) {
 		// (テスト: "ページ[,行[,1]]"。行を選び、3 つ目が 1 ならその行のプルダウンを開く)
-		int page = 0, row = 0, open = 0;
-		std::sscanf(test, "%d,%d,%d", &page, &row, &open);
+		const std::vector<std::string> parts = Text::Split(test, ',');
+		auto part = [&parts](size_t i) { return i < parts.size() ? NumberParse::Leading<int>(parts[i]) : 0; };
+		const int page = part(0), row = part(1), open = part(2);
 		SwitchPage(std::clamp(page, 0, (int)pages_.size() - 1));
 		Page& current = CurrentPage();
 		if (current.kind == PageKind::Settings && !current.items.empty()) {
@@ -185,6 +179,7 @@ std::string ConfigScene::DescriptionOf(const SettingInfo& info) const {
 std::string ConfigScene::NameOf(const SettingInfo& info) const { return info.IsSkinSetting() ? "settings." + info.name : info.name; }
 
 void ConfigScene::Update() {
+	UpdateScale();
 	AnimateScroll();
 	RefreshSkinItems();
 	if (std::string picked; sys::TakePickedFolder(picked) && pickingFor_ != nullptr) {
@@ -263,7 +258,7 @@ void ConfigScene::UpdateMouse() {
 				for (int r = 0; r < (int)KeyConfig::Pads.size(); ++r) {
 					const DrumPad pad = KeyConfig::Pads[r];
 					for (int s = 0; s < (int)ctx_.keys.Keys(pad).size(); ++s) {
-						if (!KeyCellRect(r, s).Contains(click.x, click.y)) { continue; }
+						if (!KeyCellRect(r, s).Contains(ToLayout(click.x), ToLayout(click.y))) { continue; }
 						page.cursor = r;
 						keySlot_ = s;
 						ClearSelectedKey();
@@ -275,7 +270,7 @@ void ConfigScene::UpdateMouse() {
 			return;
 		}
 		if ((click.button & Mouse::Left) == 0) { continue; }
-		const int x = click.x, y = click.y;
+		const int x = ToLayout(click.x), y = ToLayout(click.y);
 		for (int i = 0; i < (int)pages_.size(); ++i) {
 			if (TabRect(i).Contains(x, y)) {
 				SwitchPage(i);
@@ -352,7 +347,7 @@ void ConfigScene::UpdateEditing() {
 			const Page& page = CurrentPage();
 			const int v = page.cursor - page.scroll;
 			const RowParts parts = PartsOf(v, editInfo_, false);
-			if (!parts.box.Contains(click.x, click.y)) { state = TextInput::Status::Accepted; }
+			if (!parts.box.Contains(ToLayout(click.x), ToLayout(click.y))) { state = TextInput::Status::Accepted; }
 		}
 	}
 	if (state == TextInput::Status::Editing) { return; } // 入力中
@@ -594,7 +589,42 @@ std::vector<ConfigScene::ListItem> ConfigScene::ListItems(const SettingInfo& inf
 			items.push_back({ name, name + "   " + (candidate != nullptr ? ctx_.lang.Tr(candidate->label) : std::string()) });
 		}
 		if (!probed.done) { items.push_back({ "", ctx_.lang.Tr("使えるエンコーダを調べています…"), false }); }
-		else if (!probed.ffmpegFound) { items.push_back({ "", ctx_.lang.Tr("ffmpeg を起動できません (FfmpegPath を確かめてください)"), false }); }
+		else if (!probed.ffmpegFound) { items.push_back({ "", ctx_.lang.Tr("ffmpeg を起動できません (tools に置くか、FfmpegPath を確かめてください)"), false }); }
+		break;
+	}
+	case SettingList::AudioEncoders: {
+		// 使えるもの (この環境の ffmpeg に入っていて、録画の拡張子の入れ物に入れられるもの)。入れ物に入らないものは、選べない行で出す
+		const AudioEncoders::Result audio = ctx_.audioEncoders.Snapshot();
+		for (size_t i = 0; i < audio.states.size() && i < AudioEncoders::Candidates.size(); ++i) {
+			const AudioEncoders::Candidate& candidate = AudioEncoders::Candidates[i];
+			const std::string label = std::string(candidate.name) + "   " + ctx_.lang.Tr(candidate.label);
+			if (audio.states[i] == AudioEncoders::State::Usable) { items.push_back({ std::string(candidate.name), label }); }
+			else if (audio.states[i] == AudioEncoders::State::NoContainer) {
+				items.push_back({ "", label + "   " + ctx_.lang.Format("(.{0} の録画には入れられません)", audio.extension), false });
+			}
+		}
+		if (!audio.done) { items.push_back({ "", ctx_.lang.Tr("使えるエンコーダを調べています…"), false }); }
+		else if (!audio.ffmpegFound) { items.push_back({ "", ctx_.lang.Tr("ffmpeg を起動できません (tools に置くか、FfmpegPath を確かめてください)"), false }); }
+		break;
+	}
+	case SettingList::RecordContainers: {
+		// 入れ物と、今の映像・音声のエンコーダを入れられないと分かっていれば、そのこと (選べる: 入れ物を先に選んでから、エンコーダを選び直せるように)
+		const std::string video = VideoEncoders::PeekEncoder(ctx_.config, probed);
+		const std::string audio = AudioEncoders::NameOf(ctx_.config.RecordAudioEncoder);
+		for (const RecordContainers::Candidate& candidate : RecordContainers::Candidates) {
+			// (入れられないものがあれば、説明の代わりにそれを出す: 行に収まるように)
+			std::string rejected;
+			for (const std::string& name : RecordContainers::Rejected(candidate.extension, video, audio)) { rejected += (rejected.empty() ? "" : "・") + name; }
+			items.push_back({ std::string(candidate.extension), std::string(candidate.extension) + "   " +
+				(rejected.empty() ? ctx_.lang.Tr(candidate.label) : ctx_.lang.Format("× {0} は入れられません", rejected)) });
+		}
+		break;
+	}
+	case SettingList::AudioEncoderArgs: {
+		// 今のエンコーダのおすすめ (おすすめが無いものは「渡さない」)
+		const std::string encoder = AudioEncoders::NameOf(ctx_.config.RecordAudioEncoder);
+		const std::string recommended(AudioEncoders::RecommendedArgs(encoder));
+		items.push_back({ recommended, (recommended.empty() ? ctx_.lang.Tr("(渡さない)") : recommended) + "   " + ctx_.lang.Format("{0} のおすすめ", encoder) });
 		break;
 	}
 	case SettingList::Folders: {
@@ -613,6 +643,11 @@ std::vector<ConfigScene::ListItem> ConfigScene::ListItems(const SettingInfo& inf
 		// (直接入力は無し: この環境で選べるものだけ。Auto は今使っているもの)
 		items.push_back({ "Auto", "Auto   " + ctx_.lang.Format("(今は {0})", sys::CurrentAudioDriver().empty() ? ctx_.lang.Tr("音を出せていません") : sys::CurrentAudioDriver()) });
 		for (const std::string& driver : sys::AudioDrivers()) { items.push_back({ driver, driver }); }
+		return items;
+	case SettingList::RenderDrivers:
+		// (直接入力は無し: この環境で選べるものだけ。Auto は今使っているもの)
+		items.push_back({ "Auto", "Auto   " + ctx_.lang.Format("(今は {0})", gfx::DriverName()) });
+		for (const std::string& driver : sys::RenderDrivers()) { items.push_back({ driver, driver }); }
 		return items;
 	case SettingList::Languages:
 		// (直接入力は無し: Languages フォルダにあるものだけ)
@@ -659,6 +694,9 @@ void ConfigScene::OpenDropdown(const SettingInfo& info, const Rect& anchor) {
 	}
 	if (info.list == SettingList::VideoEncoders || info.list == SettingList::VideoEncoderArgs) {
 		ctx_.encoders.Probe(ctx_.config.FfmpegPath); // 初めてなら裏で調べ始める (1 秒ほど)
+	}
+	if (info.list == SettingList::AudioEncoders) {
+		ctx_.audioEncoders.Probe(ctx_.config.FfmpegPath, ctx_.config.RecordExtension); // 初めてか、拡張子を変えたなら裏で調べ始める (0.2 秒ほど)
 	}
 	Dropdown dropdown;
 	dropdown.info = &info;
@@ -743,6 +781,16 @@ void ConfigScene::ChooseListItem(const SettingInfo& info, const ListItem& item) 
 			SetStatus(message + ctx_.lang.Tr("。引数は Auto (おすすめ) に戻しました"), statusError_);
 		}
 	}
+	// 音声のエンコーダを選び直したら、引数をそのエンコーダのおすすめにする (-b:a は FLAC・PCM には要らないなど、エンコーダごとに違うため)
+	if (info.list == SettingList::AudioEncoders && before != ctx_.config.ValueOf(info)) {
+		const std::string message = status_;
+		const std::string recommended(AudioEncoders::RecommendedArgs(AudioEncoders::NameOf(ctx_.config.RecordAudioEncoder)));
+		const SettingInfo* args = GameConfig::FindSetting("RecordAudioArgs");
+		if (args != nullptr && ctx_.config.RecordAudioArgs != recommended) {
+			ChangeSetting(*args, recommended, true);
+			SetStatus(message + (recommended.empty() ? ctx_.lang.Tr("。引数は渡さないようにしました (おすすめ)") : ctx_.lang.Format("。引数はおすすめの {0} にしました", recommended)), statusError_);
+		}
+	}
 }
 
 void ConfigScene::RemoveFolder(const SettingInfo& info, const std::string& folder) {
@@ -784,7 +832,7 @@ ConfigScene::Rect ConfigScene::DropdownRect(int count) const {
 	const int height = rows * DropdownItemHeight + 8;
 	// 値の部分の下に出す。画面の下に収まらなければ上に出す
 	int y = d.anchor.Bottom() + 4;
-	if (y + height > ctx_.skin.ScreenY - 8) { y = d.anchor.y - 4 - height; }
+	if (y + height > LayoutHeight() - 8) { y = d.anchor.y - 4 - height; }
 	const int width = (std::max)(d.anchor.w, 480);
 	return Rect{ d.anchor.Right() - width, (std::max)(y, 8), width, height };
 }
@@ -823,12 +871,12 @@ void ConfigScene::UpdateDropdown() {
 	MouseInput& mouse = ctx_.mouse;
 	if (mouse.Wheel() != 0) { d.scroll = std::clamp(d.scroll - mouse.Wheel(), 0, (std::max)(0, count - rows)); }
 	// マウスが乗った行を選ぶ
-	if (mouse.X() != hoverX_ || mouse.Y() != hoverY_) { // 動かしたときだけ (キーで選んだ行を、止まっているマウスが上書きしないように)
-		hoverX_ = mouse.X();
-		hoverY_ = mouse.Y();
+	if (MouseX() != hoverX_ || MouseY() != hoverY_) { // 動かしたときだけ (キーで選んだ行を、止まっているマウスが上書きしないように)
+		hoverX_ = MouseX();
+		hoverY_ = MouseY();
 		for (int v = 0; v < rows; ++v) {
 			const int index = d.scroll + v;
-			if (index < count && items[(size_t)index].enabled && DropdownItemRect(v, count).Contains(mouse.X(), mouse.Y())) { d.cursor = index; }
+			if (index < count && items[(size_t)index].enabled && DropdownItemRect(v, count).Contains(MouseX(), MouseY())) { d.cursor = index; }
 		}
 	}
 	for (const MouseInput::Click& click : mouse.Presses()) {
@@ -839,11 +887,11 @@ void ConfigScene::UpdateDropdown() {
 		if ((click.button & Mouse::Left) == 0) { continue; }
 		for (int v = 0; v < rows; ++v) {
 			const int index = d.scroll + v;
-			if (index >= count || !DropdownItemRect(v, count).Contains(click.x, click.y)) { continue; }
+			if (index >= count || !DropdownItemRect(v, count).Contains(ToLayout(click.x), ToLayout(click.y))) { continue; }
 			if (items[(size_t)index].enabled) { ChooseListItem(info, items[(size_t)index]); }
 			return;
 		}
-		if (!DropdownRect(count).Contains(click.x, click.y)) {
+		if (!DropdownRect(count).Contains(ToLayout(click.x), ToLayout(click.y))) {
 			CloseDropdown();
 			return;
 		}
@@ -1012,7 +1060,61 @@ std::vector<std::string> ConfigScene::OtherUsesOfShortcut(const ShortcutKey& key
 }
 
 // ------------------------------------------------------------
-// 配置 (画面の大きさ ScreenX × ScreenY に合わせる。1280 × 720 で読みやすい大きさ)
+// 大きさ (配置の px と画面の px)
+// ------------------------------------------------------------
+
+double ConfigScene::WantedScale() const {
+	const int w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
+	const double wanted = ctx_.config.ConfigGuiScale > 0 ? ctx_.config.ConfigGuiScale : h / 720.0;
+	const double largest = (std::min)((double)w / MinLayoutWidth, (double)h / MinLayoutHeight);
+	return std::clamp(wanted, 0.5, (std::max)(0.5, largest));
+}
+
+void ConfigScene::UpdateScale() {
+	scale_ = WantedScale();
+	if (itemFont_.IsValid() && fontScale_ == scale_) { return; }
+	fontScale_ = scale_;
+	titleFont_.Create(28, 6, 1, scale_);
+	itemFont_.Create(20, 5, 1, scale_);
+	textFont_.Create(16, 4, 1, scale_);
+	smallFont_.Create(14, 4, 1, scale_);
+	wrapWidth_ = -1; // (折り返しを測り直す)
+}
+
+int ConfigScene::LayoutWidth() const { return (int)std::ceil(ctx_.skin.ScreenX / scale_); }
+int ConfigScene::LayoutHeight() const { return (int)std::ceil(ctx_.skin.ScreenY / scale_); }
+int ConfigScene::ToScreen(int v) const { return (int)std::lround(v * scale_); }
+int ConfigScene::ToLayout(int px) const { return (int)std::floor(px / scale_); }
+int ConfigScene::MouseX() const { return ToLayout(ctx_.mouse.X()); }
+int ConfigScene::MouseY() const { return ToLayout(ctx_.mouse.Y()); }
+
+void ConfigScene::Fill(int x, int y, int w, int h, Color color) const {
+	gfx::DrawBox(ToScreen(x), ToScreen(y), ToScreen(x + w), ToScreen(y + h), color);
+}
+
+void ConfigScene::Frame(int x, int y, int w, int h, Color color) const {
+	gfx::DrawBox(ToScreen(x), ToScreen(y), ToScreen(x + w), ToScreen(y + h), color, false);
+}
+
+void ConfigScene::SetClip(int x1, int y1, int x2, int y2) const {
+	gfx::SetClip(ToScreen(x1), ToScreen(y1), ToScreen(x2), ToScreen(y2));
+}
+
+void ConfigScene::ScaledFont::Create(int size, int thick, int edge, double scale) {
+	scale_ = scale;
+	font_ = Font::Create("", (std::max)(1, (int)std::lround(size * scale)), thick, edge > 0 ? (std::max)(1, (int)std::lround(edge * scale)) : 0);
+}
+
+int ConfigScene::ScaledFont::Width(const std::string& text) const {
+	return (int)std::ceil(font_.Width(text) / scale_);
+}
+
+void ConfigScene::ScaledFont::Draw(float x, float y, const std::string& text, Color color, Color edgeColor) const {
+	font_.Draw(std::round(x * (float)scale_), std::round(y * (float)scale_), text, color, edgeColor);
+}
+
+// ------------------------------------------------------------
+// 配置 (配置の px。1280 × 720 で読みやすい大きさ。画面の大きさは LayoutWidth × LayoutHeight)
 // ------------------------------------------------------------
 
 ConfigScene::Rect ConfigScene::TabRect(int index) const {
@@ -1020,12 +1122,12 @@ ConfigScene::Rect ConfigScene::TabRect(int index) const {
 }
 
 ConfigScene::Rect ConfigScene::ListRect() const {
-	const int w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
+	const int w = LayoutWidth(), h = LayoutHeight();
 	return Rect{ 212, 72, w - 212 - 16, h - 72 - 156 };
 }
 
 ConfigScene::Rect ConfigScene::DetailRect() const {
-	const int w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
+	const int w = LayoutWidth(), h = LayoutHeight();
 	return Rect{ 212, h - 148, w - 212 - 16, 136 };
 }
 
@@ -1127,7 +1229,7 @@ ConfigScene::Rect ConfigScene::KeyCellRect(int padRow, int slot) const {
 // 描画
 // ------------------------------------------------------------
 
-std::string ConfigScene::Fit(const Font& font, const std::string& text, int width) const {
+std::string ConfigScene::Fit(const ScaledFont& font, const std::string& text, int width) const {
 	if (font.Width(text) <= width) { return text; }
 	// 収まる長さを文字の境目で探す (二分探索)。bounds は先頭から何バイトまでで文字が切れるか
 	std::vector<size_t> bounds{ 0 };
@@ -1144,7 +1246,7 @@ std::string ConfigScene::Fit(const Font& font, const std::string& text, int widt
 	return text.substr(0, bounds[low]) + "…";
 }
 
-const std::vector<std::string>& ConfigScene::Wrap(const Font& font, const std::string& text, int width) const {
+const std::vector<std::string>& ConfigScene::Wrap(const ScaledFont& font, const std::string& text, int width) const {
 	if (text == wrapText_ && width == wrapWidth_) { return wrapLines_; }
 	wrapText_ = text;
 	wrapWidth_ = width;
@@ -1167,7 +1269,8 @@ const std::vector<std::string>& ConfigScene::Wrap(const Font& font, const std::s
 }
 
 void ConfigScene::Draw() {
-	const int w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
+	UpdateScale();
+	const int w = LayoutWidth(), h = LayoutHeight();
 	Fill(0, 0, w, h, kBack);
 	DrawBackdrop();
 	DrawHeader();
@@ -1183,11 +1286,11 @@ void ConfigScene::Draw() {
 }
 
 void ConfigScene::DrawBackdrop() const {
-	const int w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
+	const int w = LayoutWidth(), h = LayoutHeight();
 	// 目標のずれ: ページ (横)・一覧の送り (縦)・マウスの位置 (少し)。なめらかに寄せる
 	const Page& page = CurrentPage();
-	const double targetX = pageIndex_ * 160.0 + (ctx_.mouse.X() - w / 2.0) * 0.05;
-	const double targetY = page.shown * (double)RowPitch + (ctx_.mouse.Y() - h / 2.0) * 0.05;
+	const double targetX = pageIndex_ * 160.0 + (MouseX() - w / 2.0) * 0.05;
+	const double targetY = page.shown * (double)RowPitch + (MouseY() - h / 2.0) * 0.05;
 	const double now = Clock::NowSec();
 	if (backdropTime_ < 0) {
 		backdropX_ = targetX;
@@ -1210,17 +1313,18 @@ void ConfigScene::DrawBackdrop() const {
 			const double baseY = std::fmod((i + 1) * 0.381966011250 * 2.3 + l * 0.21, 1.0) * spanY;
 			const double x = std::fmod(std::fmod(baseX - backdropX_ * layer.depth, spanX) + spanX, spanX) - layer.radius * 2.0;
 			const double y = std::fmod(std::fmod(baseY - backdropY_ * layer.depth, spanY) + spanY, spanY) - layer.radius * 2.0;
+			const float k = (float)scale_;
 			gfx::SetBlend(gfx::Blend::Alpha, layer.alpha);
-			gfx::DrawCircle((float)x, (float)y, layer.radius, kRow, true);
+			gfx::DrawCircle((float)x * k, (float)y * k, layer.radius * k, kRow, true);
 			gfx::SetBlend(gfx::Blend::Alpha, layer.alpha * 2);
-			gfx::DrawCircle((float)x, (float)y, layer.radius * 0.62f, kPanel, false, 3);
+			gfx::DrawCircle((float)x * k, (float)y * k, layer.radius * 0.62f * k, kPanel, false, 3 * k);
 		}
 	}
 	gfx::SetBlend(gfx::Blend::Normal);
 }
 
 void ConfigScene::DrawHeader() const {
-	const int w = ctx_.skin.ScreenX;
+	const int w = LayoutWidth();
 	Fill(0, 0, w, 60, kPanel);
 	Fill(0, 58, w, 2, kAccent);
 	const std::string heading = ctx_.lang.Tr("設定");
@@ -1237,11 +1341,11 @@ void ConfigScene::DrawHeader() const {
 }
 
 void ConfigScene::DrawTabs() const {
-	const int h = ctx_.skin.ScreenY;
+	const int h = LayoutHeight();
 	gfx::SetBlend(gfx::Blend::Alpha, 215); // (少し透かす)
 	Fill(0, 60, 200, h - 60, kPanel);
 	gfx::SetBlend(gfx::Blend::Normal);
-	const int mx = ctx_.mouse.X(), my = ctx_.mouse.Y();
+	const int mx = MouseX(), my = MouseY();
 	for (int i = 0; i < (int)pages_.size(); ++i) {
 		const Rect r = TabRect(i);
 		const bool selected = i == pageIndex_;
@@ -1302,7 +1406,7 @@ void ConfigScene::DrawScrollBar(const Page& page, int count) const {
 }
 
 void ConfigScene::DrawSettingValue(const RowParts& parts, const SettingInfo& info, bool selected) const {
-	const int mx = ctx_.mouse.X(), my = ctx_.mouse.Y();
+	const int mx = MouseX(), my = MouseY();
 	const std::string value = ctx_.config.ValueOf(info);
 	const float textY = (float)parts.value.y + (parts.value.h - 20) / 2.f;
 	switch (info.type) {
@@ -1342,7 +1446,7 @@ void ConfigScene::DrawSettingValue(const RowParts& parts, const SettingInfo& inf
 		Fill(b.x, b.y, b.w, b.h, kField);
 		if (editingThis) {
 			Frame(b.x, b.y, b.w, b.h, kAccent);
-			input_.Draw(b.x + 8, b.y + (b.h - 16) / 2);
+			input_.Draw(ToScreen(b.x + 8), ToScreen(b.y + (b.h - 16) / 2), &textFont_.Raw(), ToScreen(16));
 			return;
 		}
 		if (b.Contains(mx, my)) { Frame(b.x, b.y, b.w, b.h, kOff); }
@@ -1363,7 +1467,7 @@ void ConfigScene::DrawSettingValue(const RowParts& parts, const SettingInfo& inf
 		Fill(b.x, b.y, b.w, b.h, kField);
 		if (editing_ && editInfo_ == &info) {
 			Frame(b.x, b.y, b.w, b.h, kAccent);
-			input_.Draw(b.x + 8, b.y + (b.h - 16) / 2);
+			input_.Draw(ToScreen(b.x + 8), ToScreen(b.y + (b.h - 16) / 2), &textFont_.Raw(), ToScreen(16));
 			return;
 		}
 		if (b.Contains(mx, my)) { Frame(b.x, b.y, b.w, b.h, kOff); }
@@ -1381,9 +1485,9 @@ void ConfigScene::DrawSettingValue(const RowParts& parts, const SettingInfo& inf
 }
 
 void ConfigScene::DrawSettingsPage(const Page& page) const {
-	const int mx = ctx_.mouse.X(), my = ctx_.mouse.Y();
+	const int mx = MouseX(), my = MouseY();
 	const Rect list = ListRect();
-	gfx::SetClip(list.x, list.y, list.Right(), list.y + VisibleRows() * RowPitch); // (動いている間に、はみ出す行を切る)
+	SetClip(list.x, list.y, list.Right(), list.y + VisibleRows() * RowPitch); // (動いている間に、はみ出す行を切る)
 	const auto [firstRow, endRow] = DrawnRows(page);
 	for (int v = firstRow; v < endRow; ++v) {
 		const int index = page.scroll + v;
@@ -1416,7 +1520,7 @@ void ConfigScene::DrawSettingsPage(const Page& page) const {
 
 void ConfigScene::DrawKeysPage(const Page& page) const {
 	const Rect list = ListRect();
-	const int mx = ctx_.mouse.X(), my = ctx_.mouse.Y();
+	const int mx = MouseX(), my = MouseY();
 	const std::string guide = ctx_.lang.Format("打面ごとに {0} 個までキーを割り当てられます。枠を選んで Enter (またはクリック) の後、キーを押してください。＋ の枠で足し、BackSpace・右クリックで外します。",
 		KeyConfig::kMaxKeysPerPad);
 	textFont_.Draw((float)list.x, (float)list.y + 6, guide, kSub, kEdge);
@@ -1462,9 +1566,9 @@ void ConfigScene::DrawKeysPage(const Page& page) const {
 }
 
 void ConfigScene::DrawShortcutsPage(const Page& page) const {
-	const int mx = ctx_.mouse.X(), my = ctx_.mouse.Y();
+	const int mx = MouseX(), my = MouseY();
 	const Rect list = ListRect();
-	gfx::SetClip(list.x, list.y, list.Right(), list.y + VisibleRows() * RowPitch); // (動いている間に、はみ出す行を切る)
+	SetClip(list.x, list.y, list.Right(), list.y + VisibleRows() * RowPitch); // (動いている間に、はみ出す行を切る)
 	const auto [firstRow, endRow] = DrawnRows(page);
 	for (int v = firstRow; v < endRow; ++v) {
 		const int index = page.scroll + v;

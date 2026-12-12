@@ -1,8 +1,11 @@
 ﻿#include "Scenes/PlayingScene.h"
+#include "App/ChartSetup.h"
 #include "Core/Clock.h"
+#include "Core/Dialog.h"
 #include "Play/SeNotes.h"
 #include "Render/LabelText.h"
 #include "Util/Encoding.h"
+#include "Util/NumberParse.h"
 
 namespace tmg {
 
@@ -22,6 +25,9 @@ void PlayingScene::OnEnter() {
 	ctx_.session.sections.Build(ctx_.session.chart);
 	ctx_.session.maxCombo = 0;
 	ctx_.session.roll = {};
+	appliedSeVolume_.reset();
+	forceEnded_ = false;
+	playFrom_ = -std::numeric_limits<double>::infinity();
 	silentEndTime_ = ctx_.session.chart.SilentEndTime();
 	progress_.Restart();
 	autoPlayer_.Restart();
@@ -37,6 +43,10 @@ void PlayingScene::OnExit() {
 	if (exporting_) { recorder_.Cancel(); } // 仕上がっていなければ止めて消す (仕上がったものは残る)
 	exporting_ = false;
 	ctx_.skin.SetSeLog(nullptr);
+	ctx_.mouse.EndReplayPosition(); // (書き出しで演奏データの位置にしていたマウスを、実際の位置に戻す)
+	// (#CHANGESEVOL で変えた効果音の音量は、曲の音量 (SEVOL:) に戻す)
+	ChartSetup::ApplySeVolume(ctx_.config, ctx_.skin, ctx_.session.chart.HeaderSeVolume);
+	appliedSeVolume_.reset();
 	// 曲の終わり以外で出た (Esc など) ときは、記録した演奏データを捨てる (最後まで演奏したものだけを残す)
 	if (ctx_.record.IsCapturing()) { ctx_.record.CancelCapture(); }
 }
@@ -222,6 +232,8 @@ void PlayingScene::StartFrom(double time) {
 	progress_.Restart();
 	autoPlayer_.Restart();
 	cd.NowClock.Start(cd.PlaySpeed, cursorTime); // この小節から
+	playFrom_ = cursorTime; // (カーソルより前の #FORCEEND では止めない)
+	forceEnded_ = false;
 	// 曲は演奏の時計が曲の頭を過ぎたところで、時計の位置から鳴らす (SongSync)
 	cd.Song.sound.Stop();
 	ctx_.session.songSync.Reset();
@@ -241,30 +253,40 @@ void PlayingScene::UpdatePlayMode() {
 	cd.NowTime = cd.NowClock.Now(); // 判定などは実時間 (FBS の ChartNowTime())
 	ctx_.session.anim[Anim::NowTime] = cd.NowTime;
 	// (動作確認用: TMG_TEST_PAUSE=秒 なら、演奏の時刻がその秒になったら一時停止する。1 回だけ)
-	if (const char* at = std::getenv("TMG_TEST_PAUSE"); at != nullptr && !testPauseDone_ && cd.NowTime >= std::atof(at)) {
+	if (const char* at = std::getenv("TMG_TEST_PAUSE"); at != nullptr && !testPauseDone_ && cd.NowTime >= NumberParse::Leading<double>(at)) {
 		testPauseDone_ = true;
 		Pause();
 		return;
 	}
-	// 演奏データ: オート演奏の切り替え (ショートカットキーなどで演奏中にも変わる) を記録する
+	// 演奏データ: オート演奏の切り替え (ショートカットキーなどで演奏中にも変わる) と、マウスの位置 (スキンが使う) を記録する
 	ctx_.record.CaptureAutoPlay(cd.NowTime, config.AutoPlayFlag);
+	ctx_.record.CaptureMouse(cd.NowTime, ctx_.mouse.X(), ctx_.mouse.Y());
 
 	// 曲の再生: 時計が曲の頭を過ぎていれば (遅れていても) 時計の位置から鳴らし始め、
 	// 曲の再生位置が演奏の時計から大きくずれたら、曲の位置を時計に合わせる (SongSync)
 	ctx_.session.songSync.Update(cd, cd.PlaySpeed, config.SongSyncThreshold / 1000); // config は ms
 
-	// 曲の終了: 曲を鳴らし始めて終わりまで鳴った (曲を鳴らせないなら譜面の時刻)
-	if (ctx_.session.songSync.Finished(cd, silentEndTime_)) {
+	// 曲の終了: 曲を鳴らし始めて終わりまで鳴った (曲を鳴らせないなら譜面の時刻)。
+	// .tmg の #FORCEEND を過ぎたときも (曲がまだ鳴っていても止める。その後の音符は判定しない)
+	const bool forceEnd = forceEnded_ || cd.ForceEndAt(cd.NowTime, playFrom_);
+	if (forceEnd || ctx_.session.songSync.Finished(cd, silentEndTime_)) {
 		if (config.ChartCreateMode) {
 			ReloadForEdit();
 			return;
 		}
 		cd.Song.sound.Reset();
-		// 演奏データに結果を付けて保存する (書き出しで比べるため、曲が終わった時点の成績)
-		ctx_.record.FinishCapture(ResultOf(cd), ctx_.lang);
-		ctx_.scene.FadeTo(SceneId::Result);
+		if (!forceEnded_) {
+			// 演奏データに結果を付けて保存する (書き出しで比べるため、曲が終わった時点の成績)
+			ctx_.record.FinishCapture(ResultOf(cd), ctx_.lang);
+			ctx_.scene.FadeTo(SceneId::Result);
+		}
+		if (forceEnd) {
+			forceEnded_ = true;
+			return;
+		}
 	}
 
+	ApplyChartSeVolume(cd.NowTime);
 	AdvanceLogic();
 
 	PlayPerf& perf = ctx_.session.perf;
@@ -360,6 +382,7 @@ void PlayingScene::BeginRecording() {
 	}
 	exporting_ = true;
 	replayIndex_ = 0;
+	mouseIndex_ = 0;
 	exportLast_ = -recorder_.Tick(); // 最初のゲーム処理は時刻 0
 	cd.Song.sound.Stop();                // 曲は鳴らさない (音声は後で混ぜる)
 	cd.NowClock.SetManual(0);            // 時計は書き出しが 1 フレームずつ進める
@@ -569,17 +592,26 @@ void PlayingScene::RunExportTick(double now) {
 	cd.NowTime = now;
 	ctx_.session.anim[Anim::NowTime] = now;
 	recorder_.Se().SetNow(now);
+	ApplyReplayMouse(now);
 
 	const bool songPlaying = recorder_.UpdateSong(cd.BlankTime, now);
 	// 曲の終了: 録画に曲が入るなら鳴り終わったとき、入らないなら譜面の時刻 (演奏中と同じ。RecordSession は曲の長さが分かるときだけ曲を鳴らす)
 	// (書き出しは時計を 1 ティックずつ進めるので、曲の頭を過ぎた最初のティックで必ず鳴り始める)
-	const bool songEnded = recorder_.HasSong() ? cd.BlankTime < now && !songPlaying : now >= silentEndTime_;
+	// .tmg の #FORCEEND を過ぎたときも (演奏中と同じく、曲を止めて、その後は判定を進めない)
+	const bool forceEnd = forceEnded_ || cd.ForceEndAt(now, playFrom_);
+	const bool songEnded = forceEnd || (recorder_.HasSong() ? cd.BlankTime < now && !songPlaying : now >= silentEndTime_);
 	if (songEnded && !recorder_.Ended()) {
 		// 曲の終了 (この後フェードアウトの分だけ書く)。演奏したときと比べるため、この時点の成績を覚えておく
 		exportResult_ = ResultOf(cd);
+		if (forceEnd) { recorder_.StopSong(now); }
 		recorder_.MarkEnded();
 	}
+	if (forceEnd) {
+		forceEnded_ = true;
+		return;
+	}
 
+	ApplyChartSeVolume(now);
 	AdvanceLogic();
 	// 演奏データの出来事: 演奏中と同じく、オート演奏の切り替えはそのティックの判定から効き、叩いた打面はオートでない間だけある
 	const auto& events = exportReplay_.events;
@@ -593,6 +625,21 @@ void PlayingScene::RunExportTick(double now) {
 	}
 	if (exportAuto_) { autoPlayer_.Update(); }
 	cd.ClampSoul(); // SceneDirector がゲーム処理 1 回ごとにしていること
+}
+
+void PlayingScene::ApplyReplayMouse(double time) {
+	const auto& moves = exportReplay_.mouse;
+	if (moves.empty()) { return; } // (マウスを記録する前の演奏データ・/Record auto: 実際のマウスのまま)
+	while (mouseIndex_ + 1 < moves.size() && moves[mouseIndex_ + 1].time <= time) { ++mouseIndex_; }
+	ctx_.mouse.SetReplayPosition(moves[mouseIndex_].x, moves[mouseIndex_].y);
+}
+
+void PlayingScene::ApplyChartSeVolume(double time) {
+	const ChartData& cd = ctx_.session.chart;
+	const double percent = ctx_.config.ChartHeaderSound ? cd.SeVolumeAt(time) : cd.HeaderSeVolume;
+	if (appliedSeVolume_ == percent) { return; }
+	appliedSeVolume_ = percent;
+	ChartSetup::ApplySeVolume(ctx_.config, ctx_.skin, percent);
 }
 
 Replay::Result PlayingScene::ResultOf(const ChartData& chart) const {

@@ -26,6 +26,7 @@ ChartInfoReader::ChartInfoReader() {
 		{ "DEMOSTART", &ChartInfoReader::DemoStart },
 		{ "TOTAL", &ChartInfoReader::Total },
 		{ "SEVOL", &ChartInfoReader::SeVolume },
+		{ "SKIN", &ChartInfoReader::SkinName },
 	};
 	courseHandlers_ = {
 		{ "COURSE", &ChartInfoReader::Course },
@@ -116,6 +117,11 @@ ChartResult<std::optional<double>> ChartInfoReader::Number(const std::string& va
 
 ChartResult<void> ChartInfoReader::Title(const std::string& value, ChartInfo& info, const ChartDiagnosis&) const {
 	info.title = value;
+	return {};
+}
+
+ChartResult<void> ChartInfoReader::SkinName(const std::string& value, ChartInfo& info, const ChartDiagnosis&) const {
+	info.skin = value;
 	return {};
 }
 

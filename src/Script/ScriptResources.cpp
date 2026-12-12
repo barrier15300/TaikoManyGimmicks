@@ -1,5 +1,6 @@
 #include "Script/ScriptResources.h"
 #include "Render/TextureSheet.h"
+#include "Script/ShaderCompiler.h"
 
 namespace tmg {
 
@@ -33,6 +34,65 @@ const ScriptFont& ScriptResources::Font(const std::string& file, const std::stri
 		font->size = size;
 	}
 	return *font;
+}
+
+const ScriptShader& ScriptResources::Shader(const std::string& path) {
+	std::unique_ptr<ScriptShader>& shader = shaders_[path];
+	if (shader == nullptr) {
+		shader = std::make_unique<ScriptShader>();
+		// (HLSL だけのもの・HLSL を書き換えたものは、ここで変換する)
+		if (const std::optional<std::string> file = ShaderCompiler::Prepare(path, shader->error)) {
+			shader->shader = gfx::EffectShader::Load(*file, shader->error);
+		}
+	}
+	return *shader;
+}
+
+const ScriptVertexShader& ScriptResources::VertexShader(const std::string& path) {
+	std::unique_ptr<ScriptVertexShader>& shader = vertexShaders_[path];
+	if (shader == nullptr) {
+		shader = std::make_unique<ScriptVertexShader>();
+		if (const std::optional<std::string> file = ShaderCompiler::Prepare(path, shader->error, ShaderCompiler::Stage::Vertex)) {
+			shader->shader = gfx::VertexShader::Load(*file, shader->error);
+		}
+	}
+	return *shader;
+}
+
+const ScriptModel& ScriptResources::Model(const std::string& path) {
+	std::unique_ptr<ScriptModel>& model = models_[path];
+	if (model == nullptr) {
+		model = std::make_unique<ScriptModel>();
+		model->model = tmg::Model::Load(path, model->error);
+	}
+	return *model;
+}
+
+const ScriptSound& ScriptResources::Sound(const std::string& path, int voices, int volume255) {
+	std::unique_ptr<ScriptSound>& sound = sounds_[std::format("{}|{}", path, voices)];
+	if (sound == nullptr) {
+		sound = std::make_unique<ScriptSound>();
+		sound->path = path;
+		sound->voices = voices;
+		sound->sound = tmg::Sound::Load(path, voices);
+		if (sound->sound.IsValid()) {
+			sound->sound.SetVolume255(volume255);
+			const int rate = sound->sound.Frequency();
+			sound->seconds = rate > 0 ? (double)sound->sound.TotalSamples() / rate : 0;
+			sound->loaded = true;
+		}
+		else if (!audio::Available()) {
+			// 音の出力を開けない (録画の音声には使えるので、読めるかと長さは、変換して調べる)
+			audio::Pcm pcm;
+			sound->loaded = audio::Decode(path, pcm);
+			sound->seconds = sound->loaded && pcm.rate > 0 ? (double)pcm.frames / pcm.rate : 0;
+		}
+	}
+	return *sound;
+}
+
+void ScriptResources::SetSoundVolume(int volume255) {
+	for (auto& [key, sound] : sounds_) { sound->sound.SetVolume255(volume255); }
 }
 
 } // namespace tmg

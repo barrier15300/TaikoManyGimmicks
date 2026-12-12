@@ -38,8 +38,8 @@ public:
 	// 映像のエンコードを始める。始められなければ false (error に理由)。前の Abort の印もここで消す
 	// inputFormat: 送る画素の並び (ffmpeg の -pix_fmt。bgr0 なら B, G, R, 未使用、rgb0 なら R, G, B, 未使用)
 	bool StartVideo(const Settings& settings, int width, int height, int fps, const std::filesystem::path& output, std::string& error, const char* inputFormat = "bgr0");
-	// 1 フレーム送る (pitch: 1 行のバイト数)。ffmpeg が終わっていて送れなければ false
-	bool WriteFrame(const unsigned char* pixels, int pitch, int width, int height);
+	// 1 フレーム送る (StartVideo の大きさのもの)。ffmpeg が終わっていて送れなければ false
+	bool WriteFrame(const PixelView& frame);
 	// フレームを描画のスレッドから直接受け取る (Vulkan Video。StartVideo の後で決まる)
 	bool TakesFramesDirectly() const { return vulkan_ != nullptr; }
 	// WriteFrame が失敗した理由 (Vulkan Video のとき。分からなければ空)
@@ -60,7 +60,8 @@ public:
 	// video と audio をまとめて output にする (終わるまで待つ)。Abort されたら false
 	bool Mux(const std::filesystem::path& video, const std::filesystem::path& audio, const std::filesystem::path& output, std::string& error);
 
-	// 起動する ffmpeg (config の FfmpegPath。空なら PATH の ffmpeg、フォルダならその中の ffmpeg(.exe))
+	// 起動する ffmpeg (config の FfmpegPath。フォルダならその中の ffmpeg(.exe)。空か名前だけなら、ゲームのフォルダの tools の直下にあるもの、
+	// 無ければ PATH から探す。ExternalTools)
 	static std::string Executable(const std::string& configured);
 
 private:

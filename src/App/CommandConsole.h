@@ -17,7 +17,8 @@ class SettingInfo;
 //   /barlinecount 12   … 譜面制作モードで小節へ移動する
 //   /gridtype 1        … 譜面制作モードのグリッドを変える
 //
-// 入力中は入力欄と補完候補 (型と今の値つき) を表示し、Tab で補完する。実行後しばらく結果を表示する。
+// 入力中は入力欄と補完候補 (型と今の値つき) を表示し、Tab で補完する (Shift+Tab で前の候補へ)。
+// ↑・↓ で、前に実行した行を選べる (ゲームを閉じるまで覚える)。実行後しばらく結果を表示する。
 // コマンド名の大文字小文字は区別しない。録画の書き出し中は開かない。
 class CommandConsole {
 public:
@@ -61,6 +62,14 @@ private:
 		std::string lastResult; // 最後に入れた補完結果
 		int index = 0;
 	};
+	// 実行した行の履歴 (↑・↓ で選ぶ)
+	class History {
+	public:
+		std::vector<std::string> lines; // 古い順 (同じ行は新しいものだけ残す)
+		size_t index = 0;               // 選んでいる行 (lines.size() なら、選び始める前に入力していた行)
+		std::string draft;              // 選び始める前に入力していた行
+		static inline constexpr size_t MaxLines = 100;
+	};
 
 	bool IsAvailable(Availability availability) const;
 public:
@@ -70,7 +79,11 @@ private:
 	static const char* AvailabilityText(Availability availability);
 	void Execute(std::string line);
 	void Close(bool execute);
-	void Complete();
+	// Tab (step = 1)・Shift+Tab (step = -1) の補完
+	void Complete(int step);
+	// ↑ (step = -1)・↓ (step = 1) で履歴の行を選ぶ
+	void BrowseHistory(int step);
+	void AddHistory(const std::string& line);
 	void SetCompletion(const std::string& base, const std::string& result);
 	std::string TypedText() const; // 入力中の文字列 (先頭の "/" は除く)
 	const Command* FindCommand(std::string_view name) const;
@@ -91,6 +104,7 @@ private:
 
 	TextInput input_;        // 入力欄 (無効なら閉じている)
 	Completion completion_;
+	History history_;
 	std::string message_;    // 結果メッセージ (改行で複数行)
 	Stopwatch messageTimer_;
 	bool exporting_ = false;

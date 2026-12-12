@@ -105,6 +105,7 @@ NoteCuller::Metrics NoteCuller::MetricsFor(const Skin& skin, const PlayField& fi
 	metrics.drawRate = field.NoteDrawRate();
 	metrics.noteRadius = std::hypot(skin.Note.width / 2., skin.Note.height / 2.);
 	metrics.slideMargin = skin.Lane.height + 1;
+	metrics.chartScale = field.ChartScale();
 	return metrics;
 }
 
@@ -134,39 +135,41 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 	std::vector<bool> sudden(size, false);
 	for (int i : index.SuddenNotes()) { sudden[i] = true; }
 
-	// GRADATION の範囲: ノーツごとに、変化させるパラメータが取りうる値の範囲 (変化させないパラメータは nullopt)
-	using ParamRanges = std::array<std::optional<Interval>, (int)GradationParamType::Count>;
+	// GRADATION の範囲: 範囲ごとに、変化させるパラメータが取りうる値の範囲 (変化させるパラメータの分だけ。範囲は何十万にもなるので、16 種類分の置き場は持たない)。
+	// 範囲 slot (index.GradationNotes() の順。index.GradationSlotOf (ノーツ → 範囲。-1 なら範囲外) と同じ番号) のものは
+	// gradationRanges の [gradationRangeFirst[slot], gradationRangeFirst[slot + 1])
 	if constexpr (std::is_same_v<Note, TMGNoteData>) { bounds_.assign(size, NoteBound()); }
-	// gradationRanges は index.GradationNotes() の順に積むので、添字は index.GradationSlotOf (ノーツ → 範囲。-1 なら範囲外) と同じ
-	std::vector<ParamRanges> gradationRanges;
+	std::vector<std::pair<GradationParamType, Interval>> gradationRanges;
+	std::vector<int> gradationRangeFirst;
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
+		gradationRangeFirst.reserve(index.GradationNotes().size() + 1);
 		for (int start : index.GradationNotes()) {
-			const GradationData& g = notes[start].Gradation;
+			gradationRangeFirst.push_back((int)gradationRanges.size());
+			const GradationData& g = *chart.GradationOf(notes[start]); // (GradationNotes は #GRADATION(Start) の音符だけ)
 			auto [rateLo, rateHi] = EaseRange(g.EaseOf(0).mode, g.EaseOf(0).curve);
 			for (const GradationEase& ease : g.Eases) {
 				const auto [lo, hi] = EaseRange(ease.mode, ease.curve);
 				rateLo = (std::min)(rateLo, lo);
 				rateHi = (std::max)(rateHi, hi);
 			}
-			ParamRanges ranges;
-			for (int p = 0; p < (int)GradationParamType::Count; ++p) {
-				if (g.Param[p].size() > 1) {
-					ranges[p] = GradationInterval(g.Param[p], rateLo, rateHi);
-					// 式の GRADATION は、入力 (v) の範囲を 256 等分して書く値の範囲を調べる (端の余白は付けない)
-					if (g.Formula[p] && std::isfinite(ranges[p]->lo) && std::isfinite(ranges[p]->hi)) {
-						Interval output{ std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity() };
-						constexpr int kSamples = 256;
-						for (int k = 0; k <= kSamples; ++k) {
-							const double value = g.Output(p, ranges[p]->lo + (ranges[p]->hi - ranges[p]->lo) * k / kSamples);
-							output.lo = (std::min)(output.lo, value);
-							output.hi = (std::max)(output.hi, value);
-						}
-						ranges[p] = output.lo <= output.hi ? output : Interval{ -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
+			for (const GradationTrack& track : g.Tracks) {
+				if (track.values.size() <= 1) { continue; }
+				Interval range = GradationInterval(track.values, rateLo, rateHi);
+				// 式の GRADATION は、入力 (v) の範囲を 256 等分して書く値の範囲を調べる (端の余白は付けない)
+				if (track.formula && std::isfinite(range.lo) && std::isfinite(range.hi)) {
+					Interval output{ std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity() };
+					constexpr int kSamples = 256;
+					for (int k = 0; k <= kSamples; ++k) {
+						const double value = track.Output(range.lo + (range.hi - range.lo) * k / kSamples);
+						output.lo = (std::min)(output.lo, value);
+						output.hi = (std::max)(output.hi, value);
 					}
+					range = output.lo <= output.hi ? output : Interval{ -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
 				}
+				gradationRanges.emplace_back(track.param, range);
 			}
-			gradationRanges.push_back(ranges);
 		}
+		gradationRangeFirst.push_back((int)gradationRanges.size());
 	}
 
 	for (int i = 0; i < size; ++i) {
@@ -203,15 +206,22 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 			}
 			// パラメータの値の範囲 (GRADATION の範囲なら変化しうる範囲、そうでなければ今の値)
 			const int slot = index.GradationSlotOf(i);
-			const ParamRanges* ranges = slot >= 0 ? &gradationRanges[slot] : nullptr;
+			const int rangeFirst = slot >= 0 ? gradationRangeFirst[(size_t)slot] : 0;
+			const int rangeEnd = slot >= 0 ? gradationRangeFirst[(size_t)slot + 1] : 0;
+			auto changing = [&](GradationParamType p) -> const Interval* {
+				for (int k = rangeFirst; k < rangeEnd; ++k) {
+					if (gradationRanges[(size_t)k].first == p) { return &gradationRanges[(size_t)k].second; }
+				}
+				return nullptr;
+			};
 			auto param = [&](GradationParamType p, double own) {
-				if (ranges != nullptr && (*ranges)[(int)p]) { return *(*ranges)[(int)p]; }
+				if (const Interval* range = changing(p)) { return *range; }
 				return Interval::Of(own);
 			};
-			const bool scrollChanges = ranges != nullptr && (
-				(*ranges)[(int)GradationParamType::Scroll] || (*ranges)[(int)GradationParamType::Scrolli] ||
-				(*ranges)[(int)GradationParamType::ScrollRadius] || (*ranges)[(int)GradationParamType::ScrollDivValue] ||
-				(*ranges)[(int)GradationParamType::ScrollTheta]);
+			const bool scrollChanges =
+				changing(GradationParamType::Scroll) || changing(GradationParamType::Scrolli) ||
+				changing(GradationParamType::ScrollRadius) || changing(GradationParamType::ScrollDivValue) ||
+				changing(GradationParamType::ScrollTheta);
 			double scrollMin = 0; // |スクロール| の最小
 			if (!scrollChanges) {
 				if (note.ScrollPolarFlag) {
@@ -229,7 +239,8 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 				scrollMin = (std::max)(param(GradationParamType::Scroll, note.Scroll).MinAbs(), param(GradationParamType::Scrolli, note.Scrolli).MinAbs());
 			}
 			const Interval delayMs = param(GradationParamType::JudgeDelaySec, note.JudgeDelaySec);
-			const double margin = std::hypot(param(GradationParamType::JudgeDelayX, note.JudgeDelayX).MaxAbs(), param(GradationParamType::JudgeDelayY, note.JudgeDelayY).MaxAbs());
+			// (JUDGEDELAY の位置・#BARLINESIZE は譜面の px)
+			const double margin = std::hypot(param(GradationParamType::JudgeDelayX, note.JudgeDelayX).MaxAbs(), param(GradationParamType::JudgeDelayY, note.JudgeDelayY).MaxAbs()) * metrics.chartScale;
 			const double time = note.AbsTime + (delayMs.lo + delayMs.hi) / 2;
 			const double halfWidth = (delayMs.hi - delayMs.lo) / 2;
 			const double k = rate * std::abs(note.BPM) / 240 * scrollMin;
@@ -238,8 +249,8 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 			if (note.Barline) {
 				// 小節線 (とその上のノーツ) は位置に関係なく描かれる。画面の外に完全に出ていれば映らない
 				const double sizeMax = param(GradationParamType::Size, note.Size).MaxAbs();
-				const double barlineExtent = param(GradationParamType::BarlineSizeH, note.BarlineSizeH).MaxAbs() / 2 * sizeMax +
-					param(GradationParamType::BarlineSizeW, note.BarlineSizeW).MaxAbs() / 2 * sizeMax;
+				const double barlineExtent = (param(GradationParamType::BarlineSizeH, note.BarlineSizeH).MaxAbs() / 2 * sizeMax +
+					param(GradationParamType::BarlineSizeW, note.BarlineSizeW).MaxAbs() / 2 * sizeMax) * metrics.chartScale;
 				const double noteExtent = metrics.noteRadius * sizeMax * 3;
 				const double extent = (std::max)(barlineExtent, noteExtent) + 4 + std::abs(metrics.slideMargin);
 				added = screenSet_.Add(time, halfWidth, k, margin + extent, i);

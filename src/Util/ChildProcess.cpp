@@ -1,5 +1,6 @@
 ﻿#include "Util/ChildProcess.h"
 #include "Util/Encoding.h"
+#include <condition_variable>
 #ifdef _WIN32
 #include <cwctype>
 #else
@@ -142,6 +143,16 @@ bool Spawn(const ChildProcess::Arguments& argv, const posix_spawn_file_actions_t
 
 } // namespace
 
+bool ChildProcess::StartDetached(const Arguments& argv) {
+	// (新しいプロセスグループに入れるので、このプロセスのグループに送られるシグナルは届かない。終わった子は init が引き取る)
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	pid_t pid = -1;
+	const bool spawned = Spawn(argv, actions, pid);
+	posix_spawn_file_actions_destroy(&actions);
+	return spawned;
+}
+
 bool ChildProcess::Start(const Arguments& argv) {
 	Close();
 
@@ -212,15 +223,13 @@ bool ChildProcess::StartWithInput(const Arguments& argv, const std::filesystem::
 	return true;
 }
 
-bool ChildProcess::WriteInput(const void* data, size_t size) {
-	const char* bytes = static_cast<const char*>(data);
-	while (size > 0) {
+bool ChildProcess::WriteInput(std::span<const std::byte> data) {
+	while (!data.empty()) {
 		if (writeFd_ < 0) { return false; }
-		const ssize_t written = write(writeFd_, bytes, size);
+		const ssize_t written = write(writeFd_, data.data(), data.size());
 		if (written < 0 && errno == EINTR) { continue; }
 		if (written <= 0) { return false; }
-		bytes += written;
-		size -= (size_t)written;
+		data = data.subspan((size_t)written);
 	}
 	return true;
 }
@@ -314,6 +323,25 @@ bool IsBatchFile(const std::string& program) {
 }
 
 } // namespace
+
+bool ChildProcess::StartDetached(const Arguments& argv) {
+	const std::optional<std::wstring> commandLine = WindowsCommandLine(argv);
+	if (!commandLine || IsBatchFile(argv[0])) { return false; }
+	STARTUPINFOW startup{};
+	startup.cb = sizeof(startup);
+	PROCESS_INFORMATION info{};
+	// このプロセスを起動したものが、終わるときに子も終わらせるジョブに入れていれば、そこから外す (外せなければ、そのまま起動する)
+	std::wstring buffer = *commandLine; // (CreateProcessW は書き換え可能な文字列を受け取る)
+	BOOL created = CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE, CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &startup, &info);
+	if (!created) {
+		buffer = *commandLine;
+		created = CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &info);
+	}
+	if (!created) { return false; }
+	CloseHandle(info.hThread);
+	CloseHandle(info.hProcess);
+	return true;
+}
 
 bool ChildProcess::Start(const Arguments& argv) {
 	Close();
@@ -435,15 +463,13 @@ bool ChildProcess::StartWithInput(const Arguments& argv, const std::filesystem::
 	return true;
 }
 
-bool ChildProcess::WriteInput(const void* data, size_t size) {
-	const char* bytes = static_cast<const char*>(data);
-	while (size > 0) {
+bool ChildProcess::WriteInput(std::span<const std::byte> data) {
+	while (!data.empty()) {
 		if (writePipe_ == nullptr) { return false; }
-		const DWORD chunk = (DWORD)(std::min)(size, (size_t)(1 << 30));
+		const DWORD chunk = (DWORD)(std::min)(data.size(), (size_t)(1 << 30));
 		DWORD written = 0;
-		if (!WriteFile((HANDLE)writePipe_, bytes, chunk, &written, nullptr) || written == 0) { return false; }
-		bytes += written;
-		size -= written;
+		if (!WriteFile((HANDLE)writePipe_, data.data(), chunk, &written, nullptr) || written == 0) { return false; }
+		data = data.subspan(written);
 	}
 	return true;
 }
@@ -509,5 +535,44 @@ void ChildProcess::Close() {
 	exitCode_ = (unsigned long)-1;
 }
 #endif
+
+std::vector<std::optional<unsigned long>> ChildProcess::RunAll(const std::vector<Arguments>& commands, std::chrono::milliseconds timeout) {
+	const size_t count = commands.size();
+	std::vector<std::unique_ptr<ChildProcess>> processes;
+	std::vector<char> started(count, 0);
+	for (size_t i = 0; i < count; ++i) {
+		processes.push_back(std::make_unique<ChildProcess>());
+		if (!commands[i].empty()) { started[i] = processes[i]->Start(commands[i]) ? 1 : 0; }
+	}
+	// (1 つずつ、出力を読み切ってから終わりを待つ。読まないと、出力の多いものがパイプが詰まって止まる)
+	std::vector<std::optional<unsigned long>> codes(count);
+	std::mutex finishedMutex;
+	std::condition_variable finishedSignal;
+	size_t finished = 0;
+	std::vector<std::thread> readers;
+	for (size_t i = 0; i < count; ++i) {
+		if (!started[i]) {
+			++finished;
+			continue;
+		}
+		readers.emplace_back([&, i] {
+			std::string line;
+			while (processes[i]->ReadLine(line)) {}
+			const unsigned long code = processes[i]->Wait();
+			std::lock_guard<std::mutex> lock(finishedMutex);
+			codes[i] = code;
+			++finished;
+			finishedSignal.notify_all();
+		});
+	}
+	{
+		std::unique_lock<std::mutex> lock(finishedMutex);
+		if (!finishedSignal.wait_for(lock, timeout, [&] { return finished == count; })) {
+			for (auto& process : processes) { process->Terminate(); } // 返事の無いものを止める
+		}
+	}
+	for (std::thread& reader : readers) { reader.join(); }
+	return codes;
+}
 
 } // namespace tmg

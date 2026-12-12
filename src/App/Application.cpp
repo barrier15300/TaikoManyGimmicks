@@ -3,6 +3,8 @@
 #include "App/SceneDirector.h"
 #include "Chart/ChartSource.h"
 #include "Config/SettingsFile.h"
+#include "Core/Dialog.h"
+#include "Util/ChildProcess.h"
 #include "Util/Encoding.h"
 // resource.h は元の版と共有していて、コメントが Shift-JIS (このプロジェクトは /utf-8 でコンパイルする)。
 // 使うのは IDI_ICON1 の値だけなので、文字コードの警告 (C4828) はここだけ止める
@@ -16,6 +18,22 @@
 #endif
 
 namespace tmg {
+
+namespace {
+
+// ゲームを起動し直す (再起動が要る設定を変えて、再起動を頼まれたとき。引数は渡さない)
+void Relaunch() {
+	// (テストのコマンド (TMG_TEST_COMMAND) は渡さない: /Restart を試すと、起動し直したゲームがまた再起動し続けるので)
+#ifdef _WIN32
+	_putenv_s("TMG_TEST_COMMAND", "");
+#else
+	unsetenv("TMG_TEST_COMMAND");
+#endif
+	const std::string exe = sys::ExecutablePath();
+	if (exe.empty() || !ChildProcess::StartDetached({ exe })) { sys::Log("restart: cannot start " + exe); }
+}
+
+} // namespace
 
 Application::Application() = default;
 Application::~Application() = default;
@@ -81,15 +99,22 @@ bool Application::Initialize() {
 	window.screenHeight = skin.ScreenY;
 	window.windowWidth = config.WindowSizeWidth;
 	window.windowHeight = config.WindowSizeHeight;
+	window.fullscreen = config.Fullscreen;
 	window.vsync = config.FlipWaitsVSync(); // FastInput のときは SceneDirector が描画時刻を決める。
 	window.callerPaces = config.UsesFastInputPacing();
 	window.iconResourceId = IDI_ICON1;
 	window.audioDriver = config.AudioDriver;
+	window.audioBufferFrames = config.AudioBufferFrames;
+	window.renderDriver = config.RenderDriver;
 	if (!sys::Initialize(window)) {
 		Dialog::Show(ctx_->lang.Format("初期化失敗、ソフトを終了します\n{0}", sys::LastError()), "Error", Dialog::Icon::Error);
 		return false;
 	}
 	if (!settingsError.empty()) { Dialog::Notify(settingsError, "Config", args.record); }
+	// 決めた描画エンジンで作れなかった (環境変数 SDL_GPU_DRIVER で決めているときは、そちらが勝つので知らせない)
+	if (!config.RenderDriver.empty() && config.RenderDriver != "Auto" && gfx::DriverName() != config.RenderDriver && std::getenv("SDL_GPU_DRIVER") == nullptr) {
+		Dialog::Notify(ctx_->lang.Format("描画エンジン {0} を使えなかったので、{1} で描きます", config.RenderDriver, gfx::DriverName()), "RenderDriver", args.record);
+	}
 	if (!languageError.empty()) { Dialog::Notify(languageError, "Language", args.record); }
 	if (!config.ConsoleFont.empty()) {
 		std::string used;
@@ -113,6 +138,9 @@ bool Application::Initialize() {
 
 	config.NormalizeJudgeWindows();
 	skin.ApplySePlaySpeed(config.SePlaySpeed());
+
+	// 前の更新の後片付けと、新しい版を確かめる (裏のスレッドで。コマンドラインから録画するときは確かめない)
+	ctx_->updater.Begin(Version, config.CheckUpdates && !args.record);
 
 	director_ = std::make_unique<SceneDirector>(*ctx_);
 	// exe に譜面をドロップして起動したとき (引数に譜面のパス) は、その譜面を読み込む
@@ -156,8 +184,14 @@ void Application::Shutdown() {
 	// sys::Shutdown より先に持ち主を破棄する
 	sys::Log("exit");
 	director_.reset();
+	// ダウンロードした新しい版は、画面・音・スキンを閉じてから入れ替える (開いているファイルは入れ替えられない)
+	const bool restart = ctx_->restartOnExit;
+	std::optional<Updater::Pending> update = ctx_->updater.TakeInstall();
+	if (update && restart) { update->restart = true; } // (再起動を頼まれた: 入れ替えた exe を起動する)
 	ctx_.reset();
 	sys::Shutdown();
+	if (update) { Updater::Install(*update); }
+	else if (restart) { Relaunch(); }
 	sys::CloseLog();
 }
 

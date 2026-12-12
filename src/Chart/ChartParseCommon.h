@@ -34,27 +34,40 @@ private:
 	std::vector<std::pair<double, double>> spans_; // (今の小節の文字ごとの時刻)
 };
 
-// ノーツ・小節線の配列を先に確保しておく (読みながら何度も確保し直すと、メモリが断片化するため)
-// ノーツは「0 でないノーツ文字の数 + 小節の数 (空の小節も 1 つ置く) + 命令の行の数 (命令を持たせるために 0 を置くことがある)」を目安にする。
-// 0 の文字まで数えると、分割の細かい譜面 (ほとんどが 0) で、使わない置き場を何 GB も取ってしまう。足りなければ、読みながら広がる
-template<class Note>
-void ReserveNoteCapacity(std::vector<Note>& notes, std::vector<BarlineData>& barlines, const ChartSource& source, const CourseInfo& course) {
+// ノーツ・小節線を置く数の目安 (ReserveNoteCapacity)。
+// ノーツは「0 でないノーツ文字の数 + 小節の数 (空の小節も 1 つ置く) + 命令の行の数 (命令を持たせるために 0 を置くことがある)」。
+// 0 の文字まで数えると、分割の細かい譜面 (ほとんどが 0) で、使わない置き場を何 GB も取ってしまう
+class NoteEstimate {
+public:
 	size_t noteChars = 0;
 	size_t bars = 0;
 	size_t commands = 0;
-	for (int i = course.startLine + 1; i < course.endLine && i < source.LineCount(); ++i) {
-		const std::string_view line = source.Line(i);
+	// 行 (コメントを除いたもの) 1 つを数える
+	void Count(std::string_view line) {
 		if (line.find('#') != std::string_view::npos) {
 			++commands;
-			continue;
+			return;
 		}
 		for (char c : line) {
 			if (c >= '1' && c <= '9') { ++noteChars; }
 			if (c == ',') { ++bars; }
 		}
 	}
-	notes.reserve(notes.size() + noteChars + bars + commands + 1);
-	barlines.reserve(barlines.size() + bars + 1);
+	void Add(const NoteEstimate& other) {
+		noteChars += other.noteChars;
+		bars += other.bars;
+		commands += other.commands;
+	}
+};
+
+// ノーツ・小節線の配列を先に確保しておく (読みながら何度も確保し直すと、メモリが断片化し、写す時間もかかるため)。
+// 数はコースの範囲の行の目安 (NoteEstimate) と extra (#INCLUDE で取り込むファイルの中の分など)。足りなければ、読みながら広がる
+template<class Note>
+void ReserveNoteCapacity(std::vector<Note>& notes, std::vector<BarlineData>& barlines, const ChartSource& source, const CourseInfo& course, const NoteEstimate& extra = {}) {
+	NoteEstimate estimate = extra;
+	for (int i = course.startLine + 1; i < course.endLine && i < source.LineCount(); ++i) { estimate.Count(source.Line(i)); }
+	notes.reserve(notes.size() + estimate.noteChars + estimate.bars + estimate.commands + 1);
+	barlines.reserve(barlines.size() + estimate.bars + 1);
 }
 
 // BALLOON: の打数を風船・くす玉に順に割り当てる

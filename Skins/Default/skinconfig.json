@@ -6,12 +6,20 @@
       "description": { "ja": "背景・ミニ太鼓・魂ゲージ・結果画面の色", "en": "Color of the backgrounds, the mini drum, the soul gauge and the result screen" },
       "choices": { "1p": { "ja": "1P (赤)", "en": "1P (red)" }, "2p": { "ja": "2P (青)", "en": "2P (blue)" } },
       "default": "1p"
+    },
+    "hit_note_limit": {
+      "label": { "ja": "飛ばすノーツの数", "en": "Flying note limit" },
+      "description": {
+        "ja": "同時に魂へ飛んでいるノーツの数の上限。いっぱいのときに叩くと、一番古いものが消えて、新しいものが飛びます (細かい音符が続くところで、飛ぶノーツが多すぎて重くならないように。飛ばしたくないときは、「隠すスキンの要素」で flying_notes・soul_explosion を隠します)",
+        "en": "The maximum number of hit notes flying to the soul at the same time. When it is full, hitting a note removes the oldest flying note and the new one flies (so that very dense notes do not slow the game down with too many flying notes. To hide them, hide flying_notes and soul_explosion in \"Hidden skin elements\")"
+      },
+      "default": 128, "min": 1, "max": 1024, "step": 8, "unit": { "ja": "個", "en": "notes" }
     }
   },
   "Sound": {
-    "DON": { "filepath": "Sound/don.wav", "buffernum": 2 },
-    "KA": { "filepath": "Sound/ka.wav", "buffernum": 2 },
-    "BALLOON": { "filepath": "Sound/balloon.wav", "buffernum": 2 }
+    "DON": { "filepath": "Sound/don.wav", "buffernum": 1 },
+    "KA": { "filepath": "Sound/ka.wav", "buffernum": 1 },
+    "BALLOON": { "filepath": "Sound/balloon.wav", "buffernum": 1 }
   },
   "Title": {
     "elems": [
@@ -35,19 +43,19 @@
       "Elements/background.lua",
       "Elements/lane.lua",
       "Elements/lane_flash.lua",
-      "Elements/senotes.lua",
+      "Elements/senotes.wasm",
       "Elements/minitaiko.lua",
       "Elements/score.lua",
       "Elements/combo.lua",
       "Elements/soul.lua",
       "Elements/judge_frame.lua",
       "Elements/gogo_fire.lua",
-      "Elements/hit_back.lua",
+      "Elements/hit_back.wasm",
       "Elements/notes.lua",
       "Elements/balloon_count.lua",
-      "Elements/flying_notes.lua",
-      "Elements/soul_explosion.lua",
-      "Elements/hit_front.lua",
+      "Elements/flying_notes.wasm",
+      "Elements/soul_explosion.wasm",
+      "Elements/hit_front.wasm",
       "Elements/gogo_splash.lua",
       "Elements/titles.lua",
       "Elements/combo_balloon.lua",

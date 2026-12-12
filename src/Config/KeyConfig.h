@@ -33,6 +33,8 @@ enum class ShortcutId {
 	EditFirstBar,    // 譜面制作モード: 最初の小節へ (既定 Home)
 	EditPlay,        // 譜面制作モード: この小節から再生 (既定 Space)
 	OpenEditor,      // 譜面エディター (別のウィンドウ) を開く (既定 F7。譜面制作モードで譜面を読み込んでいるとき)
+	ToggleFullscreen, // フルスクリーンの切り替え (既定 F11。設定 Fullscreen を切り替えて保存する)
+	ReloadConfig,    // config.json を読み直す (既定 F8)
 	Count
 };
 
@@ -68,6 +70,7 @@ public:
 	static inline constexpr std::array<DrumPad, 4> Pads = { DrumPad::LeftKa, DrumPad::LeftDon, DrumPad::RightDon, DrumPad::RightKa };
 
 	KeyConfig();
+	bool operator==(const KeyConfig&) const = default;
 
 	// config.json の "KeyConfig" を読む。知らない名前・無効な値 (0..255 の整数でない) は読まない (今の割り当てのまま)。
 	// problems があれば、読まなかった項目ごとに理由を足す

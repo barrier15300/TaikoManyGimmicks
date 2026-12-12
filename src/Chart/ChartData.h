@@ -2,8 +2,10 @@
 #include "Platform.h"
 #include "Chart/ChartTypes.h"
 #include "Chart/DaijiroEnvironment.h"
-#include "Config/GameConfig.h"
+#include "Chart/GameEnvironment.h"
 #include "Core/Clock.h"
+#include "Core/SoundData.h"
+#include <span>
 
 namespace tmg {
 
@@ -110,8 +112,18 @@ public:
 	// ---- 譜面本体 ----
 	std::vector<TJANoteData> TJANoteDatas;
 	std::vector<TMGNoteData> TMGNoteDatas;
+	// .tmg の #GRADATION・#NOTESPAWN (命令のあった音符だけが持つので、音符の中に置かずにここに並べる。音符は添字を持つ。TmgChartParser::CommitNote)
+	std::vector<GradationData> Gradations;
+	std::vector<NoteSpawnData> NoteSpawns;
+	// .tmg の #CHANGESEVOL・#FORCEEND (命令の後の音符の添字。譜面の順。音符の中には持たない: 音符は何十万個にもなるので、音符を大きくしない)
+	std::vector<SeVolumeChangeData> SeVolumeChanges;
+	std::vector<int> ForceEndNotes;
+	// 曲の効果音の音量 (百分率。ヘッダーの SEVOL:。無い・設定 ChartHeaderSound を切ったときは 100。ChartSetup::FinishSong が決める)
+	double HeaderSeVolume = 100;
 
 	std::vector<BarlineData> BarlineDatas;
+	// 読んだファイル (0 は譜面のファイル。#INCLUDE で取り込んだもの。BarlineData::SourceFile の番号。.tja は空)
+	std::vector<std::string> SourceFiles;
 
 	std::vector<BranchData> BranchDatas;
 
@@ -129,6 +141,47 @@ public:
 		return index > 0 && index < (int)Lyrics.size() ? Lyrics[index] : Lyrics.front();
 	}
 	const std::string& NowLyric() const { return LyricText(NowLyricIndex); }
+
+	// 音符の #GRADATION (命令の無い音符なら nullptr)
+	const GradationData* GradationOf(const TMGNoteData& note) const {
+		return note.GradationIndex >= 0 && note.GradationIndex < (int)Gradations.size() ? &Gradations[(size_t)note.GradationIndex] : nullptr;
+	}
+	GradationData* GradationOf(const TMGNoteData& note) {
+		return const_cast<GradationData*>(std::as_const(*this).GradationOf(note));
+	}
+	// 音符の #GRADATION の種類 (命令の無い音符なら Null)
+	GradationType GradationFlagOf(const TMGNoteData& note) const {
+		const GradationData* gradation = GradationOf(note);
+		return gradation != nullptr ? gradation->Flag : GradationType::Null;
+	}
+	// 音符の #NOTESPAWN の並び (命令の無い音符なら空)
+	std::span<const NoteSpawnData> NoteSpawnsOf(const TMGNoteData& note) const {
+		if (note.NoteSpawnCount <= 0 || note.NoteSpawnFirst < 0 || (size_t)note.NoteSpawnFirst + (size_t)note.NoteSpawnCount > NoteSpawns.size()) { return {}; }
+		return { NoteSpawns.data() + note.NoteSpawnFirst, (size_t)note.NoteSpawnCount };
+	}
+	std::span<NoteSpawnData> NoteSpawnsOf(const TMGNoteData& note) {
+		const std::span<const NoteSpawnData> spawns = std::as_const(*this).NoteSpawnsOf(note);
+		return { const_cast<NoteSpawnData*>(spawns.data()), spawns.size() };
+	}
+
+	// 効果音の音量 (百分率): time (秒) までに過ぎた、今の分岐の #CHANGESEVOL のうち、譜面でいちばん後ろのもの (無ければ HeaderSeVolume)
+	double SeVolumeAt(double time) const {
+		double volume = HeaderSeVolume;
+		for (const SeVolumeChangeData& change : SeVolumeChanges) {
+			if (change.Note < 0 || change.Note >= (int)TMGNoteDatas.size()) { continue; }
+			const TMGNoteData& note = TMGNoteDatas[(size_t)change.Note];
+			if (note.AbsTime < time && OnPlayableBranch(note)) { volume = change.Volume; }
+		}
+		return volume;
+	}
+	// time (秒) までに、今の分岐の #FORCEEND (from 秒より後のもの) を過ぎたか
+	bool ForceEndAt(double time, double from) const {
+		return std::any_of(ForceEndNotes.begin(), ForceEndNotes.end(), [&](int index) {
+			if (index < 0 || index >= (int)TMGNoteDatas.size()) { return false; }
+			const TMGNoteData& note = TMGNoteDatas[(size_t)index];
+			return note.AbsTime >= from && note.AbsTime < time && OnPlayableBranch(note);
+		});
+	}
 
 	// 分岐の切り替えの動きの進み具合 (切り替わってから since 秒。動き出す前は負、終わると 1 を越える)
 	double BranchMotionProgress(double since) const {
@@ -165,6 +218,7 @@ public:
 		std::swap(Song, other.Song);
 		std::swap(SongPath, other.SongPath);
 		std::swap(SongVolume255, other.SongVolume255);
+		std::swap(HeaderSeVolume, other.HeaderSeVolume);
 		std::swap(SourcePath, other.SourcePath);
 		std::swap(SourceFromDrag, other.SourceFromDrag);
 		std::swap(SourceCourse, other.SourceCourse);

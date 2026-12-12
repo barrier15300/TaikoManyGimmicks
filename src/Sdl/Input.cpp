@@ -1,5 +1,6 @@
 ﻿// SDL3 のラッパー: 入力 (キーボード・マウス・文字入力欄)
 #include "Sdl/Input.h"
+#include "Sdl/Font.h"
 #include "Sdl/Graphics.h"
 #include "Sdl/Internal.h"
 
@@ -337,6 +338,34 @@ int MouseButtons() {
 	return result;
 }
 
+namespace {
+
+// ウィンドウの座標 (SDL のマウスの座標) と、ゲームの画面の座標の対応 (Present で縦横比を保って拡大して描いている)
+class ScreenMapping {
+public:
+	explicit ScreenMapping(SDL_Window* window) {
+		int windowW = 1, windowH = 1, pixelW = 1, pixelH = 1;
+		if (window != nullptr) {
+			SDL_GetWindowSize(window, &windowW, &windowH);
+			SDL_GetWindowSizeInPixels(window, &pixelW, &pixelH);
+		}
+		density_ = windowW > 0 && pixelW > 0 ? (double)pixelW / windowW : 1.0;
+		vp_ = PresentViewport(pixelW, pixelH);
+	}
+	// ウィンドウ → ゲームの画面
+	double ToScreenX(double wx) const { return (wx * density_ - vp_.x) * ScreenWidth() / vp_.w; }
+	double ToScreenY(double wy) const { return (wy * density_ - vp_.y) * ScreenHeight() / vp_.h; }
+	// ゲームの画面 → ウィンドウ
+	double ToWindowX(double x) const { return (x * vp_.w / ScreenWidth() + vp_.x) / density_; }
+	double ToWindowY(double y) const { return (y * vp_.h / ScreenHeight() + vp_.y) / density_; }
+
+private:
+	double density_ = 1; // ウィンドウの座標 1 あたりの画素
+	Viewport vp_;
+};
+
+} // namespace
+
 void MousePosition(int& x, int& y) {
 	if (OtherWindowHasMouse()) {
 		// 譜面エディターのウィンドウの上 (SDL の座標はそのウィンドウのもの): ゲームの画面の外にいることにする
@@ -345,19 +374,22 @@ void MousePosition(int& x, int& y) {
 	}
 	float wx = 0, wy = 0;
 	SDL_GetMouseState(&wx, &wy);
-	// ウィンドウの座標 → ゲームの画面の座標 (Present で拡大して描いている分を戻す)
+	const ScreenMapping mapping(Window());
+	x = (int)std::floor(mapping.ToScreenX(wx));
+	y = (int)std::floor(mapping.ToScreenY(wy));
+}
+
+bool SetMousePosition(double x, double y) {
 	SDL_Window* window = Window();
-	int windowW = 1, windowH = 1, pixelW = 1, pixelH = 1;
-	if (window != nullptr) {
-		SDL_GetWindowSize(window, &windowW, &windowH);
-		SDL_GetWindowSizeInPixels(window, &pixelW, &pixelH);
-	}
-	const double density = windowW > 0 ? (double)pixelW / windowW : 1.0;
-	const Viewport vp = PresentViewport(pixelW, pixelH);
-	const double sx = (wx * density - vp.x) * ScreenWidth() / vp.w;
-	const double sy = (wy * density - vp.y) * ScreenHeight() / vp.h;
-	x = (int)std::floor(sx);
-	y = (int)std::floor(sy);
+	if (window == nullptr || !std::isfinite(x) || !std::isfinite(y)) { return false; }
+	const SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+	if ((flags & SDL_WINDOW_INPUT_FOCUS) == 0 || (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0) { return false; }
+	// 画面の中に収めて、その画素の真ん中へ (MousePosition で読むと (x, y) になるように)
+	x = std::clamp(std::floor(x), 0.0, ScreenWidth() - 1.0) + 0.5;
+	y = std::clamp(std::floor(y), 0.0, ScreenHeight() - 1.0) + 0.5;
+	const ScreenMapping mapping(window);
+	SDL_WarpMouseInWindow(window, (float)mapping.ToWindowX(x), (float)mapping.ToWindowY(y));
+	return true;
 }
 
 int MouseWheel(bool reset) {
@@ -408,21 +440,26 @@ void TextInput::SetText(const std::string& text) const {
 	box_->cursor = text.size();
 }
 
-void TextInput::Draw(int x, int y) const {
+bool TextInput::IsComposing() const { return box_ && !box_->composition.empty(); }
+
+void TextInput::Draw(int x, int y, const Font* font, int height) const {
 	if (!box_) { return; }
 	const Color white = Rgb(255, 255, 255);
 	const std::string before = box_->text.substr(0, box_->cursor);
 	const std::string after = box_->text.substr(box_->cursor);
-	gfx::DrawString((float)x, (float)y, before + box_->composition + after, white);
+	auto width = [font](const std::string& text) { return font != nullptr ? font->Width(text) : gfx::StringWidth(text); };
+	if (font != nullptr) { font->Draw((float)x, (float)y, before + box_->composition + after, white); }
+	else { gfx::DrawString((float)x, (float)y, before + box_->composition + after, white); }
 	if (!IsActive()) { return; }
-	const int cursorX = x + gfx::StringWidth(before + box_->composition);
+	const int cursorX = x + width(before + box_->composition);
+	const int line = (std::max)(1, height / 16); // (下線とカーソルの太さ)
 	if (!box_->composition.empty()) {
 		// 変換中の文字に下線
-		const int startX = x + gfx::StringWidth(before);
-		gfx::DrawBox(startX, y + 16, cursorX, y + 17, white);
+		const int startX = x + width(before);
+		gfx::DrawBox(startX, y + height, cursorX, y + height + line, white);
 	}
 	// カーソルは 0.5 秒ごとに点滅
-	if ((NowNs() / 500000000LL) % 2 == 0) { gfx::DrawBox(cursorX, y, cursorX + 2, y + 16, white); }
+	if ((NowNs() / 500000000LL) % 2 == 0) { gfx::DrawBox(cursorX, y, cursorX + 2 * line, y + height, white); }
 	// IME の候補の窓をカーソルの近くに出す (ウィンドウの座標)
 	if (SDL_Window* window = Window()) {
 		int windowW = 1, windowH = 1, pixelW = 1, pixelH = 1;
@@ -431,7 +468,7 @@ void TextInput::Draw(int x, int y) const {
 		const Viewport vp = PresentViewport(pixelW, pixelH);
 		const double density = windowW > 0 ? (double)pixelW / windowW : 1.0;
 		const double scale = (double)vp.w / ScreenWidth();
-		const SDL_Rect area{ (int)((vp.x + x * scale) / density), (int)((vp.y + y * scale) / density), 1, (int)(16 * scale / density) };
+		const SDL_Rect area{ (int)((vp.x + x * scale) / density), (int)((vp.y + y * scale) / density), 1, (int)(height * scale / density) };
 		SDL_SetTextInputArea(window, &area, (int)((cursorX - x) * scale / density));
 	}
 }

@@ -12,7 +12,8 @@ class Localization;
 //
 // 画像・フォント・並べ方・動きは、すべてスキンの要素 (Lua。Script/SkinElements) が持つ。ここには無い。
 // 設定ファイルは Skins/<スキン>/skinconfig.json (UTF-8。// と /* */ のコメントを書ける。書き方は SKIN_SCRIPT.md)。
-//   { "Info":  { "name": "Default", "rx": 1280, "ry": 720 },
+// (譜面に同梱したスキン (譜面の SKIN:) は、Skins の外のフォルダのパスで読む。FolderPathOf)
+//   { "Info":  { "name": "Default", "rx": 1280, "ry": 720, "emulate": { "rx": 1280, "ry": 720 } }, // (emulate: エミュレート解像度。SkinMetrics::EmulateX)
 //     "Sound": { "DON": { "filepath": "Sound/don.wav", "buffernum": 2 }, … },
 //     "Title": { "elems": [ "Elements/title.lua" ] },            // 画面 (Title・SongSelect・Loading・Playing・Result)
 //     "Playing": {
@@ -40,11 +41,16 @@ public:
 	// 設定ファイル (skinconfig.json) のパス
 	std::string ConfigPath() const { return ConfigPathOf(folderName_); }
 	// スキンのフォルダの中のファイルのパス
-	std::string ResourcePath(const std::string& relative) const { return "Skins/" + folderName_ + "/" + relative; }
-	// 読んでいるスキンのフォルダ名 (Skins の中)
+	std::string ResourcePath(const std::string& relative) const { return FolderPathOf(folderName_) + "/" + relative; }
+	// 読んでいるスキンのフォルダ名 (Skins の中。譜面に同梱したスキンなら、そのフォルダのパス)
 	const std::string& FolderName() const { return folderName_; }
 	// 選べるスキン (Skins フォルダの中の、skinconfig.json のあるフォルダの名前。名前の順)
 	static std::vector<std::string> List();
+	// スキンのフォルダ: Skins の中のフォルダ名なら "Skins/名前"、パス (/ か \ を含む。譜面に同梱したスキン) ならそのまま
+	static std::string FolderPathOf(const std::string& folderName) {
+		return folderName.find_first_of("/\\") != std::string::npos ? folderName : "Skins/" + folderName;
+	}
+	static std::string ConfigPathOf(const std::string& folderName) { return FolderPathOf(folderName) + "/skinconfig.json"; }
 
 	const SoundData& Sound(SoundID id) const { return sounds_[(size_t)id]; }
 
@@ -66,6 +72,8 @@ public:
 	void SetSeVolume(int volume255);               // 0..255
 	// 効果音を鳴らさずに log に記録する (録画の書き出し中。nullptr で元に戻す)
 	void SetSeLog(SeLog* log) { seLog_ = log; }
+	// 録画の書き出し中なら、その記録 (スキンの要素が鳴らす音も記録する: SkinSound)
+	SeLog* SeLogOf() const { return seLog_; }
 
 private:
 	// skinconfig.json に書いてある効果音
@@ -75,7 +83,6 @@ private:
 		int bufferNum = 0;
 	};
 
-	static std::string ConfigPathOf(const std::string& folderName) { return "Skins/" + folderName + "/skinconfig.json"; }
 	SoundData LoadSoundData(const SoundSpec& spec, int seVolume255) const;
 	void ShowWarnings(bool quiet);
 

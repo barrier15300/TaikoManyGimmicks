@@ -2,6 +2,7 @@
 #include "App/GameContext.h"
 #include "App/SettingActions.h"
 #include "Config/SettingsFile.h"
+#include "Record/RecordContainers.h"
 #include "Render/LabelText.h"
 #include "Util/Encoding.h"
 #include "Util/NumberParse.h"
@@ -118,6 +119,40 @@ void CommandConsole::BuildCommands() {
 		return candidates;
 	};
 
+	// 自動更新 (App/Updater)
+	//   /Update         … 新しい版があればダウンロードする (まだ確かめていなければ確かめる)
+	//   /Update check   … 新しい版を確かめ直す
+	//   /Update restart … ダウンロードして (済んでいれば今)、ゲームを再起動して入れ替える
+	AddAction("Update", A::Always, TrKey("[check | restart]  新しい版に更新する (省くと、新しい版があればダウンロード。check は確かめ直す。restart はダウンロードしたら再起動して入れ替える)"),
+		[this](const std::string& argument) {
+		Updater& updater = ctx_.updater;
+		const Localization& lang = ctx_.lang;
+		const std::string mode = Text::ToLower(Text::Trim(argument));
+		if (!mode.empty() && mode != "check" && mode != "restart") { return lang.Format("「{0}」は分かりません (check か restart)", mode); }
+		if (mode == "check" || updater.CurrentStage() == Updater::Stage::Idle) { updater.Check(); }
+		const bool restart = mode == "restart";
+		if (restart) { updater.RequestRestart(); } // (確かめている途中なら、見つかったらダウンロードする: SceneDirector::PollUpdater)
+		const std::optional<Updater::Release> release = updater.FoundRelease();
+		const std::string version = release ? release->version : std::string();
+		switch (updater.CurrentStage()) {
+		case Updater::Stage::Checking:
+			return restart ? lang.Tr("新しい版を確かめています… (あれば、ダウンロードしてから、再起動して入れ替えます)") : lang.Tr("新しい版を確かめています… (あれば知らせます)");
+		case Updater::Stage::Found:
+			updater.Download();
+			[[fallthrough]];
+		case Updater::Stage::Downloading:
+			return restart ? lang.Format("{0} をダウンロードしています ({1})。終わったら、再起動して入れ替えます", version, release ? release->SizeText() : std::string())
+				: lang.Format("{0} をダウンロードしています ({1})。終わったら知らせます", version, release ? release->SizeText() : std::string());
+		case Updater::Stage::Ready:
+			return restart ? lang.Format("再起動して {0} に入れ替えます", version)
+				: lang.Format("{0} の準備ができています。/Update restart で再起動して入れ替えます (終えるときにも入れ替えます)", version);
+		default: // (今ちょうど確かめ終わって、新しい版が無かった。結果は別に出る)
+			updater.CancelRestart();
+			return lang.Tr("新しい版を確かめています… (あれば知らせます)");
+		}
+	});
+	commands_.back().choiceSource = [] { return std::vector<std::string>{ "check", "restart" }; };
+
 	AddAction("SaveReplay", A::Always, TrKey("[名前]  最後の演奏データに名前を付けて残す (省くと「曲名 日時」)"), [this](const std::string& argument) {
 		std::string error;
 		const std::optional<Replay> replay = Replay::Load(Replay::LastPath, error, ctx_.lang);
@@ -216,6 +251,14 @@ void CommandConsole::BuildCommands() {
 		std::string notice;
 		if (!SettingActions::Save(ctx_, notice)) { return notice; }
 		return ctx_.lang.Format("今の設定を {0} に保存しました", SettingsFile::DefaultPath) + (notice.empty() ? std::string() : ctx_.lang.Format("。{0}", notice));
+	});
+	AddAction("ReloadConfig", A::Always, TrKey("config.json を読み直して、変わった設定を反映する (書き間違いがあれば何も変えない)"), [this](const std::string&) {
+		return SettingActions::Reload(ctx_);
+	});
+	// (終えるのは SceneDirector::PollRestart。演奏中・読み込み中は、終わってから)
+	AddAction("Restart", A::Always, TrKey("ゲームを再起動する (今の設定を保存してから。演奏中・読み込み中は、終わってから)"), [this](const std::string&) {
+		ctx_.restartRequested = true;
+		return ctx_.lang.Tr("今の設定を保存して、ゲームを再起動します");
 	});
 
 	// ショートカットキー (config.json の "KeyConfig")。設定画面で変えたときと同じく、すぐ config.json に保存する
@@ -323,10 +366,30 @@ void CommandConsole::AddConfigSetting(const char* name, const SettingInfo& info)
 			return names;
 		};
 	}
-	if (info.list == SettingList::AudioDrivers) {
-		command.choiceSource = [] {
+	if (info.list == SettingList::AudioEncoders) {
+		command.choiceSource = [this] {
+			ctx_.audioEncoders.Probe(ctx_.config.FfmpegPath, ctx_.config.RecordExtension);
+			return AudioEncoders::UsableNames(ctx_.audioEncoders.Snapshot());
+		};
+	}
+	if (info.list == SettingList::AudioEncoderArgs) {
+		command.choiceSource = [this] {
+			const std::string recommended(AudioEncoders::RecommendedArgs(AudioEncoders::NameOf(ctx_.config.RecordAudioEncoder)));
+			return recommended.empty() ? std::vector<std::string>{ "\"\"" } : std::vector<std::string>{ recommended };
+		};
+	}
+	if (info.list == SettingList::AudioDrivers || info.list == SettingList::RenderDrivers) {
+		const bool audio = info.list == SettingList::AudioDrivers;
+		command.choiceSource = [audio] {
 			std::vector<std::string> names{ "Auto" };
-			for (const std::string& driver : sys::AudioDrivers()) { names.push_back(driver); }
+			for (const std::string& driver : audio ? sys::AudioDrivers() : sys::RenderDrivers()) { names.push_back(driver); }
+			return names;
+		};
+	}
+	if (info.list == SettingList::RecordContainers) {
+		command.choiceSource = [] {
+			std::vector<std::string> names;
+			for (const RecordContainers::Candidate& candidate : RecordContainers::Candidates) { names.emplace_back(candidate.extension); }
 			return names;
 		};
 	}
@@ -450,12 +513,17 @@ bool CommandConsole::Update(bool exporting) {
 		input_ = TextInput::Make(); // 長さの上限は無し
 		input_.Activate();
 		completion_ = Completion();
+		history_.index = history_.lines.size();
+		history_.draft.clear();
 		return true;
 	}
 
 	switch (input_.State()) {
 	case TextInput::Status::Editing:
-		if (ctx_.input.Triggered(Key::Tab)) { Complete(); }
+		if (input_.IsComposing()) { return true; } // (IME の変換中のキーは IME が使う)
+		if (ctx_.input.Triggered(Key::Tab)) { Complete(ctx_.input.ShiftDown() ? -1 : 1); }
+		else if (ctx_.input.Triggered(Key::Up)) { BrowseHistory(-1); }
+		else if (ctx_.input.Triggered(Key::Down)) { BrowseHistory(1); }
 		return true;
 	case TextInput::Status::Accepted: Close(true); break;   // Enter
 	default:                          Close(false); break;  // Esc など
@@ -467,7 +535,8 @@ bool CommandConsole::Update(bool exporting) {
 //   候補が 1 つ   → コマンド名 + " " まで埋める
 //   候補が複数    → 共通部分まで埋める。もう埋まっていれば、Tab を押すたびに候補を順に切り替える
 //   引数を入力中 → 候補のある設定なら候補 (true / false など) を順に切り替える
-void CommandConsole::Complete() {
+// Shift+Tab (step = -1) は逆の順に切り替える (切り替え始めは最後の候補から)
+void CommandConsole::Complete(int step) {
 	std::string typed = TypedText();
 
 	// Tab を押し続けて候補を切り替えている途中なら、切り替え前の入力を基準にする
@@ -492,7 +561,7 @@ void CommandConsole::Complete() {
 			if (values.empty()) { values = all; }
 			if (values.empty()) { return; }
 			const int count = (int)values.size();
-			completion_.index = cycling ? (completion_.index + 1) % count : 0;
+			completion_.index = cycling ? (completion_.index + step + count) % count : (step > 0 ? 0 : count - 1);
 			SetCompletion(base, command.name + " " + values[(size_t)completion_.index]);
 			return;
 		}
@@ -513,9 +582,10 @@ void CommandConsole::Complete() {
 		return;
 	}
 
+	const int count = (int)candidates.size();
 	if (cycling) {
-		completion_.index = (completion_.index + 1) % (int)candidates.size();
-		SetCompletion(base, candidates[completion_.index]->name);
+		completion_.index = (completion_.index + step + count) % count;
+		SetCompletion(base, candidates[(size_t)completion_.index]->name);
 		return;
 	}
 
@@ -535,8 +605,26 @@ void CommandConsole::Complete() {
 		return;
 	}
 	// これ以上埋められないので、候補を順に出す
-	completion_.index = 0;
-	SetCompletion(base, candidates[0]->name);
+	completion_.index = step > 0 ? 0 : count - 1;
+	SetCompletion(base, candidates[(size_t)completion_.index]->name);
+}
+
+void CommandConsole::BrowseHistory(int step) {
+	const size_t count = history_.lines.size();
+	const size_t index = (std::min)(history_.index, count);
+	if (step < 0 ? index == 0 : index >= count) { return; }
+	if (index == count) { history_.draft = TypedText(); } // (いちばん新しい行の次まで戻ったら、これを出す)
+	history_.index = step < 0 ? index - 1 : index + 1;
+	input_.SetText(history_.index == count ? history_.draft : history_.lines[history_.index]);
+	completion_ = Completion();
+}
+
+void CommandConsole::AddHistory(const std::string& line) {
+	const std::string trimmed = Text::Trim(line);
+	if (trimmed.empty()) { return; }
+	std::erase(history_.lines, trimmed); // (同じ行は新しいものだけ残す)
+	history_.lines.push_back(trimmed);
+	if (history_.lines.size() > History::MaxLines) { history_.lines.erase(history_.lines.begin()); }
 }
 
 void CommandConsole::SetCompletion(const std::string& base, const std::string& result) {
@@ -553,6 +641,7 @@ void CommandConsole::Close(bool execute) {
 	ctx_.input.BlockNewPresses();
 	ctx_.mouse.BlockNewPresses();
 	if (execute) {
+		AddHistory(line);
 		Execute(line);
 	}
 }
@@ -666,7 +755,7 @@ std::vector<std::string> CommandConsole::DetailLines(const Command& command) con
 		lines.push_back(summary);
 		lines.push_back(std::string("  ") + ctx_.lang.Tr(info.description));
 		if (!info.Choices().empty()) {
-			lines.push_back(ctx_.lang.Format("  候補 (Tab で切り替え): {0}", info.Accepts(ctx_.lang)));
+			lines.push_back(ctx_.lang.Format("  候補 (Tab・Shift+Tab で切り替え): {0}", info.Accepts(ctx_.lang)));
 		}
 		if (info.type == SettingType::String && info.allowEmpty) {
 			lines.push_back(ctx_.lang.Format("  空にするには: /{0} \"\"", command.name));

@@ -4,6 +4,7 @@
 #include "Config/GameConfig.h"
 #include "Core/FadeController.h"
 #include "Core/FixedText.h"
+#include "Record/RecordContainers.h"
 #include "Skin/Skin.h"
 #include "Util/Encoding.h"
 
@@ -65,6 +66,8 @@ void RecordSession::Reset(const GameConfig& config, const Skin& skin) {
 	}
 	seHanded_ = 0;
 	songHanded_ = false;
+	songStop_.reset();
+	songStopHanded_ = false;
 	pendingCaptures_.clear();
 	nextCapture_ = 0;
 
@@ -99,6 +102,7 @@ bool RecordSession::Begin(const GameConfig& config, const VideoEncoders::Choice&
 		speed_ = chart.PlaySpeed;
 		tick_ = 0.0005 * speed_;
 	}
+	se_.SetTimeScale(speed_); // (スキンの要素の音が鳴り終わる、譜面上の時刻を決める)
 	replay_ = replay;
 
 	// ---- 出力先: <RecordFolder>/<曲名> <日時>.<拡張子> ----
@@ -108,8 +112,7 @@ bool RecordSession::Begin(const GameConfig& config, const VideoEncoders::Choice&
 	folder = std::filesystem::absolute(folder, error);
 	folder_ = folder;
 	const std::string base = Replay::SafeFileName(chart.Title) + " " + Replay::Now("%Y%m%d-%H%M%S");
-	std::string extension = config.RecordExtension.empty() ? std::string("mp4") : config.RecordExtension;
-	if (extension.front() == '.') { extension.erase(0, 1); }
+	const std::string extension = RecordContainers::ExtensionOf(config.RecordExtension);
 	output_ = folder / Encoding::ToPath(base + "." + extension);
 	videoTemp_ = folder / Encoding::ToPath(base + ".video." + Ffmpeg::VideoExtension(video.encoder));
 	audioTemp_ = folder / Encoding::ToPath(base + ".audio.wav");
@@ -130,7 +133,6 @@ bool RecordSession::Begin(const GameConfig& config, const VideoEncoders::Choice&
 		const SoundID id = (SoundID)i;
 		const bool followsPlaySpeed = id == SoundID::GAME_SOUND_DON || id == SoundID::GAME_SOUND_KA || id == SoundID::GAME_SOUND_BALLOON;
 		source.speed = data.frequency > 0 && frequency > 0 ? (double)frequency / data.frequency : (followsPlaySpeed ? seSpeed_ : 1);
-		source.gain = AudioMix::GainOf(data.volume255);
 		source.buffers = (std::max)(data.bufferNum, 1);
 	}
 
@@ -177,7 +179,12 @@ bool RecordSession::UpdateSong(double blankTime, double now) {
 		songStarted_ = true;
 		songStart_ = blankTime;
 	}
-	return songStarted_ && now - songStart_ < songLength_;
+	return songStarted_ && now - songStart_ < songLength_ && !(songStop_ && now >= *songStop_);
+}
+
+void RecordSession::StopSong(double now) {
+	std::lock_guard<std::mutex> lock(soundMutex_);
+	if (!songStop_) { songStop_ = now; }
 }
 
 void RecordSession::MarkEnded() {
@@ -253,20 +260,19 @@ bool RecordSession::FlushCaptures(std::string& error) {
 bool RecordSession::DeliverOldestCapture(std::string& error, bool timed) {
 	const size_t oldest = pendingCaptures_.front();
 	pendingCaptures_.pop_front();
-	int pitch = 0;
 	const bool measure = timed && stats_;
 	const long long waitStart = measure ? Clock::NowNs() : 0;
-	const std::uint8_t* pixels = captures_[oldest].Wait(pitch);
+	const PixelView frame = captures_[oldest].Wait();
 	if (measure) { statsCaptureWaitNs_ += Clock::NowNs() - waitStart; }
-	if (pixels == nullptr) {
+	if (frame.Empty() || frame.Width() != width_ || frame.Height() != height_) {
 		error = lang_.Tr("描いた画面を読み取れませんでした");
 		return false;
 	}
-	return DeliverFrame(pixels, pitch, error);
+	return DeliverFrame(frame, error);
 }
 
-bool RecordSession::DeliverFrame(const unsigned char* pixels, int pitch, std::string& error) {
-	if (QueueFrame(pixels, pitch)) { return true; }
+bool RecordSession::DeliverFrame(const PixelView& frame, std::string& error) {
+	if (QueueFrame(frame)) { return true; }
 	// ffmpeg が先に終わった (エンコーダの指定が違うなど): 映像のスレッドが終了コードと出力から理由を出している
 	error = WorkerError();
 	if (error.empty()) { error = lang_.Tr("ffmpeg が途中で終わりました"); }
@@ -282,13 +288,13 @@ double RecordSession::AverageFps() const {
 // 映像・音声のスレッドとの受け渡し (メインスレッド)
 // ------------------------------------------------------------
 
-bool RecordSession::QueueFrame(const unsigned char* pixels, int pitch) {
-	if (pixels == nullptr) { return false; }
+bool RecordSession::QueueFrame(const PixelView& frame) {
+	if (frame.Empty()) { return false; }
 	if (directFrames_) {
 		// エンコーダが自分の置き場に写して GPU に送る (置き場が全部使われていれば空くまで待つ)
 		if (stop_) { return false; }
 		const long long copyStart = stats_ ? Clock::NowNs() : 0;
-		const bool written = encoder_.WriteFrame(pixels, pitch, width_, height_);
+		const bool written = encoder_.WriteFrame(frame);
 		if (stats_) { statsCopyNs_ += Clock::NowNs() - copyStart; }
 		if (!written && !stop_) { VideoFailed(encoder_.VideoError()); }
 		return written;
@@ -306,11 +312,8 @@ bool RecordSession::QueueFrame(const unsigned char* pixels, int pitch) {
 	}
 	const long long copyStart = stats_ ? Clock::NowNs() : 0;
 	// 1 行の余り (pitch > 幅 × 4) を詰めて写す
-	const size_t rowBytes = (size_t)width_ * 4;
-	buffer.resize(rowBytes * height_);
-	for (int y = 0; y < height_; ++y) {
-		std::memcpy(buffer.data() + rowBytes * y, pixels + (size_t)pitch * y, rowBytes);
-	}
+	buffer.resize(frame.RowBytes() * (size_t)frame.Height());
+	frame.CopyPacked(buffer);
 	if (stats_) { statsCopyNs_ += Clock::NowNs() - copyStart; }
 	{
 		std::lock_guard<std::mutex> lock(frameMutex_);
@@ -328,10 +331,26 @@ void RecordSession::HandOverSounds(bool final) {
 			songHanded_ = true;
 			if (song_.Frames() > 0) { pendingSounds_.push_back(SoundStart{ songStart_ / speed_, kSongId }); }
 		}
+		if (songHanded_ && songStop_ && !songStopHanded_) {
+			songStopHanded_ = true;
+			pendingSounds_.push_back(SoundStart{ *songStop_ / speed_, kSongStopId });
+		}
 		// 効果音は譜面上の時刻で記録してある。動画の時刻は再生速度で割ったもの
 		const auto& events = se_.Events();
 		for (; seHanded_ < events.size(); ++seHanded_) {
-			pendingSounds_.push_back(SoundStart{ events[seHanded_].time / speed_, (int)events[seHanded_].id });
+			const SeLog::Event& event = events[seHanded_];
+			SoundStart sound{ event.time / speed_, (int)event.id, event.volume255 };
+			if (event.skinSound >= 0) {
+				const SeLog::SkinSource& source = se_.SkinSources()[(size_t)event.skinSound];
+				sound.id = kSkinSoundId;
+				sound.skinSound = event.skinSound;
+				sound.path = source.path;
+				sound.voices = source.voices;
+				sound.speed = event.speed;
+				sound.loop = event.loop;
+				sound.stop = event.stop;
+			}
+			pendingSounds_.push_back(std::move(sound));
 		}
 		if (final) {
 			audioClosed_ = true;
@@ -444,7 +463,7 @@ void RecordSession::VideoWork() {
 			readyFrames_.pop_front();
 		}
 		const long long encodeStart = stats_ ? Clock::NowNs() : 0;
-		const bool written = encoder_.WriteFrame(frame.data(), width_ * 4, width_, height_);
+		const bool written = encoder_.WriteFrame(PixelView(frame, width_, height_, width_ * 4));
 		if (stats_) { statsEncodeNs_ += Clock::NowNs() - encodeStart; }
 		{
 			std::lock_guard<std::mutex> lock(frameMutex_);
@@ -477,6 +496,8 @@ void RecordSession::AudioWork() {
 	// 効果音ごとに、鳴っている (同時に鳴らせる数の中の) 音の番号 (古い順)
 	std::array<std::deque<size_t>, (int)SoundID::SoundCount> playing;
 	std::vector<SoundStart> sounds;
+	std::optional<size_t> songVoice; // 曲の音の番号 (止めるときに使う)
+	std::map<int, SkinSource> skinSources; // スキンの要素の音 (初めて鳴らすときに読む。SeLog::SkinSources() の番号ごと)
 	double handledSec = 0; // 前に受け取った audioKnownSec_
 	for (;;) {
 		double knownSec = 0;
@@ -501,14 +522,43 @@ void RecordSession::AudioWork() {
 				voice.clip = &song_;
 				voice.speed = songSpeed_;
 				voice.gain = songGain_;
-				wav.AddVoice(voice);
+				songVoice = wav.AddVoice(voice);
+				continue;
+			}
+			if (sound.id == kSongStopId) {
+				if (songVoice) { wav.SetVoiceEnd(*songVoice, sound.sec); }
+				continue;
+			}
+			if (sound.id == kSkinSoundId) {
+				auto [found, added] = skinSources.try_emplace(sound.skinSound);
+				SkinSource& source = found->second;
+				if (added) {
+					AudioMix::Load(sound.path, source.clip);
+					source.voices = (std::max)(sound.voices, 1);
+				}
+				if (sound.stop) {
+					for (size_t index : source.playing) { wav.SetVoiceEnd(index, sound.sec); }
+					source.playing.clear();
+					continue;
+				}
+				if (source.clip.Frames() == 0) { continue; }
+				voice.clip = &source.clip;
+				voice.speed = sound.speed;
+				voice.gain = AudioMix::GainOf(sound.volume255);
+				voice.loop = sound.loop;
+				// 同時に鳴らせる数を超えたら、いちばん古い声を止める (演奏中の Sound と同じ)
+				if ((int)source.playing.size() >= source.voices) {
+					wav.SetVoiceEnd(source.playing.front(), sound.sec);
+					source.playing.pop_front();
+				}
+				source.playing.push_back(wav.AddVoice(voice));
 				continue;
 			}
 			const SeSource& source = seSources_[sound.id];
 			if (source.clip.Frames() == 0) { continue; }
 			voice.clip = &source.clip;
 			voice.speed = source.speed;
-			voice.gain = source.gain;
+			voice.gain = AudioMix::GainOf(sound.volume255);
 			// 同時に鳴らせる数を超えたら、いちばん古い音をここで止めて、その分をこの音が使う (Sound も古いものから順に使い回す)
 			auto& queue = playing[sound.id];
 			if ((int)queue.size() >= source.buffers) {

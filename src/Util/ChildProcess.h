@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "Platform.h"
+#include "PlatformBase.h"
 
 namespace tmg {
 
@@ -34,7 +34,7 @@ public:
 	// pipeBytes: パイプの大きさ (大きいほど子の処理待ちで止まりにくい)
 	bool StartWithInput(const Arguments& argv, const std::filesystem::path& logPath, unsigned long pipeBytes);
 	// 標準入力へ書く (全部書けるまで待つ)。子が終わっていて書けなければ false
-	bool WriteInput(const void* data, size_t size);
+	bool WriteInput(std::span<const std::byte> data);
 	// 標準入力を閉じる (子に入力の終わりを伝える)
 	void CloseInput();
 	// 出力を 1 行読む ('\n' か '\r' で区切る。空行は飛ばす)。出力が終われば false
@@ -53,6 +53,14 @@ public:
 	// 設定に書いた「-preset veryfast -crf 18」のような文字列を引数に分ける (シェルの展開はしない)
 	// 規則は MSVC の CRT と同じ: 空白・タブで区切り、"…" の中の空白は区切らない。\" は '"'、'"' の前の \\ は '\'
 	static Arguments SplitArguments(const std::string& text);
+
+	// commands をすべて同時に起動し、出力を読み捨てて、終わるのを待つ (ffmpeg のエンコーダが使えるかを確かめるときなど)。
+	// 戻り値は commands と同じ順の終了コード (引数が空のもの・起動できなかったものは nullopt)。
+	// timeout を過ぎたら、終わっていないものを終わらせる (その終了コードは 0 以外になる)
+	static std::vector<std::optional<unsigned long>> RunAll(const std::vector<Arguments>& commands, std::chrono::milliseconds timeout);
+	// argv を起動して、待たずに手放す (ジョブ・プロセスグループの決まりから外し、このプロセスが終わっても動き続ける。
+	// 標準入出力はこのプロセスのもの)。自動更新で、入れ替えたゲームを起動し直すときに使う (App/Updater)。起動できなければ false
+	static bool StartDetached(const Arguments& argv);
 
 private:
 	void Close();

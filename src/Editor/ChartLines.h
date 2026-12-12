@@ -26,6 +26,8 @@ public:
 	int FileIndex(const std::string& path) const;
 	// ファイル path の line 行目の、展開した行 (無ければ -1。何か所でも取り込んでいれば最初)
 	int IndexOf(const std::string& path, int line) const;
+	// ファイルの番号 file (paths の番号) の line 行目の、展開した行 (無ければ -1。何か所でも取り込んでいれば最初)
+	int IndexAt(int file, int line) const;
 	// 展開した行 index の、元のファイルのパスと行
 	const std::string& PathOf(int index) const { return paths[(size_t)files[(size_t)index]]; }
 	int FileLineOf(int index) const { return fileLines[(size_t)index]; }

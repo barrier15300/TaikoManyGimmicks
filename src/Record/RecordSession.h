@@ -64,6 +64,8 @@ public:
 	bool HasSong() const { return songLength_ > 0; }
 	// 演奏が終わった (曲が終わった)。この後フェードアウトの分だけ書く
 	void MarkEnded();
+	// 曲を now (譜面上の時刻) で止める (.tmg の #FORCEEND。この後は鳴らない)
+	void StopSong(double now);
 	bool Ended() const { return ended_; }
 	// 描いて映像のスレッドに渡す (draw: 今の描画先に演奏画面を描く)。最後のフレームなら仕上げを始める
 	void RenderFrame(const std::function<void()>& draw);
@@ -77,16 +79,32 @@ private:
 	public:
 		AudioMix::Clip clip;
 		double speed = 1;  // 周波数の倍率 (Skin::ApplySePlaySpeed)
-		float gain = 1;
 		int buffers = 1;   // 同時に鳴らせる数 (超えたら古いものから止まる)
 	};
 	// 音声のスレッドへ渡す音 1 つ (動画の時刻で)
 	class SoundStart {
 	public:
 		double sec = 0;
-		int id = kSongId;  // 効果音なら SoundID、曲なら kSongId
+		int id = kSongId;  // 効果音なら SoundID、曲なら kSongId (鳴らし始める)・kSongStopId (止める)、スキンの要素の音なら kSkinSoundId
+		int volume255 = 255; // 効果音の音量 (鳴らしたときのもの)
+		// スキンの要素の音 (SeLog::SkinSources() の番号・ファイル・同時に鳴らせる数・速さ・繰り返すか・止めるか)
+		int skinSound = -1;
+		std::string path;
+		int voices = 1;
+		double speed = 1;
+		bool loop = false;
+		bool stop = false;
+	};
+	// 音声のスレッドが持つ、スキンの要素の音 1 つ
+	class SkinSource {
+	public:
+		AudioMix::Clip clip;
+		int voices = 1;
+		std::deque<size_t> playing; // 鳴らした声の番号 (古い順。同時に鳴らせる数を超えたら古いものを止める)
 	};
 	static inline constexpr int kSongId = -1;
+	static inline constexpr int kSongStopId = -2;
+	static inline constexpr int kSkinSoundId = -3;
 	static inline constexpr int kAudioRate = 48000;
 	static inline constexpr size_t kFrameSlots = 3; // 映像のスレッドへ渡すフレームの置き場の数
 
@@ -103,7 +121,7 @@ private:
 	void AudioWork();   // 音声のスレッド
 	void FinishWork();  // 仕上げのスレッド
 	// 読み取った画面を映像のスレッドに渡す (置き場が空くまで待つ)。映像のスレッドが失敗・中止していれば false
-	bool QueueFrame(const unsigned char* pixels, int pitch);
+	bool QueueFrame(const PixelView& frame);
 	// 描いた画面の読み取りを GPU に頼む (待たない)。頼んだままのものが置き場の数だけあれば、いちばん古いものを受け取って渡す
 	bool CaptureFrame(std::string& error);
 	// 頼んだままの読み取りを、古い順にすべて受け取って渡す
@@ -111,7 +129,7 @@ private:
 	// 頼んだままの読み取りのうち、いちばん古いものを受け取って渡す (timed: 待った時間を statsCaptureWaitNs_ に足す)
 	bool DeliverOldestCapture(std::string& error, bool timed);
 	// 受け取った画面を映像のスレッドへ渡す
-	bool DeliverFrame(const unsigned char* pixels, int pitch, std::string& error);
+	bool DeliverFrame(const PixelView& frame, std::string& error);
 	// 描き終えた時刻までに鳴った音を音声のスレッドに渡す (final: これで最後。動画の長さも決まる)
 	void HandOverSounds(bool final);
 	// 映像・音声のスレッドの失敗 (ほかのスレッドも止める)
@@ -161,6 +179,8 @@ private:
 	std::string audioError_;
 	size_t seHanded_ = 0;                // se_ のうち渡した数
 	bool songHanded_ = false;
+	std::optional<double> songStop_; // 曲を止めた譜面上の時刻 (StopSong)
+	bool songStopHanded_ = false;
 
 	// 出力
 	Ffmpeg::Settings ffmpegSettings_;

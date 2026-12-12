@@ -19,7 +19,7 @@ public:
 	// スキン読み込み後に 1 回呼ぶ
 	void Initialize(const Skin& skin, const GameConfig& config);
 
-	// (x, y) が描画範囲内か (画面中心から ±DrawRangeWidth / DrawRangeHeight)
+	// (x, y) が描画範囲内か (画面中心から ±DrawRangeWidth / DrawRangeHeight。エミュレート解像度の px なので、ChartScale 倍する)
 	bool InRange(double x, double y) const {
 		return rangeL_ < x && rangeR_ > x && rangeU_ < y && rangeD_ > y;
 	}
@@ -47,6 +47,8 @@ public:
 	}
 	// 4/4 の 1 小節 (スクロール 1) の長さ (px。レーンの長さ)
 	double NoteDrawRate() const { return noteDrawRate_; }
+	// 譜面の px (エミュレート解像度の px) → 画面の px の倍率 (Skin::ChartScale)
+	double ChartScale() const { return chartScale_; }
 
 	// 判定枠の画面座標 (演奏画面の描画開始時に毎フレーム更新。描画スレッドのみが使う)
 	void UpdateOrigin(const Skin& skin, const ChartData& chart);
@@ -69,6 +71,7 @@ private:
 	double rangeU_ = 0; // 描画範囲の上端 (y の小さい側)
 	double rangeD_ = 0; // 描画範囲の下端 (y の大きい側)
 	double noteDrawRate_ = 0; // 4/4 の 1 小節 (スクロール 1) の長さ (px。レーンの長さ)
+	double chartScale_ = 1;   // 譜面の px → 画面の px
 
 	double originX_ = 0;
 	double originY_ = 0;

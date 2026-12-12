@@ -72,5 +72,5 @@ The current version does not use DxLib. On both Windows and Linux, it uses its o
 
 - SDL3 (window, input, audio, and drawing through SDL_GPU: Direct3D 12 or Vulkan on Windows, Vulkan on Linux). CMake downloads and builds it.
 - FreeType (text). On Windows, CMake downloads and builds it. On Linux, the system package is used.
-- nlohmann::json (settings file), stb_image, stb_vorbis, dr_wav, dr_mp3 and dr_flac. These single-file libraries are included in `third_party/`.
+- nlohmann::json (settings file), stb_image, stb_vorbis, dr_wav, dr_mp3, dr_flac, cgltf and ufbx (3D models for skins). These single-file libraries are included in `third_party/`.
 - math_expr (chart formulas) in `math_expr_jit_cpp/`.

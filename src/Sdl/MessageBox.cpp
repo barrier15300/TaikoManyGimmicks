@@ -276,8 +276,10 @@ public:
 	MessageKind kind = MessageKind::Information;
 	std::int64_t shownNs = 0; // 最初に描いた時刻 (まだなら 0)
 	double seconds = 6;       // 出しておく秒
-	// 最後に描いた範囲 (クリックで閉じる当たり。まだ描いていなければ空)
+	std::string action;       // 押したときにすること (DismissNoticeAt が返す。空なら閉じるだけ)
+	// 最後に描いた範囲 (クリックで閉じる当たり。まだ描いていなければ空) と、右上の × の当たり (x が closeX 以上、y が closeBottom より上)
 	int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+	int closeX = 0, closeBottom = 0;
 	bool Contains(int x, int y) const { return x >= x1 && x < x2 && y >= y1 && y < y2; }
 };
 
@@ -286,6 +288,7 @@ public:
 	static inline constexpr size_t MaxShown = 3;    // 一度に出す数 (多ければ古いものから消す)
 	static inline constexpr int MaxLines = 6;       // 1 つの知らせに出す行の数 (それより長ければ、続きはログ)
 	static inline constexpr double FadeSeconds = 0.5;
+	static inline constexpr double ActionSeconds = 30; // 押すと何かするもの (action) を出しておく秒
 
 	std::vector<Notice> notices;
 	Font font;
@@ -306,7 +309,7 @@ void NoticeShutdown() {
 	board.fontSize = 0;
 }
 
-void PostNotice(const std::string& text, const std::string& title, MessageKind kind) {
+void PostNotice(const std::string& text, const std::string& title, MessageKind kind, const std::string& action) {
 	Log("notice [" + title + "] " + text);
 	NoticeBoard& board = Board();
 	Notice notice;
@@ -317,16 +320,23 @@ void PostNotice(const std::string& text, const std::string& title, MessageKind k
 	size_t characters = 0;
 	for (size_t i = 0; i < text.size();) { NextCodePoint(text, i); ++characters; }
 	notice.seconds = std::clamp(4.0 + characters / 15.0, 6.0, 20.0);
+	if (!action.empty()) {
+		notice.seconds = (std::max)(notice.seconds, NoticeBoard::ActionSeconds);
+		notice.action = action;
+		std::erase_if(board.notices, [&](const Notice& n) { return n.action == action; });
+	}
 	board.notices.push_back(std::move(notice));
 	while (board.notices.size() > NoticeBoard::MaxShown) { board.notices.erase(board.notices.begin()); }
 }
 
-bool DismissNoticeAt(int x, int y) {
+std::optional<std::string> DismissNoticeAt(int x, int y) {
 	NoticeBoard& board = Board();
 	const auto hit = std::find_if(board.notices.begin(), board.notices.end(), [&](const Notice& n) { return n.Contains(x, y); });
-	if (hit == board.notices.end()) { return false; }
+	if (hit == board.notices.end()) { return std::nullopt; }
+	const bool onClose = x >= hit->closeX && y < hit->closeBottom;
+	std::string action = onClose ? std::string() : std::move(hit->action);
 	board.notices.erase(hit);
-	return true;
+	return action;
 }
 
 void DrawNotices() {
@@ -375,9 +385,12 @@ void DrawNotices() {
 		gfx::DrawBox(left, top, left + (int)std::lround(5 * unit), bottom, accent);
 		gfx::SetBlend(gfx::Blend::Alpha, (int)(255 * fade));
 		board.font.Draw((float)(left + pad * 2), (float)(top + pad), notice.title, accent);
-		// 右上の × (クリックすると閉じる。知らせのどこを押しても閉じる)
+		// 右上の × (クリックすると閉じる。知らせのどこを押しても閉じる。押すと何かするもの (action) は、× なら閉じるだけ)
 		const std::string close = "×";
-		board.font.Draw((float)(left + width - pad * 2 - board.font.Width(close)), (float)(top + pad), close, hovered ? Rgb(255, 255, 255) : Rgb(150, 150, 158));
+		const int closeLeft = left + width - pad * 2 - board.font.Width(close);
+		board.font.Draw((float)closeLeft, (float)(top + pad), close, hovered ? Rgb(255, 255, 255) : Rgb(150, 150, 158));
+		notice.closeX = closeLeft - pad;
+		notice.closeBottom = top + pad * 2 + lineHeight;
 		notice.x1 = left;
 		notice.y1 = top;
 		notice.x2 = left + width;

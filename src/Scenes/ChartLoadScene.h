@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "App/GameContext.h"
-#include "Chart/ChartLoader.h"
+#include "App/ChartLoader.h"
 #include "Core/Clock.h"
 
 namespace tmg {

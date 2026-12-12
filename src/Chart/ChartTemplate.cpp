@@ -17,6 +17,7 @@ std::string ChartTemplate::Text(ChartFormat format, const std::string& title) {
 	text += "SONGVOL:100\n";
 	text += "SEVOL:100\n";
 	text += "TOTAL:100\n";
+	text += "SKIN:\n";
 	text += "\n";
 	text += "COURSE:Oni\n";
 	text += "LEVEL:1\n";

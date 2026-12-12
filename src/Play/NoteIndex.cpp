@@ -60,13 +60,13 @@ bool NoteIndex::Matches(const ChartData& chart) const {
 
 void NoteIndex::Build(const ChartData& chart) {
 	if (chart.TMGChartFlag) {
-		BuildFrom(chart.TMGNoteDatas);
+		BuildFrom(chart.TMGNoteDatas, chart);
 		builtData_ = chart.TMGNoteDatas.data();
 		builtSize_ = chart.TMGNoteDatas.size();
 		builtTmg_ = true;
 	}
 	else {
-		BuildFrom(chart.TJANoteDatas);
+		BuildFrom(chart.TJANoteDatas, chart);
 		builtData_ = chart.TJANoteDatas.data();
 		builtSize_ = chart.TJANoteDatas.size();
 		builtTmg_ = false;
@@ -91,7 +91,7 @@ void NoteIndex::Refresh(const ChartData& chart) {
 }
 
 template<class Note>
-void NoteIndex::BuildFrom(const std::vector<Note>& notes) {
+void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart) {
 	all_.Clear();
 	rollNotes_.clear();
 	suddenNotes_.clear();
@@ -117,8 +117,8 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes) {
 		if (note.JPOSFlag != 0) { jposNotes_.push_back(i); }
 		if (note.GOGOFlag != GOGOTime::Null || note.LevelHold) { eventNotes_.push_back(i); }
 		if constexpr (std::is_same_v<Note, TMGNoteData>) {
-			if (!note.NoteSpawn.empty()) { spawnNotes_.push_back(i); }
-			if (note.Gradation.Flag == GradationType::Start) { gradationNotes_.push_back(i); }
+			if (note.NoteSpawnCount > 0) { spawnNotes_.push_back(i); }
+			if (chart.GradationFlagOf(note) == GradationType::Start) { gradationNotes_.push_back(i); }
 		}
 	}
 	all_.Sort();
@@ -128,7 +128,8 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes) {
 		for (int slot = 0; slot < (int)gradationNotes_.size(); ++slot) {
 			const int start = gradationNotes_[slot];
 			for (int k = start, size = (int)notes.size(); k < size; ++k) {
-				if (k != start && (notes[k].Gradation.Flag == GradationType::Start || notes[k].Gradation.Flag == GradationType::End)) { break; }
+				const GradationType flag = chart.GradationFlagOf(notes[k]);
+				if (k != start && (flag == GradationType::Start || flag == GradationType::End)) { break; }
 				gradationSlotOf_[k] = slot;
 			}
 		}

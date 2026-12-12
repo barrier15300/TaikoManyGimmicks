@@ -10,6 +10,7 @@
 #   - マウスが乗っている文字の位置・カーソルの画面の位置を外から使える (命令の説明・入力の候補を出すため)
 #   - 畳める範囲を渡して、行を畳む・開く (行番号と文の間の印を押す。畳んだ中にカーソルが入ったら開く)
 #   - Shift を押したままの Backspace でも消す (元は Shift を押していると何もしない)
+#   - コードからカーソルを動かした (書き換えた) 後は、カーソルの見えるところへ送るだけで、フォーカスは移さない
 #   - 矩形選択と複数のカーソル (動きは VS Code に合わせる)・キーの割り当ての表・選んでいないときの行ごとの切り取り。中身は cmake/TextEditorBox.inl (TextEditor.cpp の終わりで読み込む)・宣言は cmake/TextEditorBoxMembers.inl (TextEditor.h のクラスの中で読み込む)
 #   - mColorizeRange があるときは、色分けをまとめて (1 フレームに 4000 行ずつ。元は 10 行ずつ) 行い、
 #     コメントを探す全文の走査 (書き換えるたびに全部の文字を見る) をしない (譜面の色分けはコメントも自分で塗る。大きな譜面で重いため)
@@ -555,6 +556,18 @@ string(FIND "${source}" "TMG_SHIFT_BACKSPACE" hasShiftBackspace)
 if(hasShiftBackspace EQUAL -1)
 	tmg_replace(source "		else if (!IsReadOnly() && !ctrl && !shift && !alt && ImGui::IsKeyPressed(ImGuiKey_Backspace))\n			Backspace();"
 "		else if (!IsReadOnly() && !ctrl && !alt && ImGui::IsKeyPressed(ImGuiKey_Backspace)) // TMG_SHIFT_BACKSPACE: (Shift を押していても消す)\n			Backspace();")
+	file(WRITE "TextEditor.cpp" "${source}")
+endif()
+
+# (コードからカーソルを動かした後は、送るだけで、フォーカスは移さない。印は TMG_SCROLL_KEEP_FOCUS)
+#   元は、Render の外で EnsureCursorVisible を呼ぶと (SetCursorPosition・ReplaceRange など)、次の Render で窓にフォーカスを移す。
+#   ノーツエディターで音符を置く (譜面の文を書き換える) たびに、フォーカスがテキストに移っていたため。
+#   テキストに入力を移したいところ (定義へ移る・編集のメニューなど) は、呼ぶ側が移す (ChartEditor::FocusText)
+file(READ "TextEditor.cpp" source)
+string(FIND "${source}" "TMG_SCROLL_KEEP_FOCUS" hasKeepFocus)
+if(hasKeepFocus EQUAL -1)
+	tmg_replace(source "		EnsureCursorVisible();\n		ImGui::SetWindowFocus();\n		mScrollToCursor = false;"
+"		EnsureCursorVisible(); // TMG_SCROLL_KEEP_FOCUS: (TaikoManyGimmicks で直したもの) 送るだけで、フォーカスは移さない (元は、ここで ImGui::SetWindowFocus())\n		mScrollToCursor = false;")
 	file(WRITE "TextEditor.cpp" "${source}")
 endif()
 

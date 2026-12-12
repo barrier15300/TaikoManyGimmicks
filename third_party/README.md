@@ -1,7 +1,9 @@
 # third_party
 
 1 ファイルで完結するライブラリを、そのまま入れています。
-stb・dr_libs の実装は `src/Sdl/ThirdParty.cpp` で 1 回だけ生成します。
+stb・dr_libs・cgltf の実装は `src/ThirdParty/ThirdParty.cpp`（CMake の `tmg_thirdparty`） で 1 回だけ生成します。
+ufbx は C のソース（`ufbx/ufbx.c`）を、CMake で静的ライブラリ（`tmg_ufbx`）にします。
+sol2 はヘッダーだけで、CMake の `tmg_sol2`（インクルードの場所と設定）を通して使います。
 
 | ファイル | 版 | 用途 | 入手元 | ライセンス |
 |---|---|---|---|---|
@@ -11,7 +13,10 @@ stb・dr_libs の実装は `src/Sdl/ThirdParty.cpp` で 1 回だけ生成しま�
 | dr_wav.h | v0.14.7 | WAV | https://github.com/mackron/dr_libs | パブリックドメイン または MIT-0 |
 | dr_mp3.h | v0.7.5 | MP3 | https://github.com/mackron/dr_libs | パブリックドメイン または MIT-0 |
 | dr_flac.h | v0.13.5 | FLAC | https://github.com/mackron/dr_libs | パブリックドメイン または MIT-0 |
+| cgltf.h | v1.15 | 3D のモデル (glTF 2.0: .glb / .gltf) | https://github.com/jkuhlmann/cgltf | MIT |
+| ufbx/ufbx.h, ufbx/ufbx.c | v0.24.0 | 3D のモデル (FBX: .fbx) | https://github.com/ufbx/ufbx | MIT または パブリックドメイン (Unlicense) |
+| sol2/sol/ (ヘッダー) | v3.5.0 | Lua とのつなぎ (`Script/ScriptApi.cpp`) | https://github.com/ThePhD/sol2 | MIT |
 
-ライセンスの全文は各ファイルの先頭か末尾にあります。
+ライセンスの全文は各ファイルの先頭か末尾にあります（ufbx は `ufbx/LICENSE`、sol2 は `sol2/LICENSE.txt`）。
 
 SDL3 (3.4.20) と FreeType (2.13.3) はここには入れていません。SDL3 は CMake (FetchContent) がビルドのときに取ってきます。FreeType は Windows では取ってきて、Linux ではシステムのものを使います (`CMakeLists.txt`)。

@@ -448,3 +448,13 @@ Legacy/Debug/
 Legacy/Release/
 Legacy/obj/
 /Songs
+
+# 開発用の道具と内部メモ (手元だけに置き、リポジトリには入れない)
+/tools/
+/ANDROID_MEMO.md
+/LIBRARY_MEMO.md
+/TODO.md
+/TODO_DONE.md
+
+# 作業中の目印 (CLAUDE.md の Mutex ファイル)
+/*_WORKING

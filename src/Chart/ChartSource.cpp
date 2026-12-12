@@ -43,7 +43,7 @@ std::string ChartSource::PathKey(const std::string& path) {
 	return key;
 }
 
-ChartResult<ChartSource> ChartSource::LoadText(const std::string& path, std::string text, ChartFormat format, const Texts* texts) {
+ChartResult<ChartSource> ChartSource::LoadText(const std::string& path, std::string text, ChartFormat format, const Texts* texts, Includes includes) {
 	ChartSource source;
 	source.format_ = format;
 	source.texts_ = texts;
@@ -51,9 +51,28 @@ ChartResult<ChartSource> ChartSource::LoadText(const std::string& path, std::str
 	file->path = path;
 	file->reader.Assign(std::move(text));
 	const int index = source.AddFile(std::move(file));
-	if (auto error = source.Append(index, 0, Includes::Expand)) { return *error; }
-	source.texts_ = nullptr;
+	if (auto error = source.Append(index, 0, includes)) { return *error; }
+	// (Defer: 取り込むファイルは、パーサーがその行に来たときに読む。その文も texts から)
+	if (includes != Includes::Defer) { source.texts_ = nullptr; }
 	return source;
+}
+
+std::optional<int> ChartSource::OpenInclude(int from, const std::string& name, std::string& included) {
+	included = Encoding::SiblingPath(files_[(size_t)from]->path, name);
+	// 取り込むファイルにはふつう TITLE が無いので、取り込み元が TITLE で決めた文字コードを引き継ぐ
+	// (BOM か、取り込むファイル自身の TITLE があればそちらが優先。TITLE で決めていなければファイルごとに決める)
+	const Encoding::Detection& detected = files_[(size_t)from]->reader.Detected();
+	return OpenFile(included, detected.FromTitle() ? std::optional<TextEncoding>(detected.encoding) : std::nullopt);
+}
+
+ChartDiagnosis ChartSource::DiagnoseAt(ChartError code, int file, int line, size_t column) const {
+	if (file < 0 || file >= (int)files_.size()) { return ChartDiagnosis(code, Path()); }
+	return ChartDiagnosis(code, files_[(size_t)file]->path, line + 1, column == std::string::npos ? 0 : (int)column + 1);
+}
+
+bool ChartSource::IsIncludeLine(std::string_view rawLine) {
+	const size_t first = rawLine.find_first_not_of(" \t");
+	return first != std::string_view::npos && rawLine.substr(first).starts_with("#INCLUDE");
 }
 
 std::optional<int> ChartSource::OpenFile(const std::string& path, std::optional<TextEncoding> parent) {
@@ -118,37 +137,37 @@ std::optional<ChartDiagnosis> ChartSource::Append(int file, int depth, Includes 
 	const int lineCount = (int)files_[file]->lines.size();
 	int runStart = 0; // まだ区間にしていない行の先頭
 	for (int i = 0; i < lineCount; ++i) {
-		// #INCLUDE は .tmg のみ。旧実装と同じく、コメントを除く前の行の先頭で見分ける (字下げした行は、空白の後ろで)
-		if (format_ != ChartFormat::Tmg) { continue; }
-		const std::string_view raw = reader.Line(i);
-		const size_t first = raw.find_first_not_of(" \t");
-		if (first == std::string_view::npos || !raw.substr(first).starts_with("#INCLUDE")) { continue; }
+		// #INCLUDE は .tmg のみ。旧実装と同じく、コメントを除く前の行の先頭で見分ける (字下げした行は、空白の後ろで)。
+		// Defer (演奏用) は展開せずに行のまま残す (パーサーがその行に来たときに読む)
+		if (format_ != ChartFormat::Tmg || includes == Includes::Defer || !IsIncludeLine(reader.Line(i))) { continue; }
+
+		auto failAtInclude = [&](ChartError code, std::string message, std::vector<std::string> args = {}) {
+			return ChartDiagnosis(code, path, i + 1).Message(std::move(message), std::move(args));
+		};
+		// 引数は、コメントを除いた行から読む (行の終わりのコメントの中の括弧を、引数の終わりと間違えないように)
+		const auto args = ChartSyntax::Arguments(std::string(files_[file]->lines[i]));
+		// (ファイル名に {式} があるものは、読むときまで決まらないので展開しない (行のまま残す))
+		if (includes == Includes::Expand && !args.empty() && args[0].find('{') != std::string::npos) { continue; }
 
 		AddSegment(file, runStart, i - runStart);
 		runStart = i + 1;
 		if (includes == Includes::Skip) { continue; }
 
-		auto failAtInclude = [&](ChartError code, std::string message, std::vector<std::string> args = {}) {
-			return ChartDiagnosis(code, path, i + 1).Message(std::move(message), std::move(args));
-		};
 		if (progress_ != nullptr && progress_->Canceled()) { return ChartDiagnosis(ChartError::Canceled, ""); }
-		// 取り込むファイルは「この行を書いたファイル」のフォルダから探す。
-		// 引数は、コメントを除いた行から読む (行の終わりのコメントの中の括弧を、引数の終わりと間違えないように)
-		const auto args = ChartSyntax::Arguments(std::string(files_[file]->lines[i]));
 		if (args.empty()) { return failAtInclude(ChartError::ParseError, TrKey("#INCLUDE に、取り込むファイルが書かれていません")); }
-		const std::string included = Encoding::SiblingPath(path, args[0]);
 		if (depth + 1 > kMaxIncludeDepth) {
 			return failAtInclude(ChartError::ParseError, TrKey("#INCLUDE の入れ子が深すぎます"));
 		}
 		if (++includeCount_ > kMaxIncludes || lineCount_ > kMaxLines) {
 			return failAtInclude(ChartError::ParseError, TrKey("#INCLUDE で取り込む量が多すぎます (取り込むファイルが、また何度も取り込んでいませんか)"));
 		}
-		// 取り込むファイルにはふつう TITLE が無いので、このファイルが TITLE で決めた文字コードを引き継ぐ
-		// (BOM か、取り込むファイル自身の TITLE があればそちらが優先。TITLE で決めていなければファイルごとに決める)
-		const Encoding::Detection& detected = reader.Detected();
-		const std::optional<int> includedFile = OpenFile(included, detected.FromTitle() ? std::optional<TextEncoding>(detected.encoding) : std::nullopt);
+		// 取り込むファイルは「この行を書いたファイル」のフォルダから探す。
+		// (読めないものは、展開せずに行のまま残す: 選ばれない #IF の枝の中の #INCLUDE は、演奏では読まないので、無くてもよい)
+		std::string included;
+		const std::optional<int> includedFile = OpenInclude(file, args[0], included);
 		if (!includedFile) {
-			return failAtInclude(ChartError::ReadError, TrKey("{0} を開けません"), { included });
+			AddSegment(file, i, 1);
+			continue;
 		}
 		if (auto error = Append(*includedFile, depth + 1, includes)) { return error; }
 	}

@@ -107,14 +107,13 @@ private:
 	std::vector<SDL_GPUTransferBuffer*> transfers_;
 };
 
-// 転送用の記憶域に書いて、GPU の記憶域へ送る (コピーのパスの中で)
-bool Upload(SDL_GPUDevice* device, SDL_GPUCopyPass* pass, SDL_GPUTransferBuffer* transfer, SDL_GPUBuffer* buffer, const void* data, Uint32 size) {
-	void* mapped = SDL_MapGPUTransferBuffer(device, transfer, true);
-	if (mapped == nullptr) { return false; }
-	std::memcpy(mapped, data, size);
-	SDL_UnmapGPUTransferBuffer(device, transfer);
+// 転送用の記憶域 (capacity バイト) に書いて、GPU の記憶域へ送る (コピーのパスの中で)
+bool Upload(SDL_GPUDevice* device, SDL_GPUCopyPass* pass, SDL_GPUTransferBuffer* transfer, Uint32 capacity, SDL_GPUBuffer* buffer, std::span<const std::byte> data) {
+	MappedTransfer mapped(device, transfer, capacity, true);
+	if (!mapped.IsOpen() || !mapped.Write(0, data)) { return false; }
+	mapped.Close();
 	SDL_GPUTransferBufferLocation from{ transfer, 0 };
-	SDL_GPUBufferRegion to{ buffer, 0, size };
+	SDL_GPUBufferRegion to{ buffer, 0, (Uint32)data.size() };
 	SDL_UploadToGPUBuffer(pass, &from, &to, true);
 	return true;
 }
@@ -167,7 +166,8 @@ GpuResult ComputeStftDb(std::span<const float> samples, int fftSize, int hop, st
 	SDL_GPUBuffer* windowBuffer = buffers.Storage(windowBytes, kRead);
 	SDL_GPUBuffer* bandBuffer = buffers.Storage(bandBytes, kRead);
 	SDL_GPUBuffer* outputBuffer = buffers.Storage(outputBytes, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE);
-	SDL_GPUTransferBuffer* upload = buffers.Transfer((std::max)({ sampleBytes, windowBytes, bandBytes }), SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD);
+	const Uint32 uploadBytes = (std::max)({ sampleBytes, windowBytes, bandBytes });
+	SDL_GPUTransferBuffer* upload = buffers.Transfer(uploadBytes, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD);
 	SDL_GPUTransferBuffer* download = buffers.Transfer(outputBytes, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD);
 	if (sampleBuffer == nullptr || windowBuffer == nullptr || bandBuffer == nullptr || outputBuffer == nullptr || upload == nullptr || download == nullptr) {
 		Log(std::string("compute buffers (stft): ") + SDL_GetError());
@@ -189,9 +189,10 @@ GpuResult ComputeStftDb(std::span<const float> samples, int fftSize, int hop, st
 		SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
 		bool ok = true;
 		if (first == 0) {
-			ok = Upload(device, copy, upload, windowBuffer, window.data(), windowBytes) && Upload(device, copy, upload, bandBuffer, bandData.data(), bandBytes);
+			ok = Upload(device, copy, upload, uploadBytes, windowBuffer, std::as_bytes(window)) &&
+				Upload(device, copy, upload, uploadBytes, bandBuffer, std::as_bytes(std::span(bandData)));
 		}
-		if (ok && length > 0) { ok = Upload(device, copy, upload, sampleBuffer, samples.data() + clippedBegin, (Uint32)(length * sizeof(float))); }
+		if (ok && length > 0) { ok = Upload(device, copy, upload, uploadBytes, sampleBuffer, std::as_bytes(samples.subspan((std::size_t)clippedBegin, length))); }
 		SDL_EndGPUCopyPass(copy);
 		// 計算する
 		SDL_GPUStorageBufferReadWriteBinding output{};
@@ -226,11 +227,11 @@ GpuResult ComputeStftDb(std::span<const float> samples, int fftSize, int hop, st
 		const bool waited = SDL_WaitForGPUFences(device, true, &fence, 1);
 		SDL_ReleaseGPUFence(device, fence);
 		if (!waited) { return GpuResult::Unavailable; }
-		const void* mapped = SDL_MapGPUTransferBuffer(device, download, false);
-		if (mapped == nullptr) { return GpuResult::Unavailable; }
-		chunk.resize(count * rows);
-		std::memcpy(chunk.data(), mapped, chunk.size() * sizeof(float));
-		SDL_UnmapGPUTransferBuffer(device, download);
+		{
+			MappedTransfer mapped(device, download, outputBytes, false);
+			chunk.resize(count * rows);
+			if (!mapped.IsOpen() || !mapped.Read(0, std::as_writable_bytes(std::span(chunk)))) { return GpuResult::Unavailable; }
+		}
 		if (!consume(first, count, chunk)) { return GpuResult::Cancelled; }
 	}
 	return GpuResult::Done;

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "Platform.h"
 #include "Chart/ChartTypes.h"
+#include "Editor/ChartLines.h"
 
 namespace tmg {
 
@@ -43,8 +44,9 @@ public:
 		size_t column = 0; // 行の中のバイトの位置
 	};
 
-	// 小節線 (読み込んだ譜面) と、読み込んだときのファイルの行 (改行で分けたもの) から作る
-	void Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& lines);
+	// 小節線 (読み込んだ譜面) と、読み込んだときの文 (#INCLUDE を展開した行の並び) から作る。
+	// sourceFiles: 小節線の SourceFile の番号のファイル (ChartData::SourceFiles。0 は譜面のファイル)
+	void Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& sourceFiles, const ChartLines& source);
 	void Clear() { measures_.clear(); byLine_.clear(); }
 	bool Valid() const { return !measures_.empty(); }
 	const std::vector<Measure>& Measures() const { return measures_; }

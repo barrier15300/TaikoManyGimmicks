@@ -1,4 +1,5 @@
 ﻿#include "Skin/Skin.h"
+#include "Core/Dialog.h"
 #include "Skin/SkinConfigReader.h"
 #include "Util/Encoding.h"
 #include "Util/Localization.h"
@@ -12,7 +13,10 @@ constexpr std::array<const char*, (size_t)SoundID::SoundCount> kSoundNames = { "
 constexpr std::array<const char*, (size_t)SkinScreen::Count> kScreenNames = { "Title", "SongSelect", "Loading", "Playing", "Result", "Pause" };
 
 constexpr int kMaxScreen = 16384; // 画面の大きさの上限 (px)
-constexpr int kMaxBuffers = 64;
+constexpr int kMaxBuffers = 64; // buffernum に書ける数の上限 (これより大きいと読めない値として知らせる)
+// 効果音の同時に鳴らせる数: buffernum を省いた・0 のときの数と、使う数の上限 (Sound が持てる数と同じ)
+constexpr int kDefaultVoices = 1;
+constexpr int kMaxVoices = 32;
 
 } // namespace
 
@@ -55,7 +59,8 @@ void Skin::LoadConfig(const std::string& skinFolderName) {
 	settings_.clear();
 
 	SkinConfigReader::Fields sections = {
-		{ "Info", reader.Object({ { "name", reader.Text(Name) }, { "rx", reader.Integer(ScreenX, 1, kMaxScreen) }, { "ry", reader.Integer(ScreenY, 1, kMaxScreen) } }) },
+		{ "Info", reader.Object({ { "name", reader.Text(Name) }, { "rx", reader.Integer(ScreenX, 1, kMaxScreen) }, { "ry", reader.Integer(ScreenY, 1, kMaxScreen) },
+			{ "emulate", reader.Object({ { "rx", reader.Integer(EmulateX, 1, kMaxScreen) }, { "ry", reader.Integer(EmulateY, 1, kMaxScreen) } }) } }) },
 	};
 	SkinConfigReader::Fields sounds;
 	for (size_t i = 0; i < kSoundNames.size(); ++i) {
@@ -101,12 +106,14 @@ SoundData Skin::LoadSoundData(const SoundSpec& spec, int seVolume255) const {
 	SoundData item;
 	if (spec.file.empty()) { return item; }
 	const std::string path = ResourcePath(spec.file);
-	item.sound = tmg::Sound::Load(path, spec.bufferNum);
+	// (演奏中に鳴らす Sound と録画 (RecordSession) が、同じ数を使う)
+	const int voices = std::clamp(spec.bufferNum > 0 ? spec.bufferNum : kDefaultVoices, 1, kMaxVoices);
+	item.sound = tmg::Sound::Load(path, voices);
 	item.volume255 = seVolume255;
 	item.sound.SetVolume255(item.volume255);
 	item.frequency = item.sound.Frequency();
 	item.path = path;
-	item.bufferNum = spec.bufferNum;
+	item.bufferNum = voices;
 	return item;
 }
 
@@ -117,7 +124,7 @@ SoundData Skin::LoadSoundData(const SoundSpec& spec, int seVolume255) const {
 void Skin::PlaySe(SoundID id) const {
 	// 録画の書き出し中は鳴らさずに記録する (後で動画の音声に混ぜる)
 	if (seLog_ != nullptr) {
-		seLog_->Add(id);
+		seLog_->Add(id, Sound(id).volume255);
 		return;
 	}
 	Sound(id).sound.PlayBack();

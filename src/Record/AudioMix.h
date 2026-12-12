@@ -25,7 +25,13 @@ public:
 		double startSec = 0;                                          // 鳴らし始める動画の時刻
 		double speed = 1;                                             // 周波数の倍率
 		float gain = 1;                                               // 音量の倍率
-		double endSec = std::numeric_limits<double>::infinity();     // ここで止める (同時に鳴らせる数を超えて、後の再生に取られたとき)
+		double endSec = std::numeric_limits<double>::infinity();     // ここで止める (同時に鳴らせる数を超えて、後の再生に取られたとき・止めたとき)
+		bool loop = false;                                            // 終わったら初めに戻る (endSec まで鳴らす)
+		// 鳴り終わる動画の時刻
+		double EndSec() const {
+			const double length = clip != nullptr && clip->rate > 0 && speed > 0 ? clip->Seconds() / speed : 0;
+			return loop && length > 0 ? endSec : (std::min)(endSec, startSec + length);
+		}
 	};
 
 	// path の音をすべて読む (audio::Decode)。読めなければ false

@@ -1,6 +1,5 @@
 #include "Util/LegacyFormula.h"
-
-#include <charconv>
+#include "Util/NumberParse.h"
 
 namespace tmg {
 
@@ -25,18 +24,18 @@ double Stod(const std::string& text) {
 	const bool negative = i < text.size() && text[i] == '-';
 	if (i < text.size() && (text[i] == '+' || text[i] == '-')) { ++i; }
 	if (i < text.size() && (text[i] == '+' || text[i] == '-')) { throw Unreadable(); } // (符号は 1 つまで)
-	const char* const end = text.data() + text.size();
+	const std::string_view rest = std::string_view(text).substr(i);
 	double value = 0;
-	std::from_chars_result result{};
-	if (i + 1 < text.size() && text[i] == '0' && (text[i + 1] == 'x' || text[i + 1] == 'X')) {
+	NumberParse::CharsRead result;
+	if (rest.size() >= 2 && rest[0] == '0' && (rest[1] == 'x' || rest[1] == 'X')) {
 		// 16 進 ("0x1F")。"0x" の後に数字が無ければ、頭の "0" だけを読んだことになる
-		result = std::from_chars(text.data() + i + 2, end, value, std::chars_format::hex);
-		if (result.ec == std::errc::invalid_argument) { return negative ? -0.0 : 0.0; }
+		result = NumberParse::FromChars(rest.substr(2), value, std::chars_format::hex);
+		if (result.error == std::errc::invalid_argument) { return negative ? -0.0 : 0.0; }
 	}
 	else {
-		result = std::from_chars(text.data() + i, end, value);
+		result = NumberParse::FromChars(rest, value);
 	}
-	if (result.ec != std::errc()) { throw Unreadable(); }
+	if (!result) { throw Unreadable(); }
 	return negative ? -value : value;
 }
 

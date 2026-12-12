@@ -1,5 +1,6 @@
 -- 音符の名前 (レーンの下の帯に、音符の真下に「ドン」「ド」「コ」「カッ」…。notes.lua より前に並べる)
 -- 名前は本体が決める (notes() の 5 つ目の値)。レーンの高さの中にある音符だけに出す
+-- (既定の skinconfig.json は、同じ動きの C++ 版 (Skins/Default/Wasm/senotes.cpp をビルドした senotes.wasm) を並べている。こちらを書き換えて使うときは、elems の senotes.wasm を senotes.lua に戻す)
 local M = {}
 
 local NAMES = 12 -- コマの数 (0 ドン・1 ド・2 コ・3 カッ・4 カ・5 ドン(大)・6 カッ(大)・7 連打・8 連打(大)・9 連打の線・10 ふうせん・11 くす玉)

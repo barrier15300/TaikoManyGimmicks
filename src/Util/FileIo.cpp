@@ -35,4 +35,13 @@ bool FileIo::WriteFileAtomic(const std::filesystem::path& target, std::string_vi
 	return false;
 }
 
+bool FileIo::IsSafeRelative(const std::filesystem::path& path) {
+	if (path.empty() || path.is_absolute() || path.has_root_name() || path.has_root_directory()) { return false; }
+	for (const std::filesystem::path& part : path) {
+		if (part == ".." || part == "." || part.empty()) { return false; }
+		if (part.native().find(':') != std::filesystem::path::string_type::npos) { return false; }
+	}
+	return true;
+}
+
 } // namespace tmg

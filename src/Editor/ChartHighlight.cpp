@@ -45,6 +45,7 @@ constexpr HeaderKind kHeaders[] = {
 	{ "BGMOVIE", ValueKind::String, false },
 	{ "PREIMAGE", ValueKind::String, false },
 	{ "SIDE", ValueKind::String, false },
+	{ "SKIN", ValueKind::String, false },
 	{ "BPM", ValueKind::Number, false },
 	{ "OFFSET", ValueKind::Number, false },
 	{ "TMGVERSION", ValueKind::Number, false },
@@ -183,6 +184,29 @@ public:
 		}
 	}
 
+	// #INCLUDE の引数 [from, to): 括弧は記号、ファイル名は文字列、その中の {式} は数式 (読み込むときに計算してファイル名にする)
+	void IncludeArguments(size_t from, size_t to) {
+		for (size_t p = from; p < to;) {
+			const char c = text_[p];
+			if (c == '(' || c == ')' || c == ',') {
+				Paint(p, p + 1, Palette::Punctuation);
+				++p;
+				continue;
+			}
+			if (c == '{') {
+				size_t close = p + 1;
+				while (close < to && text_[close] != '}') { ++close; }
+				Paint(p, p + 1, Palette::Punctuation);
+				Expression(p + 1, close);
+				if (close < to) { Paint(close, close + 1, Palette::Punctuation); }
+				p = (std::min)(to, close + 1);
+				continue;
+			}
+			if (!IsSpace(c)) { Paint(p, p + 1, Palette::String); }
+			++p;
+		}
+	}
+
 	// 数 (1.5・1e-3 など) を塗って、その後ろの位置を返す
 	size_t Number(size_t p, size_t to) {
 		size_t q = p;
@@ -274,7 +298,8 @@ public:
 			Paint(start, q, CommandName);
 			const size_t comment = CommentStart(q, false);
 			Paint(comment, text_.size(), Palette::Comment);
-			Expression(q, comment);
+			if (tmg_ && std::string_view(text_.data() + start, q - start) == "#INCLUDE") { IncludeArguments(q, comment); }
+			else { Expression(q, comment); }
 			return;
 		}
 		// ヘッダー (#START〜#END の外だけ)

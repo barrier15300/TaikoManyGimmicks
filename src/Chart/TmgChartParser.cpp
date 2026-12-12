@@ -1,8 +1,6 @@
 ﻿#include "Chart/TmgChartParser.h"
 #include "Chart/ChartParseCommon.h"
-#include "Chart/ChartSetup.h"
-#include "Config/GameConfig.h"
-#include "Skin/Skin.h"
+#include "Chart/ChartHeader.h"
 #include "Util/Formula.h"
 #include "Util/LegacyFormula.h"
 #include "Util/Encoding.h"
@@ -11,8 +9,8 @@
 
 namespace tmg {
 
-TmgChartParser::TmgChartParser(GameConfig& config, const Skin& skin, ChartData& chart, unsigned int seed, const Localization& lang)
-	: lang_(lang), config_(config), skin_(skin), chart_(chart), random_(seed) {
+TmgChartParser::TmgChartParser(const ChartReadOptions& options, ChartData& chart, unsigned int seed, const Localization& lang)
+	: lang_(lang), options_(options), chart_(chart), random_(seed) {
 	// 時間・スクロール
 	commands_.Add("#BMSCROLL", &TmgChartParser::BmScroll);
 	commands_.Add("#HBSCROLL", &TmgChartParser::HbScroll);
@@ -50,12 +48,15 @@ TmgChartParser::TmgChartParser(GameConfig& config, const Skin& skin, ChartData& 
 	commands_.Add("#BARLINESIZE", &TmgChartParser::BarlineSize);
 	commands_.Add("#RESETCOMMAND", &TmgChartParser::ResetCommand);
 	commands_.Add("#GRADATION", &TmgChartParser::Gradation);
+	commands_.Add("#CHANGESEVOL", &TmgChartParser::ChangeSeVolume);
+	commands_.Add("#FORCEEND", &TmgChartParser::ForceEnd);
 }
 
 TMGNoteData TmgChartParser::NewNote() const {
 	TMGNoteData note;
-	note.BarlineSizeW = skin_.Barline.width;
-	note.BarlineSizeH = skin_.Barline.height;
+	// (譜面の値は譜面の px なので、スキンの寸法をエミュレート解像度の px に直す)
+	note.BarlineSizeW = options_.Metrics.Barline.width / options_.Metrics.ChartScale();
+	note.BarlineSizeH = options_.Metrics.Barline.height / options_.Metrics.ChartScale();
 	return note;
 }
 
@@ -89,24 +90,42 @@ std::string InnerArguments(const std::string& line) {
 	return line.substr(open + 1, close - open - 1);
 }
 
-int JoinCommandLines(const ChartSource& source, int first, int endLine, std::string& line) {
-	const int last = ChartSyntax::CommandEndLine(line, first, endLine, [&](int i) { return source.Line(i); });
+// (つなげるのは、同じファイルの中だけ。endLine: そのファイルで読んでよい行の終わり)
+int JoinCommandLines(const ChartSource& source, int file, int first, int endLine, std::string& line) {
+	const int last = ChartSyntax::CommandEndLine(line, first, endLine, [&](int i) { return source.FileLine(file, i); });
 	for (int i = first + 1; i <= last; ++i) {
 		line += ' ';
-		line += Text::TrimView(source.Line(i));
+		line += Text::TrimView(source.FileLine(file, i));
 	}
 	return last;
 }
+
+// ヘッダーの行か ("TITLE:…" のように、英字で始まる名前の後ろに ':')
+bool IsHeaderLine(std::string_view line, std::string_view& name) {
+	const std::string_view s = Text::TrimView(line);
+	if (s.empty() || !((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))) { return false; }
+	size_t k = 0;
+	while (k < s.size() && ((s[k] >= 'A' && s[k] <= 'Z') || (s[k] >= 'a' && s[k] <= 'z') || (s[k] >= '0' && s[k] <= '9') || s[k] == '_')) { ++k; }
+	if (k >= s.size() || s[k] != ':') { return false; }
+	name = s.substr(0, k);
+	return true;
+}
+
+constexpr size_t kMaxIncludeDepth = 16;             // #INCLUDE の入れ子の深さ
+constexpr long long kMaxIncludes = 1'000'000;       // #INCLUDE で取り込む回数 (全部で。#LOOP でくり返した分も)
 } // namespace
 
-ChartResult<void> TmgChartParser::Parse(const ChartSource& source, const ChartInfo& info, const CourseInfo& course) {
+ChartResult<void> TmgChartParser::Parse(ChartSource& source, const ChartInfo& info, const CourseInfo& course) {
 	current_ = NewNote();
+	pending_ = PendingEvents();
 	chart_.TMGNoteDatas.push_back(NewNote()); // 先頭の番兵 (曲頭までの時間を持つ)
 	chart_.BarlineDatas.push_back(BarlineData());
-	ChartParseCommon::ReserveNoteCapacity(chart_.TMGNoteDatas, chart_.BarlineDatas, source, course);
+	source_ = &source;
+	// (取り込むファイルの中の分も先に確保する: #INCLUDE を読むたびに配列を広げ直さないように)
+	ChartParseCommon::ReserveNoteCapacity(chart_.TMGNoteDatas, chart_.BarlineDatas, source, course, IncludedEstimate(0, course.startLine + 1, course.endLine, 0));
 
 	// ヘッダとコース情報
-	ChartSetup::ApplyHeader(chart_, info, source);
+	ChartHeader::Apply(chart_, info, source);
 	current_.BPM = info.bpm;
 	headerBpm_ = info.bpm;
 	offset_ = -info.offset;
@@ -121,34 +140,48 @@ ChartResult<void> TmgChartParser::Parse(const ChartSource& source, const ChartIn
 	chart_.ScrollType = course.scrollType;
 	Start();
 
-	// コースの範囲 ("#START()" の次の行 ～ "#END()" の前の行) だけを読む
+	// コースの範囲 ("#START()" の次の行 ～ "#END()" の前の行) を上から読む。#INCLUDE の行に来たら、そのファイルを読む (Include)
 	const long long totalLines = (long long)course.endLine - course.startLine - 1;
 	source_ = &source;
-	for (int i = course.startLine + 1; i < course.endLine; ++i) {
-		lineIndex_ = i;
-		if (progress_ != nullptr && ((i - course.startLine) & 4095) == 0) {
-			progress_->ReportParse(i - course.startLine - 1, totalLines, (long long)chart_.TMGNoteDatas.size());
+	frames_.assign(1, Frame{ 0, course.startLine + 1, course.endLine });
+	includeChecked_.assign((size_t)source.FileCount(), false);
+	for (;;) {
+		// (読み終えた取り込むファイルから戻る。譜面のファイルを読み終えたら終わり)
+		while (frames_.size() > 1 && frames_.back().line >= frames_.back().end) { frames_.pop_back(); }
+		if (frames_.back().line >= frames_.back().end) { break; }
+		const int file = frames_.back().file, i = frames_.back().line;
+		position_ = Position{ file, i };
+		++readLines_;
+		if (progress_ != nullptr && (readLines_ & 4095) == 0) {
+			progress_->ReportParse((std::min)((long long)frames_.front().line - course.startLine - 1, totalLines), totalLines, (long long)chart_.TMGNoteDatas.size());
 			if (progress_->Canceled()) { return ChartDiagnosis(ChartError::Canceled, ""); }
 		}
 		std::string& line = line_;
-		line.assign(source.Line(i)); // 行ごとに文字列を作らず、同じ領域を使い回す
+		line.assign(source.FileLine(file, i)); // 行ごとに文字列を作らず、同じ領域を使い回す
 		// 字下げした命令 (行頭の空白の後ろが #) も、命令として読む (空白を残すと、知らない命令として黙って読み飛ばすことになる)
 		if (const size_t first = line.find_first_not_of(" \t"); first != std::string::npos && first > 0 && line[first] == '#') { line.erase(0, first); }
-		// 命令の括弧の中は改行してもよい (括弧が閉じるまで、後ろの行をつなげる)
-		if (line.find('#') != std::string::npos) { i = JoinCommandLines(source, i, course.endLine, line); }
+		// 命令の括弧の中は改行してもよい (括弧が閉じるまで、同じファイルの後ろの行をつなげる)
+		int last = i;
+		if (line.find('#') != std::string::npos) { last = JoinCommandLines(source, file, i, frames_.back().end, line); }
+		frames_.back().line = last + 1; // (次に読む行。#LOOPEND でくり返すとき・#INCLUDE のときは、読む場所が変わる)
 		// #IF・#LOOP などは、読まない区間の中でも数える (入れ子の対応を取るため)
 		if (line.starts_with("#") && IsControlCommand(line)) {
 			try {
 				SubstituteConstants(line);
-				HandleControl(line, i);
+				HandleControl(line);
 			}
 			catch (const std::exception& error) {
 				const size_t nameEnd = (std::min)(line.find('('), line.size());
-				return source.Diagnose(ChartError::ParseError, lineIndex_, nameEnd).Message(TrKey("{0} を読めません: {1}"), { line.substr(0, nameEnd), error.what() });
+				return source.DiagnoseAt(ChartError::ParseError, file, i, nameEnd).Message(TrKey("{0} を読めません: {1}"), { line.substr(0, nameEnd), error.what() });
 			}
 			continue;
 		}
-		if (!ControlActive()) { continue; } // (選ばれなかった #IF の枝・0 回の #LOOP の中)
+		if (!ControlActive()) { continue; } // (選ばれなかった #IF の枝・0 回の #LOOP の中。#INCLUDE も読まない)
+		// #INCLUDE: そのファイルを開いて、続きをそのファイルから読む (読み終えたら、この次の行へ戻る)
+		if (ChartSource::IsIncludeLine(line)) {
+			if (auto error = Include(line)) { return *error; }
+			continue;
+		}
 		std::optional<CommandTable<TmgChartParser>::Match> command;
 		try {
 			SubstituteConstants(line);
@@ -157,27 +190,29 @@ ChartResult<void> TmgChartParser::Parse(const ChartSource& source, const ChartIn
 				if (command) { (this->*(command->handler))(line); }
 				continue; // 知らない命令は無視する
 			}
-			ReadNoteLine(source, line, i, course.endLine);
+			ReadNoteLine(line);
 		}
 		catch (const FormulaError& error) {
 			// 数式のエラーは、どの式で何が起きたか (範囲外の数・0 での割り算など) も伝える
 			const std::string what = command ? lang_.Format("{0} の引数を読めません: {1}", line.substr(0, command->nameLength), error.what())
 				: lang_.Format("ノーツを読めません: {0}", error.what());
-			return source.Diagnose(ChartError::ParseError, lineIndex_, command ? command->nameLength : std::string::npos).Message(what);
+			return source.DiagnoseAt(ChartError::ParseError, file, i, command ? command->nameLength : std::string::npos).Message(what);
 		}
 		catch (...) {
 			if (command) {
-				return source.Diagnose(ChartError::ParseError, lineIndex_, command->nameLength).Message(TrKey("{0} の引数を読めません"), { line.substr(0, command->nameLength) });
+				return source.DiagnoseAt(ChartError::ParseError, file, i, command->nameLength).Message(TrKey("{0} の引数を読めません"), { line.substr(0, command->nameLength) });
 			}
-			return source.Diagnose(ChartError::ParseError, lineIndex_).Message(TrKey("ノーツを読めません"));
+			return source.DiagnoseAt(ChartError::ParseError, file, i).Message(TrKey("ノーツを読めません"));
 		}
 	}
 	// 閉じていない #IF・#LOOP
 	if (!control_.empty()) {
 		const Control& open = control_.back();
-		return source.Diagnose(ChartError::ParseError, open.openLine).Message(open.kind == Control::Kind::If ? TrKey("#IF に対応する #IFEND がありません") : TrKey("#LOOP に対応する #LOOPEND がありません"));
+		return source.DiagnoseAt(ChartError::ParseError, open.open.file, open.open.line).Message(open.kind == Control::Kind::If ? TrKey("#IF に対応する #IFEND がありません") : TrKey("#LOOP に対応する #LOOPEND がありません"));
 	}
-	// (小節線の行 SourceLine は、展開した行のまま。譜面エディターが同じように展開して、#INCLUDE 先の行とも対応させる: Editor/ChartLines)
+	// 読んだファイル (小節線の SourceFile の番号。譜面エディターが、ファイルの行と対応させる: Editor/ChartSourceMap)
+	chart_.SourceFiles.clear();
+	for (int f = 0; f < source.FileCount(); ++f) { chart_.SourceFiles.push_back(source.FilePath(f)); }
 	if (progress_ != nullptr) {
 		progress_->ReportParse(totalLines, totalLines, (long long)chart_.TMGNoteDatas.size());
 		progress_->Begin(LoadProgress::Stage::Finishing);
@@ -198,11 +233,107 @@ void TmgChartParser::AddWarning(const std::string& text) {
 		chart_.LoadWarnings.push_back(text);
 		return;
 	}
-	const ChartDiagnosis at = source_->Diagnose(ChartError::ParseError, lineIndex_);
+	const ChartDiagnosis at = source_->DiagnoseAt(ChartError::ParseError, position_.file, position_.line);
 	chart_.LoadWarnings.push_back(lang_.Format("{0} の {1} 行目: {2}", Encoding::FromPath(Encoding::ToPath(at.path).filename()), at.line, text));
 }
 
-bool TmgChartParser::HandleControl(const std::string& line, int& i) {
+std::optional<ChartDiagnosis> TmgChartParser::Include(const std::string& line) {
+	auto fail = [&](ChartError code, std::string message, std::vector<std::string> args = {}) {
+		return source_->DiagnoseAt(code, position_.file, position_.line).Message(std::move(message), std::move(args));
+	};
+	const std::vector<std::string> args = ChartSyntax::Arguments(line);
+	if (args.empty() || Text::Trim(args[0]).empty()) { return fail(ChartError::ParseError, TrKey("#INCLUDE に、取り込むファイルが書かれていません")); }
+	std::string name;
+	try {
+		name = IncludeName(Text::Trim(args[0]));
+	}
+	catch (const std::exception& error) {
+		return fail(ChartError::ParseError, TrKey("#INCLUDE のファイル名を読めません: {0}"), { error.what() });
+	}
+	// (ファイルの最後の行の #INCLUDE も、入れ子に数える: 自分自身を取り込むファイルを、深さですぐに止めるため)
+	if (frames_.size() > kMaxIncludeDepth) { return fail(ChartError::ParseError, TrKey("#INCLUDE の入れ子が深すぎます")); }
+	if (++includeCount_ > kMaxIncludes) {
+		return fail(ChartError::ParseError, TrKey("#INCLUDE で取り込む量が多すぎます (取り込むファイルが、また何度も取り込んでいませんか)"));
+	}
+	std::string included;
+	const std::optional<int> file = source_->OpenInclude(position_.file, name, included);
+	if (!file) { return fail(ChartError::ReadError, TrKey("{0} を開けません"), { included }); }
+	if (auto error = CheckIncluded(*file)) { return error; }
+	frames_.push_back(Frame{ *file, 0, source_->FileLineCount(*file) });
+	return std::nullopt;
+}
+
+std::optional<ChartDiagnosis> TmgChartParser::CheckIncluded(int file) {
+	if ((size_t)file >= includeChecked_.size()) { includeChecked_.resize((size_t)file + 1, false); }
+	if (includeChecked_[(size_t)file]) { return std::nullopt; }
+	includeChecked_[(size_t)file] = true;
+	// ヘッダー・#START()・#END() は譜面のファイルに書く (取り込むファイルには、譜面の中身 (音符・命令) だけ)
+	const int count = source_->FileLineCount(file);
+	for (int k = 0; k < count; ++k) {
+		const std::string_view line = source_->FileLine(file, k);
+		if (line.find('#') != std::string_view::npos) {
+			const std::string_view command = Text::TrimView(line);
+			if (source_->IsStart(command) || source_->IsEnd(command)) {
+				return source_->DiagnoseAt(ChartError::ParseError, file, k).Message(TrKey("取り込むファイルには #START()・#END() を書けません (譜面のファイルに書いてください)"));
+			}
+			// (括弧の中で改行した命令の続きの行は、命令の一部: ヘッダーと見なさない)
+			std::string joined(line);
+			k = JoinCommandLines(*source_, file, k, count, joined);
+			continue;
+		}
+		if (std::string_view name; IsHeaderLine(line, name)) {
+			return source_->DiagnoseAt(ChartError::ParseError, file, k).Message(TrKey("取り込むファイルにはヘッダー ({0}) を書けません (譜面のファイルに書いてください)"), { std::string(name) });
+		}
+	}
+	return std::nullopt;
+}
+
+ChartParseCommon::NoteEstimate TmgChartParser::IncludedEstimate(int file, int from, int to, size_t depth) {
+	ChartParseCommon::NoteEstimate total;
+	if (depth >= kMaxIncludeDepth) { return total; }
+	for (int k = from; k < to && k < source_->FileLineCount(file); ++k) {
+		if (!ChartSource::IsIncludeLine(source_->FileRawLine(file, k))) { continue; }
+		const std::vector<std::string> args = ChartSyntax::Arguments(std::string(source_->FileLine(file, k)));
+		if (args.empty() || args[0].find('{') != std::string::npos) { continue; }
+		std::string included;
+		const std::optional<int> opened = source_->OpenInclude(file, Text::Trim(args[0]), included);
+		if (!opened) { continue; }
+		if ((size_t)*opened >= includeEstimates_.size()) { includeEstimates_.resize((size_t)*opened + 1); }
+		if (!includeEstimates_[(size_t)*opened]) {
+			includeEstimates_[(size_t)*opened].emplace(); // (自分を取り込むファイルで、たどり続けないように: たどる間は 0)
+			ChartParseCommon::NoteEstimate own;
+			const int count = source_->FileLineCount(*opened);
+			for (int line = 0; line < count; ++line) { own.Count(source_->FileLine(*opened, line)); }
+			own.Add(IncludedEstimate(*opened, 0, count, depth + 1));
+			includeEstimates_[(size_t)*opened] = own;
+		}
+		total.Add(*includeEstimates_[(size_t)*opened]);
+	}
+	return total;
+}
+
+std::string TmgChartParser::IncludeName(const std::string& text) {
+	// {式} を計算した数にする (整数なら小数点なし)。例: #LOOP(4, i) の中の part{i + 1}.tmg → part1.tmg〜part4.tmg
+	std::string name;
+	for (size_t k = 0; k < text.size();) {
+		if (text[k] != '{') {
+			name += text[k++];
+			continue;
+		}
+		const size_t close = text.find('}', k + 1);
+		if (close == std::string::npos) { throw FormulaError(lang_.Tr("{ に対応する } がありません")); }
+		std::string expression = text.substr(k + 1, close - k - 1);
+		SubstituteConstants(expression);
+		const double value = Evaluate(expression);
+		if (!std::isfinite(value)) { throw FormulaError(lang_.Format("ファイル名の式の値が数になりません: {0}", expression)); }
+		const double rounded = std::round(value);
+		name += std::fabs(value - rounded) < 1e-9 && std::fabs(rounded) < 1e15 ? NumberParse::ToString((long long)rounded) : NumberParse::ToString(value);
+		k = close + 1;
+	}
+	return name;
+}
+
+bool TmgChartParser::HandleControl(const std::string& line) {
 	constexpr long long kMaxCount = 100'000;          // 1 つの #LOOP でくり返せる回数
 	constexpr long long kMaxLoopLines = 50'000'000;   // くり返して読める行の数 (全部で)
 	const std::string_view name = ControlName(line);
@@ -211,7 +342,7 @@ bool TmgChartParser::HandleControl(const std::string& line, int& i) {
 	if (name == "#IF") {
 		Control c;
 		c.kind = Control::Kind::If;
-		c.openLine = i;
+		c.open = position_;
 		c.parentActive = outer;
 		c.active = outer && Condition(argument); // (読まない区間の中の #IF は、条件を計算しない)
 		c.taken = c.active || !outer;
@@ -235,7 +366,9 @@ bool TmgChartParser::HandleControl(const std::string& line, int& i) {
 	if (name == "#LOOP") {
 		Control c;
 		c.kind = Control::Kind::Loop;
-		c.openLine = i;
+		c.open = position_;
+		c.resume = frames_; // (次に読む行は、この #LOOP の次の行)
+		c.mark = readLines_;
 		c.parentActive = outer;
 		const std::vector<std::string> args = ChartSyntax::Arguments(line);
 		if (outer) {
@@ -259,10 +392,11 @@ bool TmgChartParser::HandleControl(const std::string& line, int& i) {
 	Control& c = control_.back();
 	if (c.parentActive && c.active && c.counter + 1 < c.count) {
 		++c.counter;
-		loopLines_ += i - c.openLine;
+		loopLines_ += readLines_ - c.mark;
+		c.mark = readLines_;
 		if (loopLines_ > kMaxLoopLines) { throw FormulaError(lang_.Format("#LOOP でくり返して読む行が多すぎます ({0} 行まで)", kMaxLoopLines)); }
 		if (!c.name.empty()) { scope_.WriteVariable(c.name, (double)c.counter); }
-		i = c.openLine; // (次は #LOOP の次の行から)
+		frames_ = c.resume; // (次は #LOOP の次の行から。取り込むファイルの中で始めた #LOOP なら、そのファイルへ戻る)
 		return true;
 	}
 	if (!c.name.empty()) { scope_.UndefVariable(c.name); }
@@ -376,12 +510,13 @@ double TmgChartParser::Evaluate(const std::string& expression) {
 
 namespace {
 // GRADATION で動く変数を使った式を、GRADATION の値にする (値の並びは変数のもの、書く値は式で計算し直したもの × scale)
-void StoreGradationUse(GradationData& gradation, int param, FormulaScope::GradationUse&& use, double scale) {
-	gradation.Param[param] = std::move(use.values);
-	gradation.Formula[param] = nullptr;
+void StoreGradationUse(GradationData& gradation, GradationParamType param, FormulaScope::GradationUse&& use, double scale) {
+	GradationTrack& track = gradation.TrackFor(param);
+	track.values = std::move(use.values);
+	track.formula = nullptr;
 	if (use.formula || scale != 1) {
 		auto formula = use.formula;
-		gradation.Formula[param] = std::make_shared<const std::function<double(double)>>([formula, scale](double input) {
+		track.formula = std::make_shared<const std::function<double(double)>>([formula, scale](double input) {
 			return (formula ? (*formula)(input) : input) * scale;
 		});
 	}
@@ -389,16 +524,16 @@ void StoreGradationUse(GradationData& gradation, int param, FormulaScope::Gradat
 } // namespace
 
 void TmgChartParser::SetGradationParam(GradationParamType param, const std::string& text, double scale) {
-	GradationData& gradation = current_.Gradation;
-	gradation.Formula[(int)param] = nullptr;
+	GradationData& gradation = pending_.gradation;
+	gradation.TrackFor(param).formula = nullptr;
 	if (text.find('~') == std::string::npos && scope_.HasDefinitions()) {
 		if (auto use = scope_.GradationOf(text)) {
-			StoreGradationUse(gradation, (int)param, std::move(*use), scale);
-			CheckKeyCount(gradation, gradation.Param[(int)param].size());
+			StoreGradationUse(gradation, param, std::move(*use), scale);
+			CheckKeyCount(gradation, gradation.Values(param).size());
 			return;
 		}
 	}
-	auto& values = gradation.Param[(int)param];
+	auto& values = gradation.TrackFor(param).values;
 	values = GradationValues(text);
 	for (auto& v : values) { v *= scale; }
 	CheckKeyCount(gradation, values.size());
@@ -421,22 +556,21 @@ bool TmgChartParser::GradateInSection(GradationParamType param, const std::strin
 	if (!gradationActive_ || text.find('~') != std::string::npos || !scope_.HasDefinitions()) { return false; }
 	auto use = scope_.GradationOf(text);
 	if (!use || use->values.size() < 2) { return false; }
-	GradationData& gradation = current_.Gradation;
+	GradationData& gradation = pending_.gradation;
 	if (gradation.Flag != GradationType::Start) {
 		// 今の GRADATION を写した続きを、次に置く音符から始める (変わり始める時刻は同じ。ほかの値も同じに動く)
 		if (gradationlatestindex_ < 0 || gradationlatestindex_ >= (int)chart_.TMGNoteDatas.size()) { return false; }
 		const TMGNoteData& from = chart_.TMGNoteDatas[(size_t)gradationlatestindex_];
-		gradation = from.Gradation;
+		const GradationData* fromGradation = chart_.GradationOf(from);
+		if (fromGradation == nullptr) { return false; }
+		gradation = *fromGradation;
 		gradation.Finished = false;
-		std::fill(std::begin(gradation.Phase), std::end(gradation.Phase), 0);
-		gradation.OffsetSec = from.Gradation.OffsetSec + (current_.AbsTime - from.AbsTime);
+		gradation.OffsetSec = fromGradation->OffsetSec + (current_.AbsTime - from.AbsTime);
 	}
-	const int p = (int)param;
-	const size_t count = use->values.size();
-	CheckKeyCount(gradation, count);
-	StoreGradationUse(gradation, p, std::move(*use), scale);
-	gradation.MotionSec[p] = gradation.MotionTime / (double)(count - 1);
-	current_.*TMGNoteData::GradationTarget(param) = gradation.Output(p, gradation.Param[p].front());
+	CheckKeyCount(gradation, use->values.size());
+	StoreGradationUse(gradation, param, std::move(*use), scale);
+	const GradationTrack& track = gradation.TrackFor(param);
+	current_.*TMGNoteData::GradationTarget(param) = track.Output(track.values.front());
 	return true;
 }
 
@@ -449,6 +583,15 @@ std::vector<double> TmgChartParser::GradationValues(const std::string& text) {
 }
 
 void TmgChartParser::Finish() {
+	// 最後の音符の後 (#END() の前) に書いた #CHANGESEVOL・#FORCEEND は、譜面の終わり (最後の小節の後) に置く空白の音符に付ける
+	if (pending_.seVolume || pending_.forceEnd) {
+		TMGNoteData end = current_;
+		end.Type = '0';
+		end.RelaTime = 0;
+		end.Barline = false;
+		chart_.TMGNoteDatas.push_back(end);
+		AttachSoundEvents((int)chart_.TMGNoteDatas.size() - 1);
+	}
 	slotSpans_.Close(chart_.BarlineDatas.back());
 	ChartParseCommon::AssignBalloonCounts(chart_.TMGNoteDatas, balloon_);
 	ChartParseCommon::MarkWrittenEvents(chart_.TMGNoteDatas);
@@ -506,8 +649,8 @@ void TmgChartParser::SubstituteConstants(std::string& line) const {
 	if (line.find('.') == std::string::npos) { return; }
 	// key を単語単位で置き換える。直後が英数字か '_' なら別の名前の一部なので置き換えない
 	// (例: "NowValue.Scroll" で "NowValue.Scrolli" を壊さない)
-	auto replaceAll = [&line](const char* key, auto value) {
-		const size_t length = strlen(key);
+	auto replaceAll = [&line](std::string_view key, auto value) {
+		const size_t length = key.size();
 		auto isNameChar = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
 		for (size_t pos = line.find(key); pos != std::string::npos; pos = line.find(key, pos)) {
 			const size_t end = pos + length;
@@ -523,15 +666,16 @@ void TmgChartParser::SubstituteConstants(std::string& line) const {
 			pos += number.size();
 		}
 	};
-	const SkinLane& lane = skin_.Lane;
+	const SkinLane& lane = options_.Metrics.Lane;
+	const double scale = options_.Metrics.ChartScale(); // (スキンの寸法を、譜面の px (エミュレート解像度の px) に直す)
 
 	auto valueOf = [&](Substitute kind) -> double {
 		switch (kind) {
-		case Substitute::FieldWidth: return lane.width;
+		case Substitute::FieldWidth: return lane.width / scale;
 		case Substitute::Pi: return std::numbers::pi;
 		case Substitute::Random: return (double)Random(INT32_MAX);
-		case Substitute::CenterX: return (skin_.ScreenX / 2.0) - (lane.Left() + lane.judge);
-		case Substitute::CenterY: return (skin_.ScreenY / 2.0) - lane.y;
+		case Substitute::CenterX: return ((options_.Metrics.ScreenX / 2.0) - (lane.Left() + lane.judge)) / scale;
+		case Substitute::CenterY: return ((options_.Metrics.ScreenY / 2.0) - lane.y) / scale;
 		default: return NowValueOf(kind, current_);
 		}
 	};
@@ -554,8 +698,8 @@ void TmgChartParser::UpdateLiveValues() {
 // "#START()": 曲頭までの空白時間を決める
 void TmgChartParser::Start() {
 	chart_.BlankTime = offset_ < 240 / current_.BPM ? (240 / current_.BPM) - offset_ : 0;
-	chart_.BlankTime += config_.SongBlankTimeSec();
-	current_.AbsTime += offset_ + chart_.BlankTime + config_.SongOffsetSec();
+	chart_.BlankTime += options_.SongBlankTimeSec;
+	current_.AbsTime += offset_ + chart_.BlankTime + options_.SongOffsetSec;
 	chart_.TMGNoteDatas[0].BPM = current_.BPM;
 	chart_.TMGNoteDatas[0].RelaTime = current_.AbsTime;
 }
@@ -672,7 +816,7 @@ void TmgChartParser::Variable(const std::string& line) {
 			// 「a~b」: GRADATION の値の並び。#GRADATION(Set, …) と Start の間だけ
 			if (!IsGradationSet()) { throw FormulaError(lang_.Tr("#VARIABLE(Write, 名前, a~b) は #GRADATION(Set, …) と #GRADATION(Start) の間に書いてください")); }
 			const std::vector<double> values = GradationValues(Rest(args, 2));
-			CheckKeyCount(current_.Gradation, values.size());
+			CheckKeyCount(pending_.gradation, values.size());
 			scope_.WriteVariableGradation(Text::Trim(args[1]), values);
 			return;
 		}
@@ -816,8 +960,12 @@ void TmgChartParser::BranchEnd(const std::string&) {
 
 // #N() / #E() / #M() : 分岐開始時点の雛形に戻してから、その分岐のノーツを読み始める
 void TmgChartParser::EnterBranch(BranchType branch) {
-	if (branchcount_ == 0) { branchBase_ = current_; }
+	if (branchcount_ == 0) {
+		branchBase_ = current_;
+		branchBasePending_ = pending_;
+	}
 	current_ = branchBase_;
+	pending_ = branchBasePending_;
 	if (branchcount_ != 0) { LastNote().RelaTime += -branchaddtime_; }
 	if (branchcount_ == 0) { current_.BranchStart = true; }
 	current_.SetBranch(branch);
@@ -888,6 +1036,26 @@ void TmgChartParser::Lyric(const std::string& line) {
 	current_.LyricIndex = chart_.AddLyric(ChartSyntax::Arguments(line).at(0));
 }
 
+void TmgChartParser::ChangeSeVolume(const std::string& line) {
+	pending_.seVolume = Evaluate(ChartSyntax::Arguments(line).at(0));
+}
+
+void TmgChartParser::ForceEnd(const std::string&) {
+	pending_.forceEnd = true;
+}
+
+void TmgChartParser::AttachSoundEvents(int note) {
+	if (pending_.seVolume) {
+		SeVolumeChangeData change;
+		change.Note = note;
+		change.Volume = *pending_.seVolume;
+		chart_.SeVolumeChanges.push_back(change);
+	}
+	if (pending_.forceEnd) { chart_.ForceEndNotes.push_back(note); }
+	pending_.seVolume.reset();
+	pending_.forceEnd = false;
+}
+
 void TmgChartParser::DummyStart(const std::string&) {
 	current_.DummyFlag = true;
 }
@@ -955,7 +1123,7 @@ void TmgChartParser::NoteSpawn(const std::string& line) {
 		item.Type = NoteSpawnType::Vanish;
 		item.Sec = Evaluate(args.at(1));
 	}
-	auto& spawns = current_.NoteSpawn;
+	auto& spawns = pending_.spawns;
 	if (spawns.size() == 1 && spawns[0].Type == NoteSpawnType::Init) {
 		if (item.Type == NoteSpawnType::Spawn) { current_.DisplayFlag = false; }
 		if (item.Type == NoteSpawnType::Vanish) { current_.DisplayFlag = true; }
@@ -999,8 +1167,8 @@ void TmgChartParser::Alpha(const std::string& line) {
 void TmgChartParser::BarlineSize(const std::string& line) {
 	const auto args = ChartSyntax::Arguments(line);
 	if (args.size() != 2) { return; }
-	const double defaultW = skin_.Barline.width;
-	const double defaultH = skin_.Barline.height;
+	const double defaultW = options_.Metrics.Barline.width / options_.Metrics.ChartScale();
+	const double defaultH = options_.Metrics.Barline.height / options_.Metrics.ChartScale();
 	if (!IsGradationSet()) {
 		current_.BarlineSizeW = Evaluate(args[0]);
 		current_.BarlineSizeH = Evaluate(args[1]);
@@ -1008,13 +1176,13 @@ void TmgChartParser::BarlineSize(const std::string& line) {
 		if (Evaluate(args[1]) < 0) { current_.BarlineSizeH = defaultH; }
 		return;
 	}
-	auto& param = current_.Gradation.Param;
 	SetGradationParam(GradationParamType::BarlineSizeW, args[0]);
 	SetGradationParam(GradationParamType::BarlineSizeH, args[1]);
-	// (GRADATION で動く変数を使う式のときは、Param は変数の値の並び (式に入れる値) なので、置き換えない)
+	// (GRADATION で動く変数を使う式のときは、値の並びは変数の値の並び (式に入れる値) なので、置き換えない)
 	const auto useDefault = [&](GradationParamType type, double value) {
-		if (current_.Gradation.Formula[(int)type]) { return; }
-		for (auto& v : param[(int)type]) { if (v < 0) { v = value; } }
+		GradationTrack& track = pending_.gradation.TrackFor(type);
+		if (track.formula) { return; }
+		for (auto& v : track.values) { if (v < 0) { v = value; } }
 	};
 	useDefault(GradationParamType::BarlineSizeW, defaultW);
 	useDefault(GradationParamType::BarlineSizeH, defaultH);
@@ -1026,9 +1194,9 @@ void TmgChartParser::ResetCommand(const std::string&) {
 	current_ = NewNote();
 	current_.AbsTime = time;
 	current_.BPM = headerBpm_;
-	current_.NoteSpawn.clear();
-	current_.NoteSpawn.push_back(NoteSpawnData{ 0, NoteSpawnType::Init });
-	current_.Gradation.Flag = GradationType::End;
+	pending_ = PendingEvents();
+	pending_.spawns.push_back(NoteSpawnData{ 0, NoteSpawnType::Init });
+	pending_.gradation.Flag = GradationType::End;
 	gradationstartindex_ = -10000;
 	gradationlatestindex_ = -1;
 	gradationActive_ = false;
@@ -1065,7 +1233,7 @@ std::vector<int> TmgChartParser::EaseList(std::span<const char* const> names, co
 // #GRADATION(Set, ...) → 変化させたい命令を "a~b~c" 形式で並べる → #GRADATION(Start) → ... → #GRADATION(End)
 void TmgChartParser::Gradation(const std::string& line) {
 	const auto args = ChartSyntax::Arguments(line);
-	GradationData& gradation = current_.Gradation;
+	GradationData& gradation = pending_.gradation;
 
 	if (args.at(0) == "Set") {
 		gradation.Flag = GradationType::Set;
@@ -1083,7 +1251,6 @@ void TmgChartParser::Gradation(const std::string& line) {
 		gradation.OffsetSec = Evaluate(args.at(3));
 		const double time = Evaluate(args.at(4));
 		gradation.MotionTime = time;
-		for (auto& ms : gradation.MotionSec) { ms = time; }
 		// キーの時刻 (省くと等しい間隔): 掛ける秒数を 1 とした割合の並び a~b~c (0 から 1 まで、大きくなる順)
 		gradation.KeyTimes.clear();
 		if (args.size() > 5) {
@@ -1100,23 +1267,17 @@ void TmgChartParser::Gradation(const std::string& line) {
 	}
 	if (args.at(0) == "Start" && gradation.Flag == GradationType::Set) {
 		gradation.Flag = GradationType::Start;
-		// 値が n 個なら n-1 区間に等分する
-		for (int j = 0; j < (int)GradationParamType::Count; ++j) {
-			CheckKeyCount(gradation, gradation.Param[j].size()); // (Set を書き直す前に書いた値も)
-			if (gradation.Param[j].size() > 1) {
-				gradation.MotionSec[j] /= gradation.Param[j].size() - 1;
-			}
-			else {
-				gradation.MotionSec[j] = 0.001;
-			}
+		// (値が n 個なら n-1 区間に等分する: GradationData::SegmentSec)
+		for (const GradationTrack& track : gradation.Tracks) {
+			CheckKeyCount(gradation, track.values.size()); // (Set を書き直す前に書いた値も)
 		}
 		gradationstartindex_ = (int)chart_.TMGNoteDatas.size();
 		gradationlatestindex_ = gradationstartindex_;
 		gradationActive_ = true; // (#VARIABLE(Write, v, a~b) の値の並びは End まで残す: 間の命令が v を使えば、同じに動かす)
 		// 各パラメータを最初の値にしておく
-		for (int j = 0; j < (int)GradationParamType::Count; ++j) {
-			if (gradation.Param[j].size() > 0) {
-				current_.*TMGNoteData::GradationTarget((GradationParamType)j) = gradation.Output(j, gradation.Param[j][0]);
+		for (const GradationTrack& track : gradation.Tracks) {
+			if (!track.values.empty()) {
+				current_.*TMGNoteData::GradationTarget(track.param) = track.Output(track.values.front());
 			}
 		}
 	}
@@ -1125,10 +1286,11 @@ void TmgChartParser::Gradation(const std::string& line) {
 		// 各パラメータを最後の値にしておく
 		// (一番新しい続きのもの。間の命令が足した値も入っている。複製しない)
 		const int latest = gradationlatestindex_ >= gradationstartindex_ && gradationlatestindex_ < (int)chart_.TMGNoteDatas.size() ? gradationlatestindex_ : gradationstartindex_;
-		const GradationData& started = chart_.TMGNoteDatas[(size_t)latest].Gradation;
-		for (int j = 0; j < (int)GradationParamType::Count; ++j) {
-			if (started.Param[j].size() > 0) {
-				current_.*TMGNoteData::GradationTarget((GradationParamType)j) = started.Output(j, started.Param[j].back());
+		if (const GradationData* started = chart_.GradationOf(chart_.TMGNoteDatas[(size_t)latest])) {
+			for (const GradationTrack& track : started->Tracks) {
+				if (!track.values.empty()) {
+					current_.*TMGNoteData::GradationTarget(track.param) = track.Output(track.values.back());
+				}
 			}
 		}
 		gradationstartindex_ = -10000;
@@ -1143,31 +1305,55 @@ void TmgChartParser::Gradation(const std::string& line) {
 // ------------------------------------------------------------
 
 // line は定数を置き換えた後の lineIndex 行目
-void TmgChartParser::ReadNoteLine(const ChartSource& source, const std::string& line, int lineIndex, int endLine) {
+void TmgChartParser::ReadNoteLine(const std::string& line) {
 	// 音符の数字も ',' も無い行 (空の行・コメントだけの行・空白だけの行) は、音符にも小節にもならないので、小節を始めない
 	// (始めると、次の行からの先読みで #IF・#LOOP に当たり、小節の途中と見なしてしまう。GitHub Issue #1)
 	if (line.find_first_of("0123456789,") == std::string::npos) { return; }
-	noteSourceLine_ = lineIndex;
+	noteSource_ = position_;
 	// 小節の頭なら、小節末の ',' までにノーツ文字がいくつあるか先読みする
 	// (BaseTaikoProject の「',' までためてから時刻を割り振る」のと同じ結果になる)
 	// ',' が見つからない (コースの最後の小節に ',' が無い) ときも、先読みはこの 1 回だけにする
 	// (次の行で先読みし直すと、同じノーツを数え直して間隔が行ごとに変わってしまう)
+	// 先読みは、読む場所の写しで、今の行から取り込むファイルの中まで読む (小節の途中の #INCLUDE も)
 	if (!readbarflag_) {
 		readbarflag_ = true;
 		bool barEnd = false;
-		for (int j = lineIndex; j < endLine; ++j) {
-			const std::string_view ahead = source.Line(j);
-			if (ahead.empty()) { continue; }
-			if (ahead.find("#") != std::string_view::npos) {
-				if (IsControlCommand(Text::TrimView(ahead))) {
+		std::vector<Frame>& ahead = ahead_;
+		ahead.assign(frames_.begin(), frames_.end());
+		ahead.back().line = position_.line;
+		while (!barEnd) {
+			while (!ahead.empty() && ahead.back().line >= ahead.back().end) { ahead.pop_back(); }
+			if (ahead.empty()) { break; }
+			const int file = ahead.back().file, j = ahead.back().line;
+			const int end = ahead.back().end;
+			ahead.back().line = j + 1;
+			const std::string_view text = source_->FileLine(file, j);
+			if (text.empty()) { continue; }
+			if (text.find("#") != std::string_view::npos) {
+				const std::string_view command = Text::TrimView(text);
+				if (IsControlCommand(command)) {
 					throw FormulaError(lang_.Tr("小節の途中に #IF・#ELSE・#LOOP などは書けません (小節の終わりの , の後ろに書いてください)"));
 				}
+				if (ChartSource::IsIncludeLine(command)) {
+					// (取り込むファイルの中も先読みする。読めないものはここでは飛ばし、その行に来たときに知らせる)
+					std::string included;
+					try {
+						const std::vector<std::string> args = ChartSyntax::Arguments(std::string(command));
+						if (!args.empty() && ahead.size() <= kMaxIncludeDepth) {
+							if (const std::optional<int> opened = source_->OpenInclude(file, IncludeName(Text::Trim(args[0])), included)) {
+								ahead.push_back(Frame{ *opened, 0, source_->FileLineCount(*opened) });
+							}
+						}
+					}
+					catch (const std::exception&) {}
+					continue;
+				}
 				// (命令の行。括弧の中で改行した続きの行も命令の一部なので、その数字や , を小節のものに数えない)
-				std::string command(ahead);
-				j = JoinCommandLines(source, j, endLine, command);
+				std::string joined(text);
+				ahead.back().line = JoinCommandLines(*source_, file, j, end, joined) + 1;
 				continue;
 			}
-			for (char c : ahead) {
+			for (char c : text) {
 				if (c >= '0' && c <= '9') {
 					barlinenote_++;
 				}
@@ -1177,7 +1363,6 @@ void TmgChartParser::ReadNoteLine(const ChartSource& source, const std::string& 
 					break;
 				}
 			}
-			if (barEnd) { break; }
 		}
 	}
 
@@ -1217,7 +1402,8 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 		slotSpans_.Close(chart_.BarlineDatas.back());
 		BarlineData barline;
 		barline.AbsTime = current_.AbsTime;
-		barline.SourceLine = noteSourceLine_;
+		barline.SourceFile = noteSource_.file;
+		barline.SourceLine = noteSource_.line;
 		barline.FirstNote = (int)chart_.TMGNoteDatas.size();
 		barline.Beat = current_.Beat;
 		chart_.BarlineDatas.push_back(barline);
@@ -1238,18 +1424,26 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 		!current_.BranchStart &&
 		!current_.Section &&
 		!current_.LevelHold &&
-		current_.NoteSpawn.size() == 0 &&
-		current_.Gradation.Flag == GradationType::Null &&
+		pending_.spawns.size() == 0 &&
+		pending_.gradation.Flag == GradationType::Null &&
+		!pending_.seVolume && !pending_.forceEnd &&
 		!current_.HiSpeedChangeFlag;
 
 	if (!removeflag) {
-		// NOTESPAWN・GRADATION の配列は置いた直後に空に戻すので、複製せずに移す
-		std::vector<NoteSpawnData> spawn = std::move(current_.NoteSpawn);
-		GradationData gradation = std::move(current_.Gradation);
 		chart_.TMGNoteDatas.push_back(current_);
-		chart_.TMGNoteDatas.back().NoteSpawn = std::move(spawn);
-		chart_.TMGNoteDatas.back().Gradation = std::move(gradation);
-		if (gradationActive_ && chart_.TMGNoteDatas.back().Gradation.Flag == GradationType::Start) { gradationlatestindex_ = (int)chart_.TMGNoteDatas.size() - 1; }
+		TMGNoteData& placed = chart_.TMGNoteDatas.back();
+		// GRADATION・NOTESPAWN は譜面の一覧に移し、ノーツには添字を持たせる (置いた直後に空に戻すので、複製しない)
+		if (pending_.gradation.Flag != GradationType::Null) {
+			placed.GradationIndex = (int)chart_.Gradations.size();
+			chart_.Gradations.push_back(std::move(pending_.gradation));
+			if (gradationActive_ && chart_.Gradations.back().Flag == GradationType::Start) { gradationlatestindex_ = (int)chart_.TMGNoteDatas.size() - 1; }
+		}
+		if (!pending_.spawns.empty()) {
+			placed.NoteSpawnFirst = (int)chart_.NoteSpawns.size();
+			placed.NoteSpawnCount = (int)pending_.spawns.size();
+			chart_.NoteSpawns.insert(chart_.NoteSpawns.end(), pending_.spawns.begin(), pending_.spawns.end());
+		}
+		AttachSoundEvents((int)chart_.TMGNoteDatas.size() - 1);
 	}
 	else {
 		LastNote().RelaTime += current_.RelaTime;
@@ -1265,7 +1459,7 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 
 	// 1 回きりのフラグを下ろす
 	current_.Barline = false;
-	current_.NoteSpawn.clear();
+	pending_.spawns.clear();
 	current_.GOGOFlag = GOGOTime::Null;
 	current_.LyricChangeFlag = false;
 	current_.BpmChangeFlag = false;
@@ -1276,7 +1470,7 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 	current_.JPOSFlag = 0;
 	current_.JPOSMotionSec = 0;
 	current_.JPOSMotionPx_x = 0;
-	current_.Gradation = GradationData();
+	pending_.gradation = GradationData();
 	current_.HiSpeedChangeFlag = false;
 
 	// 置いたノーツへの後処理
@@ -1284,18 +1478,18 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 	if (!removeflag && !last.DummyFlag && (last.IsBranch == BranchType::Null || last.IsBranch == BranchType::Normal) && (last.Type >= '1' && last.Type <= '4')) {
 		++noteCount_;
 	}
-	if (!removeflag && config_.RandomRate * 10000 > Random(999999)) {
+	if (!removeflag && options_.RandomRate * 10000 > Random(999999)) {
 		// ドンとカッを入れ替える
 		last.Type = last.Type == '1' ? '2' : last.Type == '2' ? '1' : last.Type == '3' ? '4' : last.Type == '4' ? '3' : last.Type;
 	}
 	if (!removeflag) {
-		last.Scroll *= config_.AddSCROLL;
+		last.Scroll *= options_.AddSCROLL;
 	}
-	if (!removeflag && config_.ConstantBPM != 0) {
-		last.BPM = config_.ConstantBPM;
+	if (!removeflag && options_.ConstantBPM != 0) {
+		last.BPM = options_.ConstantBPM;
 	}
-	if (!removeflag && config_.ConstantSCROLL != 0) {
-		last.Scroll = config_.ConstantSCROLL;
+	if (!removeflag && options_.ConstantSCROLL != 0) {
+		last.Scroll = options_.ConstantSCROLL;
 		last.Scrolli = 0;
 	}
 

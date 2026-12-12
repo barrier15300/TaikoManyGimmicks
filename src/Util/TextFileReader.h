@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "Platform.h"
+#include "PlatformBase.h"
 #include "Util/Encoding.h"
 
 namespace tmg {

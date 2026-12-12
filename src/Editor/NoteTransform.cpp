@@ -1,8 +1,9 @@
 ﻿#include "Editor/NoteTransform.h"
+#include "Chart/ChartData.h"
 #include "Chart/ChartSyntax.h"
-#include "Editor/ChartEditorUi.h"
 #include "Editor/NoteEditing.h"
 #include "Util/Formula.h"
+#include "Util/Localization.h"
 #include "Util/NumberParse.h"
 #include "Util/Text.h"
 
@@ -120,7 +121,7 @@ std::string_view NoteTransform::CommandOf(Group group) {
 	}
 }
 
-NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t index, const std::vector<BarlineData>& barlines) {
+NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t index, const ChartData& chart) {
 	const TMGNoteData& note = notes[index];
 	NoteTransform v;
 	if (HasJpos(note)) {
@@ -147,7 +148,7 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 	v.angle = note.Angle * 180 / std::numbers::pi;
 	v.barlineW = note.BarlineSizeW;
 	v.barlineH = note.BarlineSizeH;
-	v.barlineShown = BarlineShownAt(notes, index, barlines);
+	v.barlineShown = BarlineShownAt(notes, index, chart.BarlineDatas);
 	v.colorR = note.ColorR;
 	v.colorG = note.ColorG;
 	v.colorB = note.ColorB;
@@ -162,17 +163,18 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 	// 前へたどって、効いている出る・消えるを、この音符の判定からの秒数で読む
 	bool shown = true, shownKnown = false, spawnOpen = true, vanishOpen = true;
 	for (size_t i = index + 1; i-- > 0 && (spawnOpen || vanishOpen);) {
-		if (notes[i].NoteSpawn.empty()) { continue; }
+		const std::span<const NoteSpawnData> spawns = chart.NoteSpawnsOf(notes[i]);
+		if (spawns.empty()) { continue; }
 		const double later = note.AbsTime - notes[i].AbsTime;
 		auto isSpawn = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Spawn || item.Type == NoteSpawnType::Dispose_Spawn; };
 		auto isVanish = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Vanish || item.Type == NoteSpawnType::Dispose_Vanish; };
 		// (初めに出ているかは、一番近い命令のあった音符の 1 つ目で決まる)
 		if (!shownKnown) {
-			shown = !isSpawn(notes[i].NoteSpawn.front());
+			shown = !isSpawn(spawns.front());
 			shownKnown = true;
 		}
 		bool spawnHere = false, vanishHere = false, initHere = false;
-		for (const NoteSpawnData& item : notes[i].NoteSpawn) {
+		for (const NoteSpawnData& item : spawns) {
 			if (isSpawn(item) && spawnOpen) {
 				v.spawn = true;
 				v.spawnSec = item.Sec + later;
@@ -196,13 +198,14 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 	return v;
 }
 
-NoteTransform NoteTransform::Of(const std::vector<TJANoteData>& notes, size_t index, const std::vector<BarlineData>& barlines) {
+NoteTransform NoteTransform::Of(const std::vector<TJANoteData>& notes, size_t index, const ChartData& chart) {
 	const TJANoteData& note = notes[index];
 	NoteTransform v;
 	if (HasJpos(note)) {
 		v.jpos = true;
 		v.jposSec = note.JPOSMotionSec;
 		v.jposX = note.JPOSMotionPx_x;
+		v.jposY = note.JPOSMotionPx_y;
 	}
 	v.scrollX = note.Scroll;
 	v.scrollY = note.Scrolli;
@@ -210,7 +213,7 @@ NoteTransform NoteTransform::Of(const std::vector<TJANoteData>& notes, size_t in
 	v.suddenMotion = note.SuddenMotionSec;
 	v.bpm = note.BPM;
 	v.beat = note.Beat;
-	v.barlineShown = BarlineShownAt(notes, index, barlines);
+	v.barlineShown = BarlineShownAt(notes, index, chart.BarlineDatas);
 	return v;
 }
 
@@ -348,17 +351,17 @@ bool GradationSetting::EvenTimes() const {
 // 譜面に書いてあった GRADATION
 // ------------------------------------------------------------
 
-GradationRead GradationRead::Of(const std::vector<TMGNoteData>& notes, size_t index, const NoteTransform& base, double addScroll) {
+GradationRead GradationRead::Of(const ChartData& chart, size_t index, const NoteTransform& base, double addScroll) {
 	GradationRead read;
 	const double add = addScroll != 0 ? addScroll : 1; // (スクロールの実部: 書いてある値 × AddSCROLL が読み込んだ値)
-	const GradationData& g = notes[index].Gradation;
-	if (g.Flag != GradationType::Start) { return read; }
+	const GradationData* gradation = index < chart.TMGNoteDatas.size() ? chart.GradationOf(chart.TMGNoteDatas[index]) : nullptr;
+	if (gradation == nullptr || gradation->Flag != GradationType::Start) { return read; }
+	const GradationData& g = *gradation;
 	using P = GradationParamType;
-	constexpr int kParams = (int)P::Count;
 	size_t count = 0;
-	for (int p = 0; p < kParams; ++p) {
-		if (g.Formula[p]) { return read; } // (#VARIABLE の a~b を使った式: 値の並びが式の入力なので、そのままは出せない)
-		count = (std::max)(count, g.Param[p].size());
+	for (const GradationTrack& track : g.Tracks) {
+		if (track.formula) { return read; } // (#VARIABLE の a~b を使った式: 値の並びが式の入力なので、そのままは出せない)
+		count = (std::max)(count, track.values.size());
 	}
 	if (count < 2) { return read; }
 	read.ok = true;
@@ -372,7 +375,7 @@ GradationRead GradationRead::Of(const std::vector<TMGNoteData>& notes, size_t in
 	else { read.setting.SpreadTimes(count); }
 	// k 番目のキー (時刻 k / (count - 1)) の値。値の数が違う命令は、その命令の値の並びを直線で見積もる
 	auto valueAt = [&](P param, size_t k, double fallback) {
-		const std::vector<double>& values = g.Param[(int)param];
+		const std::span<const double> values = g.Values(param);
 		if (values.empty()) { return fallback; }
 		if (values.size() == 1) { return values[0]; }
 		if (values.size() == count) { return values[k]; }
@@ -381,9 +384,9 @@ GradationRead GradationRead::Of(const std::vector<TMGNoteData>& notes, size_t in
 		const auto i = (std::min)((size_t)at, values.size() - 2);
 		return values[i] + (values[i + 1] - values[i]) * (at - (double)i);
 	};
-	auto has = [&](P param) { return g.Param[(int)param].size() > 1; };
+	auto has = [&](P param) { return g.Values(param).size() > 1; };
 	auto mark = [&](Group group) { read.moving[(size_t)group] = true; };
-	const bool polar = !g.Param[(int)P::ScrollRadius].empty() || !g.Param[(int)P::ScrollTheta].empty();
+	const bool polar = !g.Values(P::ScrollRadius).empty() || !g.Values(P::ScrollTheta).empty();
 	if (polar) {
 		read.polar = true;
 		read.polarDiv = valueAt(P::ScrollDivValue, 0, 360);
@@ -439,7 +442,7 @@ GradationRead GradationRead::Of(const std::vector<TMGNoteData>& notes, size_t in
 // 命令
 // ------------------------------------------------------------
 
-std::string TransformWriter::Number(double value) { return EditorUi::Trimmed(value, 6); }
+std::string TransformWriter::Number(double value) { return NumberParse::ToTrimmed(value, 6); }
 
 double TransformWriter::PolarTheta(const NoteTransform& value) const {
 	const double div = polarDiv > 0 ? polarDiv : 360;
@@ -488,12 +491,10 @@ bool TransformWriter::Read(const std::string& line, const Localization& lang, No
 		for (const std::string& part : Text::Split(rest, name == "#MEASURE" ? '/' : ' ')) {
 			if (!Text::Trim(part).empty()) { parts.push_back(Text::Trim(part)); }
 		}
+		// (ゲームと同じ読み方。"inf" も読む)
 		auto parse = [&](const std::string& text) {
-			std::string digits = Text::ExtractNumber(text);
-			if (digits.starts_with('+')) { digits.erase(0, 1); }
-			double value = 0;
-			if (!NumberParse::TryDouble(digits, value)) { throw FormulaError(lang.Format("「{0}」の数を読めません", line)); }
-			return value;
+			try { return ChartSyntax::TjaReal(text); }
+			catch (const std::exception&) { throw FormulaError(lang.Format("「{0}」の数を読めません", line)); }
 		};
 		auto number = [&](size_t i) { return i < parts.size() ? parse(parts[i]) : 0.0; };
 		if (name == "#SCROLL") {
@@ -513,7 +514,13 @@ bool TransformWriter::Read(const std::string& line, const Localization& lang, No
 		if (name == "#JPOSSCROLL") {
 			value.jpos = true;
 			value.jposSec = number(0);
-			value.jposX = number(1) * (number(2) == 1 ? 1 : -1);
+			// (距離は複素数でもよい: 虚部で縦。向きは 1 で書いた向きのまま、0 か省くと逆。ゲームの読み方と同じ ChartSyntax::TjaComplex)
+			std::pair<double, double> distance;
+			try { distance = ChartSyntax::TjaComplex(parts.size() > 1 ? parts[1] : "0"); }
+			catch (const std::exception&) { throw FormulaError(lang.Format("「{0}」の数を読めません", line)); }
+			const double sign = number(2) == 1 ? 1 : -1;
+			value.jposX = distance.first * sign;
+			value.jposY = distance.second * sign;
 			touch(Group::Jpos);
 			return true;
 		}
@@ -629,13 +636,16 @@ std::vector<std::string> TransformWriter::Commands(const NoteTransform& from, co
 	if (changed(Group::Bpm)) { commands.push_back(tmg ? "#BPMCHANGE(" + Number(to.bpm) + ")" : "#BPMCHANGE " + Number(to.bpm)); }
 	if (changed(Group::Measure)) { commands.push_back(tmg ? "#MEASURE(" + MeasureText(to.beat) + ")" : "#MEASURE " + MeasureText(to.beat)); }
 	if (tmg && changed(Group::HiSpeed)) { commands.push_back("#HISPEED(" + Number(to.hiSpeed) + ")"); }
-	// 判定枠を動かす (.tja は x だけ: #JPOSSCROLL 秒 距離 向き (1 で右、0 で左))
+	// 判定枠を動かす (.tja: #JPOSSCROLL 秒 距離 向き (1 で右、0 で左)。縦にも動かすなら、距離を複素数 x+yi で書いて向き 1 (虚部が正なら下))
 	if (changed(Group::Jpos)) {
 		if (!to.jpos) {
 			if (removed != nullptr) { removed->push_back("#JPOSSCROLL"); }
 		}
 		else if (!tmg) {
-			commands.push_back("#JPOSSCROLL " + Number(to.jposSec) + " " + Number(std::abs(to.jposX)) + " " + (to.jposX < 0 ? "0" : "1"));
+			if (to.jposY == 0) { commands.push_back("#JPOSSCROLL " + Number(to.jposSec) + " " + Number(std::abs(to.jposX)) + " " + (to.jposX < 0 ? "0" : "1")); }
+			else {
+				commands.push_back("#JPOSSCROLL " + Number(to.jposSec) + " " + Number(to.jposX) + (to.jposY < 0 ? "-" : "+") + Number(std::abs(to.jposY)) + "i 1");
+			}
 		}
 		else if (to.jposDefault) {
 			commands.push_back("#JPOSSCROLL(" + SecText(to.jposSec) + ", Default, Default)");

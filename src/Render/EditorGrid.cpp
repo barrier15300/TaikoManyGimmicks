@@ -27,11 +27,11 @@ void EditorGrid::Draw(const Skin& skin, double originX, double originY) const {
 		pgridbeat / pgridrate > 1024) { return; }
 	const double unit = skin.Lane.width; // 1 小節分の長さ
 	if (unit <= 0) { return; }
-	if (gridtype == 0) { DrawRectangular(unit, originX, originY); }
+	if (gridtype == 0) { DrawRectangular(unit, originX, originY, skin.ChartScale()); }
 	if (gridtype == 1) { DrawPolar(unit, originX, originY); }
 }
 
-void EditorGrid::DrawRectangular(double unit, double ox, double oy) const {
+void EditorGrid::DrawRectangular(double unit, double ox, double oy, double chartScale) const {
 	constexpr double kReach = 2000; // 線の長さ (画面外まで)
 	const unsigned int white = Rgb(255, 255, 255);
 	const unsigned int gray = Rgb(128, 128, 128);
@@ -52,7 +52,7 @@ void EditorGrid::DrawRectangular(double unit, double ox, double oy) const {
 	for (int i = -cgridbeatwidth; i < cgridbeatwidth; ++i) {
 		const double x = ox + unit * i / cgridbeatwidth;
 		FixedText<32> label;
-		if (gridmode == 0) { label.Format("%d", i); } else { label.Format("%s", NumberLabel(i * cellW).c_str()); }
+		if (gridmode == 0) { label.Format("%d", i); } else { label.Format("%s", NumberLabel(i * cellW / chartScale).c_str()); }
 		gfx::DrawString((float)x, (float)oy, label.c_str(), white);
 		gfx::DrawLine((float)(ox + cellW * i), (float)(oy - kReach), (float)(ox + cellW * i), (float)(oy + kReach), white, 2);
 	}
@@ -60,7 +60,7 @@ void EditorGrid::DrawRectangular(double unit, double ox, double oy) const {
 		// マス単位表示の目盛りは上 (y の小さい側) を正にする (譜面の #SCROLL の虚部と同じ向き)。px 単位表示は画面座標のまま下が正
 		const double y = gridmode == 0 ? oy + unit * -i / cgridbeatheight : oy + unit * i / cgridbeatheight;
 		FixedText<32> label;
-		if (gridmode == 0) { label.Format("%d", i); } else { label.Format("%s", NumberLabel(i * cellH).c_str()); }
+		if (gridmode == 0) { label.Format("%d", i); } else { label.Format("%s", NumberLabel(i * cellH / chartScale).c_str()); }
 		gfx::DrawString((float)ox, (float)y, label.c_str(), white);
 		gfx::DrawLine((float)(ox - kReach), (float)(oy + cellH * i), (float)(ox + kReach), (float)(oy + cellH * i), white, 2);
 	}
@@ -84,7 +84,7 @@ void EditorGrid::DrawRectangular(double unit, double ox, double oy) const {
 		coord.Format("(%s, %s)", NumberLabel(snapX * cgridratewidth).c_str(),
 			NumberLabel(std::nearbyint((mouseY - oy) / -cellH / cgridrateheight) * cgridrateheight).c_str());
 	}
-	else { coord.Format("(%s, %s)", NumberLabel(snapX * cgridratewidth * cellW).c_str(), NumberLabel(snapY * cgridrateheight * cellH).c_str()); }
+	else { coord.Format("(%s, %s)", NumberLabel(snapX * cgridratewidth * cellW / chartScale).c_str(), NumberLabel(snapY * cgridrateheight * cellH / chartScale).c_str()); }
 	gfx::DrawString((float)px, (float)(py - 20), coord.c_str(), Rgb(0, 255, 255));
 }
 

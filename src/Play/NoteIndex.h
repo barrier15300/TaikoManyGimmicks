@@ -72,7 +72,7 @@ public:
 	const std::vector<int>& EventNotes() const { return eventNotes_; }      // ゴーゴー・LEVELHOLD
 
 private:
-	template<class Note> void BuildFrom(const std::vector<Note>& notes);
+	template<class Note> void BuildFrom(const std::vector<Note>& notes, const ChartData& chart);
 	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, BranchType now);
 	bool Matches(const ChartData& chart) const;
 

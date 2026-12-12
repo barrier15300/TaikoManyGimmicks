@@ -127,6 +127,15 @@ private:
 	bool lastGlued_ = false;
 };
 
+// 読めないところの一覧 (表示用。長すぎるとダイアログに収まらないので、先頭の 20 件まで)
+std::string ProblemList(const std::vector<std::string>& problems, const Localization& lang) {
+	constexpr size_t kMaxShown = 20;
+	std::string text;
+	for (size_t i = 0; i < problems.size() && i < kMaxShown; ++i) { text += "\n- " + problems[i]; }
+	if (problems.size() > kMaxShown) { text += "\n- " + lang.Format("ほか {0} 件", problems.size() - kMaxShown); }
+	return text;
+}
+
 } // namespace
 
 std::string SettingsFile::Load(GameConfig& config, KeyConfig& keys, const Localization& lang, const std::string& path) {
@@ -141,11 +150,36 @@ std::string SettingsFile::Load(GameConfig& config, KeyConfig& keys, const Locali
 		return "";
 	}
 
-	const std::optional<std::string> read = FileIo::ReadFileBytes(file);
-	if (!read) {
+	std::vector<std::string> problems;
+	if (!Read(file, config, keys, lang, problems)) {
 		backupPending_ = path; // 読めなかった中身を上書きで失わないように
 		return lang.Format("{0} を開けませんでした (既定の設定で起動します。保存するときは、先に元のファイルの写しを残します)", path);
 	}
+	if (problems.empty()) { return ""; }
+
+	backupPending_ = path;
+	return lang.Format("{0} に読めないところがありました。読めた設定を使い、読めなかったところは既定値にします。\n"
+		"設定を保存するときは、先に元のファイルを {0}.bak などに写して残します。\n", path) + ProblemList(problems, lang);
+}
+
+std::string SettingsFile::Reload(GameConfig& config, KeyConfig& keys, const Localization& lang, const std::string& path) {
+	const std::filesystem::path file = Encoding::ToPath(path);
+	std::error_code error;
+	if (!std::filesystem::exists(file, error)) { return lang.Format("{0} がありません", path); }
+	std::vector<std::string> problems;
+	if (!Read(file, config, keys, lang, problems)) { return lang.Format("{0} を開けませんでした", path); }
+	if (problems.empty()) {
+		backupPending_.clear(); // (起動したときに読めなかったファイルでも、直してあれば写さずに上書きしてよい)
+		return "";
+	}
+	backupPending_ = path; // (今の設定を保存するときに、直している途中のファイルを失わないように)
+	return lang.Format("{0} に読めないところがあったので、読み直しませんでした (今の設定のまま)。\n"
+		"設定を保存するときは、先に元のファイルを {0}.bak などに写して残します。\n", path) + ProblemList(problems, lang);
+}
+
+bool SettingsFile::Read(const std::filesystem::path& file, GameConfig& config, KeyConfig& keys, const Localization& lang, std::vector<std::string>& problems) {
+	const std::optional<std::string> read = FileIo::ReadFileBytes(file);
+	if (!read) { return false; }
 	const std::string& text = *read;
 
 	// コメント (// と /* */) を許す。先頭の UTF-8 の BOM は nlohmann::json が読み飛ばす
@@ -154,9 +188,8 @@ std::string SettingsFile::Load(GameConfig& config, KeyConfig& keys, const Locali
 	Json::sax_parse(CountingIterator(text.data(), text.data(), &readCount), CountingIterator(text.data() + text.size(), text.data(), nullptr),
 		&builder, Json::input_format_t::json, true, true);
 
-	std::vector<std::string> problems;
 	if (builder.failed) {
-		problems.push_back(lang.Format("JSON の書き間違いがあります。そこより後ろの項目は既定値を使います:\n  {0}", builder.errorText));
+		problems.push_back(lang.Format("JSON の書き間違いがあります (そこより後ろは読めません):\n  {0}", builder.errorText));
 	}
 	const Json& root = builder.root;
 	if (root.is_object()) {
@@ -170,16 +203,7 @@ std::string SettingsFile::Load(GameConfig& config, KeyConfig& keys, const Locali
 	else if (!builder.failed || !root.is_null()) {
 		problems.push_back(lang.Tr("中身がオブジェクト ({ … }) ではありません"));
 	}
-	if (problems.empty()) { return ""; }
-
-	backupPending_ = path;
-	// 長すぎるとダイアログに収まらないので、先頭の 20 件まで
-	constexpr size_t kMaxShown = 20;
-	std::string message = lang.Format("{0} に読めないところがありました。読めた設定を使い、読めなかったところは既定値にします。\n"
-		"設定を保存するときは、先に元のファイルを {0}.bak などに写して残します。\n", path);
-	for (size_t i = 0; i < problems.size() && i < kMaxShown; ++i) { message += "\n- " + problems[i]; }
-	if (problems.size() > kMaxShown) { message += "\n- " + lang.Format("ほか {0} 件", problems.size() - kMaxShown); }
-	return message;
+	return true;
 }
 
 std::filesystem::path SettingsFile::Backup(const std::filesystem::path& target) {

@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Platform.h"
+#include "App/Updater.h"
 #include "Config/GameConfig.h"
 #include "Config/KeyConfig.h"
 #include "Config/SettingsFile.h"
@@ -7,9 +8,10 @@
 #include "Core/KeyboardInput.h"
 #include "Core/MouseInput.h"
 #include "Core/SceneState.h"
-#include "Editor/ChartEditor.h"
+#include "EditorUi/ChartEditor.h"
 #include "Play/PlaySession.h"
 #include "Record/RecordState.h"
+#include "Record/AudioEncoders.h"
 #include "Record/VideoEncoders.h"
 #include "Render/EditorGrid.h"
 #include "Render/NoteCuller.h"
@@ -60,12 +62,17 @@ public:
 	EditorGrid grid;       // 譜面制作モードのグリッド設定
 	RecordState record;    // 演奏の録画の予約・記録した入力 (/ Record)
 	VideoEncoders encoders; // 録画に使える映像のエンコーダ (設定画面のプルダウンと Auto。調べるのは裏のスレッド)
+	AudioEncoders audioEncoders; // 録画に使える音声のエンコーダ (設定画面のプルダウン。調べるのは裏のスレッド)
 	bool songsReloadRequested = false; // 曲の一覧を読み直してほしい (設定 SongFolders を変えた。SceneDirector が読み直す)
 	bool skinReloadRequested = false;  // スキンを読み直してほしい (設定 SkinFolderName・スキンの設定を変えた。SceneDirector が読み直す)
+	bool restartRequested = false;     // ゲームを再起動してほしい (再起動が要る設定の知らせ・/Restart。SceneDirector が設定を保存して終える)
+	bool restartOnExit = false;        // 終えたら起動し直す (SceneDirector が再起動のために終えた。Application::Shutdown が起動する)
+	std::string chartSkin;             // 演奏している譜面が決めたスキン (SKIN:。SkinLoading::OfChart で探したもの)。無ければ空
 	// 選曲画面で選んでいる箱のジャンルのフォルダ (ジャンルの箱ならそのフォルダ、曲ならその曲を入れたジャンルのフォルダ。
 	// ジャンルの外なら譜面のフォルダ (SongFolders) のもの。/MakeChart が譜面を作るところ。選曲画面が決める)
 	std::filesystem::path selectedGenreFolder;
 	ChartEditor editor{ *this }; // 譜面エディター (別のウィンドウ。ショートカット OpenEditor・/Editor・起動時の --editor)
+	Updater updater;             // 自動更新 (新しい版を確かめ、選んだらダウンロードする。入れ替えは終えるとき: Application::Shutdown)
 
 	// ---- 描画 ----
 	SkinElements elements{ *this }; // 画面に描くものの並び (スキンの elems。Lua のファイル)

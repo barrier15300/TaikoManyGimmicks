@@ -12,6 +12,7 @@ class GameConfig;
 //   - 譜面: ファイル・コース・解析に使った乱数の種 (同じ種で読むと RandomRate なども同じになる)・ファイルの指紋
 //   - 設定: 譜面の解析と判定に効く設定 (SettingNames)。書き出すときは一時的にこの値にする
 //   - 出来事: 叩いた打面と時刻 (判定に使った譜面上の時刻)、オート演奏の切り替え
+//   - マウスの位置: 演奏中に動いたときの位置と時刻 (スキンが game.mouse_x・mouse_y で使う。書き出すときにこの位置にする)
 //   - 結果: 曲が終わった時点の成績 (書き出した結果と同じになったか確かめる)
 //
 // 演奏画面は演奏のたびに記録し、曲が終わったら Replays/last.tmgreplay に保存する (RecordState)。
@@ -26,6 +27,13 @@ public:
 		double time = 0;   // 譜面上の時刻 (秒)
 		Kind kind = Kind::Hit;
 		DrumPad pad = DrumPad::LeftDon; // Hit のとき
+	};
+	// マウスの位置 (演奏中に動いたとき)
+	class MouseMove {
+	public:
+		double time = 0; // 譜面上の時刻 (秒)
+		int x = 0;       // ゲームの画面の座標 (game.mouse_x・mouse_y と同じ)
+		int y = 0;
 	};
 	class Result {
 	public:
@@ -50,6 +58,7 @@ public:
 	std::vector<std::pair<std::string, std::string>> settings; // SettingNames の値
 	Result result;
 	std::vector<Event> events;
+	std::vector<MouseMove> mouse; // 時刻の順 (空: マウスを記録する前の演奏データ)
 
 	// プレイヤーが叩いた区間があるか (最初から最後までオート演奏なら false)
 	bool HasPlayerInput() const;

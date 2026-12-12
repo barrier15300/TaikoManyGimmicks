@@ -1,7 +1,8 @@
 ﻿#include "Util/NumberParse.h"
 #include "Song/SongLibrary.h"
 #include "Chart/ChartInfo.h"
-#include "Chart/ChartSetup.h"
+#include "Chart/ChartHeader.h"
+#include "Core/Dialog.h"
 #include "Util/Encoding.h"
 #include "Util/Text.h"
 #include "Util/TextFileReader.h"
@@ -177,8 +178,8 @@ std::unique_ptr<SongGenre> SongLibrary::ReadGenre(const std::filesystem::path& i
 		g = (((value >> 8) & 0xFF) - 128) * 2;
 		b = ((value & 0xFF) - 128) * 2;
 	};
-	auto valueOf = [](std::string_view line, const char* key) {
-		return std::string(line.substr(strlen(key)));
+	auto valueOf = [](std::string_view line, std::string_view key) {
+		return std::string(line.substr(key.size()));
 	};
 
 	for (const std::string_view raw : reader.LineViews()) {
@@ -264,8 +265,8 @@ std::optional<SongData> SongLibrary::ReadSong(const std::string& path, std::stri
 	bool unused = true;
 	SongData item;
 	item.path = path;
-	item.title = format == ChartFormat::Tmg ? ChartSetup::ReadDisplayText(info->title, unused) : info->title;
-	item.subtitle = ChartSetup::ReadDisplayText(info->subtitle, unused);
+	item.title = format == ChartFormat::Tmg ? ChartHeader::ReadDisplayText(info->title, unused) : info->title;
+	item.subtitle = ChartHeader::ReadDisplayText(info->subtitle, unused);
 	item.bpm = info->bpm;
 	if (!info->wave.empty()) {
 		item.wavePath = Encoding::SiblingPath(path, info->wave);

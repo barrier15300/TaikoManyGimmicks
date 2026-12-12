@@ -54,12 +54,16 @@ std::string KeyName(int key);
 int MouseButtons();
 // マウスの位置 (ゲームの画面の座標)
 void MousePosition(int& x, int& y);
+// マウスをゲームの画面の (x, y) へ動かす (画面の外は端に収める)。
+// ゲームのウィンドウが前に無い (ほかのアプリ・譜面エディターのウィンドウを使っている)・しまってあるときは、動かさずに false
+bool SetMousePosition(double x, double y);
 // ホイールを奥へ回した量 (前に読んでからの合計)。reset なら 0 に戻す
 int MouseWheel(bool reset = true);
 
 } // namespace input
 
 namespace sdl { struct TextBox; }
+class Font;
 
 // 文字入力欄 (1 行)。有効にしている間は文字入力 (IME を含む) を受け付ける。同時に有効にできるのは 1 つ
 class TextInput {
@@ -88,8 +92,10 @@ public:
 	std::string Text() const;
 	// 文字列を置き換える (カーソルは末尾)
 	void SetText(const std::string& text) const;
-	// (x, y) に入力中の文字列・変換中の文字・カーソルを既定のフォントで描く
-	void Draw(int x, int y) const;
+	// IME で変換中か (そのキーは IME が使う)
+	bool IsComposing() const;
+	// (x, y) に入力中の文字列・変換中の文字・カーソルを描く。font が無ければ既定のフォント (高さ 16 px)。height: 文字の高さ (カーソルと下線)
+	void Draw(int x, int y, const Font* font = nullptr, int height = 16) const;
 
 	// どれかの入力欄が有効か
 	static bool AnyActive();

@@ -23,14 +23,21 @@ struct WindowSettings {
 	int screenHeight = 720;
 	int windowWidth = 0;     // ウィンドウの大きさ (0 以下なら screen と同じ)
 	int windowHeight = 0;
+	bool fullscreen = false; // フルスクリーン (画面の解像度のまま、枠の無いウィンドウを画面いっぱいに。ゲームの画面は縦横比を保って映す)
 	bool vsync = true;       // 画面を出すときに垂直同期を待つ
 	bool callerPaces = false; // 垂直同期を待たないとき、描く間隔は呼ぶ側が決めている (FastInput。SetCallerPaces)
 	int iconResourceId = 0;  // Windows: exe のリソースのアイコンの ID (0 なら付けない)
 	std::string audioDriver; // 音を出す仕組み (SDL のオーディオドライバの名前。空か "Auto" なら SDL の既定。開けなければ既定に戻す)
+	int audioBufferFrames = 0; // 音のバッファの大きさ (SDL に頼むフレーム数。0 以下なら自動: 512、WSL では 2048)
+	std::string renderDriver; // 描画エンジン (SDL_GPU のドライバの名前。空か "Auto" なら SDL が選ぶ。作れなければ SDL が選ぶものに戻す。
+	                          // 環境変数 SDL_GPU_DRIVER があれば、そちらが勝つ)
 };
 
 // SDL・ウィンドウ・GPU・音・文字を初期化する。失敗したら false (理由は LastError)
 bool Initialize(const WindowSettings& settings);
+// 描画の座標系 (ゲームの画面) の大きさを変える (スキンを読み直して rx・ry が変わったとき)。ウィンドウの大きさは変えない (縦横比を保って映す)。
+// 失敗したら false (前の大きさのまま。理由は LastError)
+bool SetScreenSize(int width, int height);
 void Shutdown();
 const std::string& LastError();
 
@@ -70,6 +77,12 @@ bool TakePickedFolder(std::string& path);
 // 選べる音を出す仕組み (SDL のオーディオドライバの名前。音を出さないもの (dummy・disk) は除く)・今使っているもの (無ければ空)
 std::vector<std::string> AudioDrivers();
 std::string CurrentAudioDriver();
+// 音の出力を閉じて、driver・bufferFrames (WindowSettings と同じ意味) で開き直す。鳴っている音 (Sound) はそのまま続く。開けなければ false
+bool ReopenAudio(const std::string& driver, int bufferFrames);
+// 選べる描画エンジン (SDL_GPU のドライバの名前。ゲームのシェーダー (SPIR-V・DXIL) を読めるもの)。今使っているものは gfx::DriverName
+std::vector<std::string> RenderDrivers();
+// 動いている実行ファイルの絶対パス (UTF-8。分からなければ空)
+std::string ExecutablePath();
 
 // ファイル・フォルダを OS のごみ箱へ移す (Windows だけ。ほかの OS では移さずに false)。できなければ false (error に短い理由)
 bool MoveToTrash(const std::string& path, std::string& error);
@@ -80,6 +93,9 @@ void OpenWithDefaultApp(const std::string& path);
 
 void SetWindowTitle(const std::string& title);
 void SetWindowSize(int width, int height);
+// フルスクリーンにする・やめる (やめると、前のウィンドウの大きさに戻る)。できなければ false (理由は LastError)
+bool SetFullscreen(bool fullscreen);
+bool IsFullscreen();
 // 垂直同期を待つかどうか (Initialize の後に変えてもよい)
 void SetVSync(bool vsync);
 bool VSync();
@@ -107,12 +123,14 @@ bool MeasuredVBlank(std::int64_t& vblankNs, std::int64_t& periodNs);
 //   - 動作確認用: 環境変数 TMG_TEST_NODIALOG があれば出さない (取り消しを選んだことにする)
 enum class MessageKind { Information, Warning, Error };
 void ShowMessage(const std::string& text, const std::string& title, MessageKind kind);
-// 知らせ (止めない)。画面の下に出して、数秒たつと消える (長い文ほど長く。続きはログ)。ログにも書く。メインスレッドから
-void PostNotice(const std::string& text, const std::string& title, MessageKind kind);
+// 知らせ (止めない)。画面の下に出して、数秒たつと消える (長い文ほど長く。続きはログ)。ログにも書く。メインスレッドから。
+// action: 押したときにすること (DismissNoticeAt が返す。空なら閉じるだけ)。あるものは長く出し、同じ action の前の知らせは消す
+void PostNotice(const std::string& text, const std::string& title, MessageKind kind, const std::string& action = {});
 // 知らせを描く (毎フレーム、画面を出す前に。SceneDirector)
 void DrawNotices();
-// 位置 (x, y。画面の座標) にある知らせを閉じる (クリック。最後に描いた範囲で見る)。閉じたら true (そのクリックは画面に渡さない)
-bool DismissNoticeAt(int x, int y);
+// 位置 (x, y。画面の座標) にある知らせを閉じる (クリック。最後に描いた範囲で見る)。閉じたら、その知らせの action を返す
+// (右上の × を押したときは空。そのクリックは画面に渡さない)。知らせが無ければ nullopt
+std::optional<std::string> DismissNoticeAt(int x, int y);
 // OK / キャンセルを選ぶ。OK なら true。cancel はキャンセルのボタンの文字
 bool Confirm(const std::string& text, const std::string& title, const std::string& cancel);
 // エラーを出して、再試行するかを選ぶ。再試行なら true。retry・back はボタンの文字

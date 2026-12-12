@@ -46,6 +46,7 @@ public:
 	PerfMeter timeline;   // NoteTimeline (SUDDEN・JPOS・NOTESPAWN・GRADATION・BPM など)
 	PerfMeter bmTime;     // BMSCROLL/HBSCROLL の時刻の作り直し
 	PerfMeter notes;      // ノーツの描画
+	PerfMeter skin;       // スキンの要素 (Lua・WebAssembly。要素から頼まれたノーツの描画 (notes) の時間は除く)
 };
 
 } // namespace tmg

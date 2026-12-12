@@ -1,22 +1,9 @@
 ﻿#pragma once
 #include "Platform.h"
+#include "Chart/GameEnvironment.h"
 #include <nlohmann/json_fwd.hpp>
 
 namespace tmg {
-
-// 再現する演奏環境 (設定の EnvironmentMode)。どれか 1 つだけを選ぶ (同時に 2 つは選べない)
-//   None         : 再現しない (TaikoManyGimmicks の標準の動き。ほかの環境の特別な動きは含まない)
-//   Taikojiro    : 太鼓さん次郎 (.tja の判定時刻・小節線・BM/HBSCROLL の停止など。TjaChartParser)
-//   Taikodaijiro : 太鼓さん大次郎 (同じ分岐記号のまとまりの重なり・消える位置・分岐の開始より前のダミー。DaijiroEnvironment)
-//   TJAPlayer    : TJAPlayer3 (複素数スクロールの虚部の向き・小節線の回転・通過後の HB/BMSCROLL・JPOSSCROLL・SUDDEN)
-// どれも .tja を読んで演奏するときだけ効く (.tmg には効かない)。
-// 環境ごとの動きを足すときは、読み込みでは config.Reproduces(GameEnvironment::…)、演奏中は ChartData::Environment で分ける
-enum class GameEnvironment {
-	None,
-	Taikojiro,
-	Taikodaijiro,
-	TJAPlayer,
-};
 
 class SettingInfo;
 class Localization;
@@ -46,14 +33,15 @@ public:
 	int SeVolume255() const { return (int)(255 * (SEVolume / 100.)); }
 	// SongFolders を ; で区切ったフォルダ (前後の空白と空の項目は除く。書いた順、同じものは 1 つに)
 	std::vector<std::filesystem::path> SongFolderPaths() const;
-	std::string AudioDriver = "Auto"; // 音を出す仕組み (SDL のオーディオドライバ。Auto なら SDL の既定。再起動後に反映)
+	std::string AudioDriver = "Auto"; // 音を出す仕組み (SDL のオーディオドライバ。Auto なら SDL の既定。変えたら音の出力を開き直す)
+	int AudioBufferFrames = 0;        // 音のバッファの大きさ (フレーム数。0 なら自動: 512、WSL では 2048。変えたら音の出力を開き直す)
 	double SongSyncThreshold = 10; // 曲の再生位置と演奏の時計がこれ (実時間 ms) 以上ずれたら曲の位置を合わせる (0 以下で合わせない)
 	bool ChartHeaderSound = true;
 	bool SEFollowPlaySpeed = true; // 効果音 (ドン・カッ・風船) も SongPlaySpeed の速さ (音の高さ) で鳴らす
 	// 再現する演奏環境 (旧 TaikojiroEnvironmentFlag。true は Taikojiro、false は Default (再現しない) にあたる)
 	//   Taikojiro: .tja で BPMCHANGE による判定位置のズレ・秒数 (OFFSET・DELAY・時刻) は小数点以下 3 桁 (1ms) まで (TjaChartParser)
 	GameEnvironment EnvironmentMode = GameEnvironment::None;
-	double DrawRangeWidth = 800;   // 動くものを描く範囲 (画面の中心から左右 ±px。旧 DrawingOperationRangeWidth)
+	double DrawRangeWidth = 800;   // 動くものを描く範囲 (画面の中心から左右 ±px。スキンのエミュレート解像度の px (Skin::ChartScale 倍して使う)。旧 DrawingOperationRangeWidth)
 	double DrawRangeHeight = 800;  // 同じく上下 (旧 DrawingOperationRangeHeight)
 	double RandomRate = 0;         // ドンとカを入れ替える確率 (0〜100%)
 	double RollSpeed = 20;
@@ -77,6 +65,7 @@ public:
 	std::string SongFolders = "Songs";
 	std::string YtDlpPath = "yt-dlp";   // WAVEURL: の音源を取得する yt-dlp ("yt-dlp" なら PATH から探す)
 	std::string FfmpegPath = "";        // 録画と yt-dlp が使う ffmpeg (exe かそのフォルダ。空なら録画は PATH の ffmpeg、yt-dlp は自分で探す)
+	bool CheckUpdates = true;           // 起動したときに、新しい版が出ていないかを確かめる (App/Updater)
 	// ---- 録画 (/ Record。RecordSession 参照) ----
 	std::string RecordFolder = "Recordings";                            // 保存先 (作業フォルダからの相対パスでよい)
 	int RecordFps = 60;                                                 // 動画のフレームレート
@@ -96,6 +85,10 @@ public:
 	double FastDrawRate = 0.5;
 	int WindowSizeWidth = 1280;
 	int WindowSizeHeight = 720;
+	std::string RenderDriver = "Auto"; // 描画エンジン (SDL_GPU のドライバ。Auto なら SDL が選ぶ。再起動後に反映)
+	bool Fullscreen = false;                                            // フルスクリーン (画面の解像度のまま、画面いっぱいに映す。ショートカット ToggleFullscreen (F11) でも切り替える)
+	bool UseChartSkin = true;                                           // 譜面が決めたスキン (SKIN:) を、その譜面の演奏の間だけ使う
+	double ConfigGuiScale = 0;                                          // 設定画面の大きさ (倍。0 なら自動: 画面の高さ 720 px で 1 倍)
 	// デバッグ表示・コマンドコンソールのフォント (空なら自動で等幅のフォント。フォントの名前か、ファイルのパス。gfx::SetConsoleFont)
 	std::string ConsoleFont = "";
 	// 譜面エディターの文字のフォント (空なら既定のフォント。フォントの名前か、ファイルのパス。ui::SetEditorFont) と大きさ (px)
@@ -106,7 +99,6 @@ public:
 	std::string Language = "en"; // (初めて起動したときは、OS の言語から決める: Application::Initialize)
 	// ノーツをスクロール枠 (レーン) の外にも描くか (false ならスクロール枠で切る)
 	bool ScrollFieldExtension = true;
-	bool HitNoteDisplay = true;      // 叩いたノーツを魂ゲージへ飛ばして見せる
 
 	// 設定の表 (並びは config.json に書き出す順)
 	static const std::vector<SettingInfo>& Settings();
@@ -174,10 +166,12 @@ public:
 	} };
 	// やめた項目 (config.json に書いてあっても、知らせずに読み飛ばす)
 	//   SkinColor: スキンの設定 (Default の「色」) に移した
-	static inline constexpr std::array<std::string_view, 1> RemovedSettings = { "SkinColor" };
+	//   HitNoteDisplay: 叩いたノーツを飛ばして見せるかは、スキンの要素 (flying_notes など) を隠して決める (設定 HiddenSkinElements)
+	//   HitNoteLimit: スキンの設定 (同梱のスキンの「飛ばすノーツの数」) に移した
+	static inline constexpr std::array<std::string_view, 3> RemovedSettings = { "SkinColor", "HitNoteDisplay", "HitNoteLimit" };
 	// 選べる演奏環境 (設定の画面・/ コマンドの補完の並び)
-	static inline constexpr std::array<GameEnvironment, 4> Environments = {
-		GameEnvironment::None, GameEnvironment::Taikojiro, GameEnvironment::Taikodaijiro, GameEnvironment::TJAPlayer };
+	static inline constexpr std::array<GameEnvironment, 5> Environments = {
+		GameEnvironment::None, GameEnvironment::Taikojiro, GameEnvironment::Taikodaijiro, GameEnvironment::TJAPlayer, GameEnvironment::OpenTaiko };
 
 	// 曲の音量 (0..255)。chartVolume は譜面ヘッダの SONGVOL: (省略時 100)
 	int SongVolume255(double chartVolume = 100) const {
@@ -211,9 +205,13 @@ enum class SettingList {
 	None,
 	VideoEncoders,    // 録画の映像のエンコーダ (この環境で使えるもの。VideoEncoders)
 	VideoEncoderArgs, // 録画の映像のエンコーダの引数 (Auto と、今のエンコーダのおすすめ)
+	AudioEncoders,    // 録画の音声のエンコーダ (この環境の ffmpeg と、録画の拡張子で使えるもの。AudioEncoders)
+	AudioEncoderArgs, // 録画の音声のエンコーダの引数 (今のエンコーダのおすすめ)
 	Languages,        // 言語 (Languages フォルダにあるもの。Localization::List)
 	Folders,          // フォルダの一覧 (; で区切る。SongFolders: 外す・フォルダを選んで足す・曲の一覧を読み直す)
 	AudioDrivers,     // 音を出す仕組み (Auto と、この環境で選べるもの。sys::AudioDrivers)
+	RenderDrivers,    // 描画エンジン (Auto と、この環境で選べるもの。sys::RenderDrivers)
+	RecordContainers, // 録画の入れ物 (拡張子。RecordContainers::Candidates。今のエンコーダが入らないと分かっていれば、そのことも出す)
 	Skins,            // スキン (Skins フォルダの中の、skinconfig.json のあるフォルダ。Skin::List)
 	SkinElements,    // 隠すスキンの要素 (今のスキンの画面ごとの要素。選ぶと表示・非表示を入れ替える)
 };
@@ -241,15 +239,18 @@ enum class SettingEffect {
 	None,        // 次に使うときにそのまま使われる
 	VSync,       // VSync 待ちの設定をし直す
 	WindowSize,  // ウィンドウの大きさを変える
+	Fullscreen,  // フルスクリーンにする・やめる
 	SePlaySpeed, // 効果音の再生速度を合わせる
 	SeVolume,    // 効果音の音量を合わせる
 	DrawRange,   // 描画範囲を作り直す
 	JudgeWindow, // 判定の幅を Good ≦ Ok ≦ Bad にそろえる
-	Restart,     // 再起動後に反映
+	Restart,     // 再起動後に反映 (知らせを出し、押すとゲームを再起動する: SceneDirector)
+	Audio,       // 音の出力を、今の設定 (AudioDriver・AudioBufferFrames) で開き直す (鳴っている音はそのまま)
+	RecordFormat, // 録画の入れ物 (拡張子) に、映像・音声のエンコーダが入らないと分かっていれば知らせる (変えはしない)
 	Language,    // 画面に出す言葉を読み直す (Localization)
 	ConsoleFont, // デバッグ表示・コマンドコンソールのフォントを変える (gfx::SetConsoleFont)
 	SongFolders, // 曲の一覧を読み直す (SceneDirector が次のゲーム処理で)
-	Skin,        // スキンを読み直す (SceneDirector が次のゲーム処理で。画面の大きさは再起動後)
+	Skin,        // スキンを読み直す (SceneDirector が次のゲーム処理で。画面の大きさも変える)
 };
 
 // スキンの設定の値の入れ先 (GameConfig::SkinSettings[skin][項目の名前])

@@ -31,7 +31,8 @@ public:
 	// 受け付ける URL か
 	static bool IsAcceptableUrl(const std::string& url);
 
-	// 取得を始める。ytDlpPath は yt-dlp の実行ファイル ("yt-dlp" なら PATH から探す)、ffmpegPath は空なら yt-dlp に任せる
+	// 取得を始める。ytDlpPath は yt-dlp の実行ファイル (空か名前だけなら、ゲームのフォルダの tools の直下にあるもの、無ければ PATH から探す)、
+	// ffmpegPath は空なら tools の直下にあるもの (無ければ yt-dlp に任せる)
 	// (lang: 知らせの文の訳。読むだけで、取得のスレッドからも使う)
 	void Start(const std::string& url, const std::string& ytDlpPath, const std::string& ffmpegPath, const Localization& lang);
 	// 止める (取得中なら yt-dlp を終わらせ、スレッドの終わりを待つ)

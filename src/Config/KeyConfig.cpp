@@ -84,6 +84,8 @@ const std::array<ShortcutInfo, KeyConfig::kShortcutCount>& KeyConfig::Shortcuts(
 		{ S::EditFirstBar, "EditFirstBarInput", "EditFirstBar", TrKey("最初の小節へ"), TrKey("譜面制作モードで、最初の小節へ戻す"), { Key::Home } },
 		{ S::EditPlay, "EditPlayInput", "EditPlay", TrKey("この小節から再生"), TrKey("譜面制作モードで、今の小節から再生する"), { Key::Space } },
 		{ S::OpenEditor, "OpenEditorInput", "OpenEditor", TrKey("譜面エディターを開く"), TrKey("譜面制作モードで、読み込んでいる譜面を別のウィンドウのエディターで開く"), { Key::F7 } },
+		{ S::ToggleFullscreen, "ToggleFullscreenInput", "ToggleFullscreen", TrKey("フルスクリーンの切り替え"), TrKey("Fullscreen (フルスクリーン) を切り替えて保存する"), { Key::F11 } },
+		{ S::ReloadConfig, "ReloadConfigInput", "ReloadConfig", TrKey("設定の読み直し"), TrKey("config.json を読み直して、変わった設定を反映する (/ReloadConfig と同じ)"), { Key::F8 } },
 	} };
 	return shortcuts;
 }

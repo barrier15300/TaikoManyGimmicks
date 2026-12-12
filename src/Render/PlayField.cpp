@@ -6,17 +6,20 @@
 namespace tmg {
 
 void PlayField::Initialize(const Skin& skin, const GameConfig& config) {
-	rangeL_ = (skin.ScreenX / 2.f) - config.DrawRangeWidth;
-	rangeR_ = (skin.ScreenX / 2.f) + config.DrawRangeWidth;
-	rangeU_ = (skin.ScreenY / 2.f) - config.DrawRangeHeight;
-	rangeD_ = (skin.ScreenY / 2.f) + config.DrawRangeHeight;
+	chartScale_ = skin.ChartScale();
+	rangeL_ = (skin.ScreenX / 2.f) - config.DrawRangeWidth * chartScale_;
+	rangeR_ = (skin.ScreenX / 2.f) + config.DrawRangeWidth * chartScale_;
+	rangeU_ = (skin.ScreenY / 2.f) - config.DrawRangeHeight * chartScale_;
+	rangeD_ = (skin.ScreenY / 2.f) + config.DrawRangeHeight * chartScale_;
 	noteDrawRate_ = skin.Lane.width;
 }
 
 void PlayField::UpdateOrigin(const Skin& skin, const ChartData& chart) {
 	const SkinLane& lane = skin.Lane;
-	originX_ = lane.Left() + lane.judge + chart.Note_addx;
-	originY_ = lane.y + chart.Note_addy;
+	chartScale_ = skin.ChartScale();
+	// (JPOSSCROLL の移動量は譜面の px)
+	originX_ = lane.Left() + lane.judge + chart.Note_addx * chartScale_;
+	originY_ = lane.y + chart.Note_addy * chartScale_;
 	// 1 小節の長さ: スクロール枠の幅。太鼓さん大次郎の再現では、判定枠からスクロール枠の右端まで (幅 - judge。DaijiroEnvironment)
 	const bool daijiro = chart.Environment == GameEnvironment::Taikodaijiro && chart.TJAChartFlag;
 	noteDrawRate_ = daijiro ? lane.width - lane.judge : lane.width;
@@ -102,8 +105,9 @@ std::pair<double, double> PlayField::NoteOffsets(const TMGNoteData& data, const 
 		y = pos * (noteDrawRate_ * (!bmScroll ? data.Scrolli : 0));
 	}
 
-	x += data.JudgeDelayX;
-	y += data.JudgeDelayY;
+	// (JUDGEDELAY の位置は譜面の px)
+	x += data.JudgeDelayX * chartScale_;
+	y += data.JudgeDelayY * chartScale_;
 	return { x, y };
 }
 

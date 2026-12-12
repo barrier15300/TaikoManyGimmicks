@@ -9,6 +9,21 @@
 
 namespace tmg {
 
+namespace {
+
+// rest の頭から数を 1 つ読み (前の空白は飛ばす。数はロケールに依らない NumberParse で読む)、その後ろへ進める。読めなければ false
+template <class Number>
+bool TakeNumber(std::string_view& rest, Number& value) {
+	while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) { rest.remove_prefix(1); }
+	size_t length = 0;
+	if constexpr (std::is_floating_point_v<Number>) { length = NumberParse::PrefixFloat(rest, value); }
+	else { length = NumberParse::PrefixInteger(rest, value); }
+	rest.remove_prefix(length);
+	return length > 0;
+}
+
+} // namespace
+
 std::string Replay::Result::Describe(const Localization& lang) const {
 	return lang.Format("良{0} 可{1} 不可{2} 連打{3}", good, ok, bad, roll) + (maxCombo >= 0 ? lang.Format(" 最大コンボ{0}", maxCombo) : std::string()) +
 		lang.Format(" スコア{0}", score);
@@ -101,6 +116,8 @@ std::filesystem::path Replay::PathFor(const std::string& nameOrPath) {
 //   Events=<数>
 //   H <時刻 (秒)> <打面 0..3>   … 叩いた (0: 左ドン 1: 右ドン 2: 左カ 3: 右カ)
 //   A <時刻 (秒)> <1|0>     … オート演奏の切り替え
+//   Mouse=<数>
+//   M <時刻 (秒)> <x> <y>   … マウスの位置 (ゲームの画面の座標。この行を知らない版は読み飛ばす)
 
 bool Replay::Save(const std::filesystem::path& path, std::string& error, const Localization& lang) const {
 	std::error_code fsError;
@@ -131,6 +148,8 @@ bool Replay::Save(const std::filesystem::path& path, std::string& error, const L
 			const int value = e.kind == Event::Kind::Hit ? (int)e.pad : e.kind == Event::Kind::AutoOn ? 1 : 0;
 			out << (e.kind == Event::Kind::Hit ? "H " : "A ") << ToString(e.time) << " " << ToString(value) << "\n";
 		}
+		out << "Mouse=" << ToString(mouse.size()) << "\n";
+		for (const MouseMove& m : mouse) { out << "M " << ToString(m.time) << " " << ToString(m.x) << " " << ToString(m.y) << "\n"; }
 	}
 	// (書き込み・置き換えのどこで失敗しても一時ファイルは消える)
 	if (!FileIo::WriteFileAtomic(path, out.str(), temp)) {
@@ -161,19 +180,14 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 			continue;
 		}
 		if (line.size() > 2 && (line[0] == 'H' || line[0] == 'A') && line[1] == ' ') {
-			// "<時刻> <値>" (数はロケールに依らない NumberParse で読む。前の空白は飛ばし、後ろの余りは見ない)
+			// "<時刻> <値>" (後ろの余りは見ない)
 			Event e;
-			std::string_view rest = std::string_view(line).substr(2);
-			auto skipBlank = [&rest] { while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) { rest.remove_prefix(1); } };
-			skipBlank();
+			std::string_view rest = line.substr(2);
 			double time = 0;
-			const size_t timeLength = NumberParse::PrefixFloat(rest, time);
-			rest.remove_prefix(timeLength);
-			skipBlank();
 			long value = 0;
-			const size_t valueLength = timeLength > 0 ? NumberParse::PrefixInteger(rest, value) : 0;
+			const bool read = TakeNumber(rest, time) && TakeNumber(rest, value);
 			e.time = time * timeScale;
-			if (timeLength == 0 || valueLength == 0 || !std::isfinite(e.time)) { broken = true; continue; }
+			if (!read || !std::isfinite(e.time)) { broken = true; continue; }
 			if (line[0] == 'H') {
 				if (value < 0 || value > 3) { broken = true; continue; }
 				e.kind = Event::Kind::Hit;
@@ -183,6 +197,17 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 				e.kind = value != 0 ? Event::Kind::AutoOn : Event::Kind::AutoOff;
 			}
 			replay.events.push_back(e);
+			continue;
+		}
+		if (line.size() > 2 && line[0] == 'M' && line[1] == ' ') {
+			// "<時刻> <x> <y>" (マウスの位置)
+			std::string_view rest = line.substr(2);
+			MouseMove m;
+			double time = 0;
+			const bool read = TakeNumber(rest, time) && TakeNumber(rest, m.x) && TakeNumber(rest, m.y);
+			m.time = time * timeScale;
+			if (!read || !std::isfinite(m.time)) { broken = true; continue; }
+			replay.mouse.push_back(m);
 			continue;
 		}
 		if (line.starts_with("Setting ")) {
@@ -250,6 +275,7 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 	}
 	// 時刻順 (同じ時刻は書いた順) に並べておく
 	std::stable_sort(replay.events.begin(), replay.events.end(), [](const Event& a, const Event& b) { return a.time < b.time; });
+	std::stable_sort(replay.mouse.begin(), replay.mouse.end(), [](const MouseMove& a, const MouseMove& b) { return a.time < b.time; });
 	return replay;
 }
 

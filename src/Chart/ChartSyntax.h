@@ -21,6 +21,13 @@ public:
 	// 該当しない ('+' も '-' も無い等) 場合は nullopt
 	static std::optional<ComplexScroll> SplitComplexScroll(const std::string& line);
 
+	// .tja の数の引数 (数字・'.'・'+'・'-' だけを拾って読む。読めなければ std::invalid_argument)。
+	// "inf"・"-inf" ("infinity" も。大文字小文字は問わない) は無限 (OpenTaiko の #SUDDEN が読む)
+	static double TjaReal(const std::string& text);
+	// .tja の複素数の引数 "a+bi"・"a-bi"・"bi"・"i"・"a" (OpenTaiko の ParseComplex と同じ形。#JPOSSCROLL の距離)。
+	// first: 実部、second: 虚部 (どちらも TjaReal で読む)
+	static std::pair<double, double> TjaComplex(const std::string& text);
+
 	// line が命令 name で始まるか。直後が英大文字か '_' なら別の命令 (例: "#N" と "#NOTESPAWN") とみなす
 	static bool IsCommand(std::string_view line, std::string_view name);
 

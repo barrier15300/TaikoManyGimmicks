@@ -57,8 +57,19 @@ std::vector<ChartSourceMap::Slot> ChartSourceMap::SlotsOf(const std::vector<std:
 	return slots;
 }
 
-void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& lines) {
+void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& sourceFiles, const ChartLines& source) {
 	Clear();
+	const std::vector<std::string>& lines = source.lines;
+	// 小節線のファイル (sourceFiles の番号) → 文の並びのファイル (source.paths の番号)。
+	// 譜面のファイル (0) は、パスを比べずに 0 (読み込んだときと書き方が違っても外れないように)。取り込んだファイルはパスで探す
+	std::vector<int> fileOf(sourceFiles.size(), -1);
+	if (!fileOf.empty()) { fileOf[0] = 0; }
+	for (size_t f = 1; f < sourceFiles.size(); ++f) { fileOf[f] = source.FileIndex(sourceFiles[f]); }
+	auto lineOf = [&](const BarlineData& bar) {
+		if (bar.SourceLine < 0) { return -1; }
+		const int file = bar.SourceFile == 0 ? 0 : bar.SourceFile < (int)fileOf.size() ? fileOf[(size_t)bar.SourceFile] : -1;
+		return source.IndexAt(file, bar.SourceLine);
+	};
 	// 行ごとの分岐 (#BRANCHSTART の後の #N・#E・#M から #BRANCHEND まで)
 	std::vector<BranchType> branchOf(lines.size(), BranchType::Null);
 	BranchType branch = BranchType::Null;
@@ -75,9 +86,10 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 	int lastEndLine = -1;
 	size_t lastEndColumn = 0; // lastEndLine の行で、前の小節の ',' の後ろ
 	for (size_t b = 1; b < barlines.size(); ++b) {
-		const int first = barlines[b].SourceLine;
-		if (first < 0) { continue; }
+		if (barlines[b].SourceLine < 0) { continue; }
+		const int first = lineOf(barlines[b]);
 		++used;
+		if (first < 0) { continue; }
 		if (first >= (int)lines.size()) { continue; }
 		// 1 文字目の行に音符の文字があるか (無ければ文が読み込んだときと違う)
 		const size_t firstColumn = first == lastEndLine ? lastEndColumn : 0;

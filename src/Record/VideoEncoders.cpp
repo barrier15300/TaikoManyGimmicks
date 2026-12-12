@@ -54,52 +54,24 @@ void VideoEncoders::Probe(const std::string& ffmpegPath) {
 	probedPath_ = ffmpegPath;
 	const std::string executable = Ffmpeg::Executable(ffmpegPath);
 	worker_ = std::thread([this, executable] {
-		// 候補をすべて同時に起動し、それぞれの出力を読み切って終わりを待つ
+		// 候補をすべて同時に ffmpeg で確かめる (返事の無いものは止めて、使えないことにする)。
+		// Vulkan Video は ffmpeg では調べず、Vulkan のデバイスを作って調べる (ffmpeg を待つ間に)
 		const size_t count = Candidates.size();
-		std::vector<std::unique_ptr<ChildProcess>> processes;
-		std::vector<char> started(count, 0);
-		std::vector<unsigned long> codes(count, (unsigned long)-1);
-		std::vector<char> vulkanOk(count, 0);
+		std::vector<ChildProcess::Arguments> commands(count);
 		for (size_t i = 0; i < count; ++i) {
-			processes.push_back(std::make_unique<ChildProcess>());
-			if (Candidates[i].name == VulkanVideoEncoder::Name) { continue; } // ffmpeg では調べない (下で Vulkan で調べる)
-			started[i] = processes[i]->Start(ProbeArguments(executable, Candidates[i])) ? 1 : 0;
+			if (Candidates[i].name != VulkanVideoEncoder::Name) { commands[i] = ProbeArguments(executable, Candidates[i]); }
 		}
-		// Vulkan Video: Vulkan のデバイスを作って調べる (ffmpeg を待つ間に)
-		for (size_t i = 0; i < count; ++i) {
-			if (Candidates[i].name == VulkanVideoEncoder::Name) { vulkanOk[i] = VulkanVideoEncoder::Available() ? 1 : 0; }
-		}
-		std::mutex finishedMutex;
-		std::condition_variable finishedSignal;
-		size_t finished = 0;
-		std::vector<std::thread> readers;
-		for (size_t i = 0; i < count; ++i) {
-			if (!started[i]) {
-				++finished;
-				continue;
-			}
-			readers.emplace_back([&, i] {
-				std::string line;
-				while (processes[i]->ReadLine(line)) {}
-				codes[i] = processes[i]->Wait();
-				std::lock_guard<std::mutex> lock(finishedMutex);
-				++finished;
-				finishedSignal.notify_all();
-			});
-		}
-		{
-			std::unique_lock<std::mutex> lock(finishedMutex);
-			if (!finishedSignal.wait_for(lock, kProbeTimeout, [&] { return finished == count; })) {
-				for (auto& process : processes) { process->Terminate(); } // 返事の無いものを止める (使えないことにする)
-			}
-		}
-		for (std::thread& reader : readers) { reader.join(); }
+		bool vulkanOk = false;
+		std::thread vulkan([&vulkanOk] { vulkanOk = VulkanVideoEncoder::Available(); });
+		const std::vector<std::optional<unsigned long>> codes = ChildProcess::RunAll(commands, kProbeTimeout);
+		vulkan.join();
 
 		Result result;
 		result.done = true;
 		for (size_t i = 0; i < count; ++i) {
-			if (started[i]) { result.ffmpegFound = true; }
-			if ((started[i] && codes[i] == 0) || vulkanOk[i]) { result.usable.emplace_back(Candidates[i].name); }
+			if (codes[i].has_value()) { result.ffmpegFound = true; }
+			const bool usable = Candidates[i].name == VulkanVideoEncoder::Name ? vulkanOk : codes[i] == 0ul;
+			if (usable) { result.usable.emplace_back(Candidates[i].name); }
 		}
 		std::lock_guard<std::mutex> lock(mutex_);
 		result_ = std::move(result);

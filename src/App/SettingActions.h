@@ -26,8 +26,14 @@ public:
 	static Result Change(GameContext& ctx, const SettingInfo& info, const std::string& value, bool save);
 	// 反映の処理だけを行う。判定の幅をそろえて、ほかの項目も変えたなら、その説明を返す
 	static std::string Apply(GameContext& ctx, const SettingInfo& info);
+	// config.json を読み直して、今の設定と違う項目 (キー設定・スキンの設定も) を反映する。知らせる文を返す。
+	// 読めないところがあれば何も変えない (書き間違いより後ろの項目が既定値に戻らないように)。演奏中は変えられない項目は今の値のまま
+	static std::string Reload(GameContext& ctx);
 	// 今の設定とキー設定を config.json に保存する。知らせること (失敗・元のファイルの写しを残したなど) があれば message に入れる
 	static bool Save(GameContext& ctx, std::string& message);
+
+	// 再起動が要る設定を変えたときの知らせの action (押すと再起動する: SceneDirector::RunNoticeAction)
+	static inline constexpr std::string_view RelaunchAction = "relaunch";
 
 	// 項目の説明 1 行: "JudgeGood  [小数] 0 以上の小数 (ms)  今 25  既定 25"
 	static std::string Summary(const GameContext& ctx, const SettingInfo& info);

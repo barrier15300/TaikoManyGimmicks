@@ -37,6 +37,7 @@ public:
 		double drawRate = 0;     // PlayField::NoteDrawRate
 		double noteRadius = 0;   // ノーツ画像の中心から角までの距離 (拡大率 1)
 		double slideMargin = 0;  // 分岐アニメで小節線がずれる最大 (スクロール枠の高さ)
+		double chartScale = 1;   // PlayField::ChartScale (譜面の px → 画面の px)
 		bool operator==(const Metrics&) const = default;
 	};
 

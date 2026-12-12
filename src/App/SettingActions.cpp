@@ -1,8 +1,27 @@
 ﻿#include "App/SettingActions.h"
 #include "App/GameContext.h"
 #include "Config/SettingsFile.h"
+#include "Record/RecordContainers.h"
 
 namespace tmg {
+
+namespace {
+
+// 音の出力を、今の設定 (AudioDriver・AudioBufferFrames) で開き直す。知らせる文を返す
+std::string ReopenAudio(GameContext& ctx) {
+	const GameConfig& config = ctx.config;
+	const bool wasAvailable = audio::Available();
+	if (!sys::ReopenAudio(config.AudioDriver, config.AudioBufferFrames)) { return ctx.lang.Tr("音の出力を開けませんでした (音は出ません)"); }
+	// (開けていなかった間に読んだ効果音・スキンの音は無効なので、スキンを読み直す)
+	if (!wasAvailable) { ctx.skinReloadRequested = true; }
+	const std::string driver = sys::CurrentAudioDriver();
+	if (!config.AudioDriver.empty() && config.AudioDriver != "Auto" && driver != config.AudioDriver) {
+		return ctx.lang.Format("{0} では開けなかったので、{1} で開きました", config.AudioDriver, driver);
+	}
+	return ctx.lang.Format("音の出力を {0} で開き直しました", driver);
+}
+
+} // namespace
 
 bool SettingActions::SettingsLocked(const GameContext& ctx) {
 	return ctx.record.OverridesSettings();
@@ -53,11 +72,15 @@ std::string SettingActions::Apply(GameContext& ctx, const SettingInfo& info) {
 	case SettingEffect::WindowSize:
 		sys::SetWindowSize(config.WindowSizeWidth, config.WindowSizeHeight);
 		break;
+	case SettingEffect::Fullscreen:
+		sys::SetFullscreen(config.Fullscreen);
+		break;
 	case SettingEffect::SePlaySpeed:
 		ctx.skin.ApplySePlaySpeed(config.SePlaySpeed());
 		break;
 	case SettingEffect::SeVolume:
 		ctx.skin.SetSeVolume(config.SeVolume255());
+		ctx.elements.Resources().SetSoundVolume(config.SeVolume255()); // (スキンの要素が鳴らす音: SkinSound)
 		break;
 	case SettingEffect::DrawRange:
 		ctx.field.Initialize(ctx.skin, config);
@@ -70,7 +93,16 @@ std::string SettingActions::Apply(GameContext& ctx, const SettingInfo& info) {
 		}
 		break;
 	case SettingEffect::Restart:
+		sys::PostNotice(ctx.lang.Format("{0} は、ゲームを再起動すると反映されます。ここを押すと再起動します (/Restart でも)", info.name), "Restart",
+			sys::MessageKind::Information, std::string(RelaunchAction));
 		return ctx.lang.Tr("再起動後に反映");
+	case SettingEffect::Audio:
+		return ReopenAudio(ctx);
+	case SettingEffect::RecordFormat: {
+		// (知らせるだけ: 入れ物を先に選んでから、エンコーダを選び直せるように。映像が Auto で、まだ調べていなければ、映像は見ない)
+		const std::string video = VideoEncoders::PeekEncoder(config, ctx.encoders.Snapshot());
+		return RecordContainers::Problem(RecordContainers::ExtensionOf(config.RecordExtension), video, AudioEncoders::NameOf(config.RecordAudioEncoder), ctx.lang);
+	}
 	case SettingEffect::SongFolders:
 		ctx.songsReloadRequested = true; // (読み直しは SceneDirector が。読み込み中の表示を出すため)
 		break;
@@ -91,6 +123,43 @@ std::string SettingActions::Apply(GameContext& ctx, const SettingInfo& info) {
 	}
 	}
 	return "";
+}
+
+std::string SettingActions::Reload(GameContext& ctx) {
+	const Localization& lang = ctx.lang;
+	if (SettingsLocked(ctx)) { return lang.Tr("録画の書き出し中は設定を読み直せません"); }
+	if (ctx.scene.Is(SceneId::Config)) { return lang.Tr("設定画面を閉じてから読み直してください"); }
+	GameConfig loaded;
+	KeyConfig keys;
+	if (std::string problem = ctx.settings.Reload(loaded, keys, lang); !problem.empty()) { return problem; }
+	std::string changed, notes;
+	const auto addChanged = [&changed](std::string_view name) { changed += (changed.empty() ? "" : ", ") + std::string(name); };
+	// (表の順に、変えた項目ごとに反映の処理をする: 設定画面で 1 つずつ変えたのと同じ)
+	for (const SettingInfo& info : GameConfig::Settings()) {
+		const std::string value = loaded.ValueOf(info);
+		if (value == ctx.config.ValueOf(info)) { continue; }
+		if (std::string blocker = Blocker(ctx, info); !blocker.empty()) {
+			notes += "\n" + blocker;
+			continue;
+		}
+		if (std::string error = ctx.config.TryAssign(info, value, lang); !error.empty()) {
+			notes += "\n" + std::string(info.name) + ": " + error;
+			continue;
+		}
+		addChanged(info.name);
+		if (const std::string note = Apply(ctx, info); !note.empty()) { notes += "\n" + std::string(info.name) + ": " + note; }
+	}
+	if (loaded.SkinSettings != ctx.config.SkinSettings) {
+		ctx.config.SkinSettings = std::move(loaded.SkinSettings);
+		ctx.skinReloadRequested = true; // (スキンの設定は load で読むので、スキンを読み直す)
+		addChanged("SkinSettings");
+	}
+	if (!(keys == ctx.keys)) {
+		ctx.keys = std::move(keys);
+		addChanged("KeyConfig");
+	}
+	if (changed.empty()) { return lang.Format("{0} を読み直しました (変わった設定はありません)", SettingsFile::DefaultPath) + notes; }
+	return lang.Format("{0} を読み直しました。変わった設定: {1}", SettingsFile::DefaultPath, changed) + notes;
 }
 
 bool SettingActions::Save(GameContext& ctx, std::string& message) {

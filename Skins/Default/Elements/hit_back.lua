@@ -1,4 +1,5 @@
 -- 叩いたとき、音符の奥に出るもの (奥の爆発と、足した点)
+-- (既定の skinconfig.json は、同じ動きの C++ 版 (Skins/Default/Wasm/hit_back.cpp をビルドした hit_back.wasm) を並べている。こちらを書き換えて使うときは、elems の hit_back.wasm を hit_back.lua に戻す)
 local layout = require("Elements/layout")
 local M = {}
 

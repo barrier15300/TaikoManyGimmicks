@@ -1,4 +1,5 @@
 -- 叩いたとき、音符の手前に出るもの (手前の爆発と、判定文字)
+-- (既定の skinconfig.json は、同じ動きの C++ 版 (Skins/Default/Wasm/hit_front.cpp をビルドした hit_front.wasm) を並べている。こちらを書き換えて使うときは、elems の hit_front.wasm を hit_front.lua に戻す)
 local M = {}
 
 local hits = require("Elements/hits")(0.3)

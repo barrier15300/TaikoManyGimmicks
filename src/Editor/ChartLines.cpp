@@ -135,8 +135,11 @@ int ChartLines::FileIndex(const std::string& path) const {
 }
 
 int ChartLines::IndexOf(const std::string& path, int line) const {
-	const int file = FileIndex(path);
-	if (file < 0) { return -1; }
+	return IndexAt(FileIndex(path), line);
+}
+
+int ChartLines::IndexAt(int file, int line) const {
+	if (file < 0 || file >= (int)paths.size()) { return -1; }
 	if (!Included()) { return line >= 0 && line < (int)lines.size() ? line : -1; }
 	const std::vector<int>& first = firstIndex[(size_t)file];
 	return line >= 0 && line < (int)first.size() ? first[(size_t)line] : -1;

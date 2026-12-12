@@ -5,10 +5,9 @@
 #include "Chart/ChartInfo.h"
 #include "Chart/ChartSyntax.h"
 #include "Chart/ChartParseCommon.h"
+#include "Chart/ChartReadOptions.h"
 
 namespace tmg {
-
-class GameConfig;
 
 // .tja 譜面の 1 コースを ChartData::TJANoteDatas に変換する (旧 ChartLoadProcess の TJA 部分)
 //
@@ -18,7 +17,8 @@ class GameConfig;
 class TjaChartParser {
 public:
 	// seed: ドンカッ入れ替え (RandomRate) などの乱数の種。解析は読み込み用のスレッドで行うので、DxLib の GetRand は使わない
-	TjaChartParser(GameConfig& config, ChartData& chart, unsigned int seed);
+	// options: 読み方 (パーサーより長く持っておく)
+	TjaChartParser(const ChartReadOptions& options, ChartData& chart, unsigned int seed);
 
 	// .tmg 専用の命令が含まれている (= 変換しないと読めない) か
 	static bool RequiresTmgConversion(const ChartSource& source);
@@ -89,7 +89,7 @@ private:
 
 	TJANoteData& LastNote() { return chart_.TJANoteDatas.back(); }
 
-	GameConfig& config_;
+	const ChartReadOptions& options_;
 	ChartData& chart_;
 	CommandTable<TjaChartParser> commands_;
 
