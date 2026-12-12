@@ -66,8 +66,9 @@ std::string SettingActions::Apply(GameContext& ctx, const SettingInfo& info) {
 	case SettingEffect::None:
 		break;
 	case SettingEffect::VSync:
-		sys::SetVSync(config.FlipWaitsVSync());
+		// (呼ぶ側が間隔を決めるかを先に: 表示の方式は両方で決まるので、SetVSync で選び直すときに今の値を使うように)
 		sys::SetCallerPaces(config.UsesFastInputPacing());
+		sys::SetVSync(config.FlipWaitsVSync());
 		break;
 	case SettingEffect::WindowSize:
 		sys::SetWindowSize(config.WindowSizeWidth, config.WindowSizeHeight);

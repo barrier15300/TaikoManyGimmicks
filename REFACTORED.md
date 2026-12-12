@@ -143,7 +143,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
 | 設定（config.json の `Config`） | 既定 | 意味 |
 |---|---|---|
 | `WaitVSyncFlag` | true | false なら VSync を待たずに `Proc → Draw` を交互に回す |
-| `FastInput` | false | true なら上の疑似マルチスレッド（入力を全力で処理するので消費電力が増える。そのため既定は false）。false なら `gfx::Present` で VSync を待つ通常のループ |
+| `FastInput` | false | true なら上の疑似マルチスレッド（入力を全力で処理するので消費電力が増える。そのため既定は false）。false なら `gfx::Present` で VSync を待つ通常のループ。画面に出す方式は、Direct3D 12 は MAILBOX、Vulkan は VSYNC（FIFO。Vulkan の MAILBOX はウィンドウ表示ではドライバーが出す時刻を決めるので、こちらの出す時刻と近いとカクつく。どちらも画面の画像は待たずに取る。`ChoosePresentModeFor`） |
 | `FastDrawRate` | 0.5 | VSync から描画までの遅らせ量（フレーム単位） |
 | `FrameCountTimer` | false | true ならノーツの描画の時刻をフレームの数で決める（`ChartClock::BeginDrawFrame`）。フレームの番号は「演奏を始めてから何回目の VSync か」で数え（描く時刻が揺れても番号は揺れない）、時刻は 1 フレームにきっちり 1/リフレッシュレート 秒ずつ進める（リフレッシュレートは、測った周期にいちばん近い整数か 整数 × 1000/1001。120.0037Hz の画面なら 120）。画面の本当の周期と少し違う分、実時間から少しずつずれていくので（120.0037Hz なら 4.5 分で 1 フレーム）、始めるときにずれていく向きの反対へ 0.4 フレームずらしておき、ずれが半フレームを越えたら画面の中に音符（小節線を除く）が無いときに、1 フレームを越えたら音符があってもその場で、1 フレーム分だけ直す。VSync を待って測った時刻（`sys::MeasuredVBlank`。DWM は使わない）が無いときは、前のとおり演奏を始めた時刻からの経過時間をフレーム数に切り捨てる |
 

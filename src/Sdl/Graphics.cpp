@@ -485,6 +485,11 @@ SDL_GPUPresentMode ChoosePresentMode(bool vsync) {
 SDL_GPUPresentMode ChoosePresentModeFor(bool vsync) {
 	State& g = G();
 	SDL_Window* window = Window();
+	// Vulkan で FastInput (呼ぶ側が画面の更新 1 回に 1 回、決まった時刻に出す) のときは VSYNC (FIFO)。
+	// Vulkan の MAILBOX は、ウィンドウ表示ではドライバーが画面に出す時刻を決めるので (NVIDIA など)、出す時刻がそれと近いと
+	// 1 枚を 2 回出したり飛ばしたりしてカクつく。FIFO なら出した順に 1 枚ずつ画面の更新に載る。画面の画像は今までどおり待たずに取る
+	// (g.vsync は false のまま。更新 1 回に 1 回しか出さないので、取るときに待たされない)
+	if (!vsync && ::tmg::sys::CallerPaces() && g.driver == "vulkan") { return SDL_GPU_PRESENTMODE_VSYNC; }
 	if (!vsync) {
 		// 垂直同期を待たない: MAILBOX (無ければ IMMEDIATE)。
 		// MAILBOX は待たずに描いた最新の画面を、画面の更新に合わせて出すので、ティアリングが出ない。
@@ -2224,7 +2229,8 @@ void Present() {
 	// (IMMEDIATE にするとウィンドウ表示でもティアリングが出るので使わない)
 	// さらに、画面に出すのは画面の更新 1 回分の間に 1 回まで (それより多く出しても MAILBOX で捨てられるうえ、
 	// 画面の裏の画像を使う GPU の作業が画面の更新を待つので、描くのが更新の 2 倍ほどの速さに抑えられてしまう)。
-	// ただし FastInput (sys::CallerPaces) は呼ぶ側が更新ごとに 1 回描くので間引かない (間引くと、描く時刻のわずかなずれで 1 回おきに出せなくなる)
+	// ただし FastInput (sys::CallerPaces) は呼ぶ側が更新ごとに 1 回描くので間引かない (間引くと、描く時刻のわずかなずれで 1 回おきに出せなくなる)。
+	// (Vulkan の FastInput は表示の方式が VSYNC (ChoosePresentModeFor) だが、取り方はここで待たない方)
 	bool acquired = false;
 	const Uint64 acquireStart = SDL_GetTicksNS();
 	if (g.vsync) { acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commandBuffer, Window(), &swapchain, &swapW, &swapH); }

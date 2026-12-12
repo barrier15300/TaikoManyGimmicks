@@ -647,7 +647,13 @@ void SetVSync(bool vsync) {
 
 bool VSync() { return Sys().vsync; }
 
-void SetCallerPaces(bool callerPaces) { Sys().callerPaces = callerPaces; }
+void SetCallerPaces(bool callerPaces) {
+	SystemState& sys = Sys();
+	const bool changed = sys.callerPaces != callerPaces;
+	sys.callerPaces = callerPaces;
+	// 表示の方式は呼ぶ側が間隔を決めるかでも変わるので (Vulkan: ChoosePresentModeFor)、変わったら選び直す
+	if (changed && sys.window != nullptr) { GraphicsSetVSync(sys.vsync); }
+}
 
 bool CallerPaces() { return Sys().callerPaces; }
 

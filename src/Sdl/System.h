@@ -100,7 +100,8 @@ bool IsFullscreen();
 void SetVSync(bool vsync);
 bool VSync();
 // 垂直同期を待たないとき、描く間隔を呼ぶ側が画面の更新に合わせて決めているか (FastInput)。
-// false なら gfx::Present が画面に出すのを画面の更新 1 回に 1 回までに間引く。true なら毎回出す (間引くと、描く時刻のわずかなずれで 1 回おきに出せなくなる)
+// false なら gfx::Present が画面に出すのを画面の更新 1 回に 1 回までに間引く。true なら毎回出す (間引くと、描く時刻のわずかなずれで 1 回おきに出せなくなる)。
+// Vulkan では、true のときの表示の方式を VSYNC (FIFO) にする (変えたら選び直す)
 void SetCallerPaces(bool callerPaces);
 bool CallerPaces();
 // 画面のリフレッシュレート (Hz。取れなければ 60)
