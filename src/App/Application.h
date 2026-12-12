@@ -30,7 +30,7 @@ private:
 	//   --editor            … 譜面制作モードで読み込み、読み終えたら譜面エディターを開く (ChartEditor)
 
 	static inline constexpr std::string_view Title = "TaikoManyGimmicks";
-	static inline constexpr std::string_view Version = "ver1.0";
+	static inline constexpr std::string_view Version = "ver1.1";
 	// 本体のログ (exe のフォルダに書く。起動のたびに書き直し、前の回の分は TaikoManyGimmicks.prev.log に 1 つ残す)
 	static inline const std::string LogPath = "TaikoManyGimmicks.log";
 	static inline const std::string WindowText
