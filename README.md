@@ -11,7 +11,7 @@ The repository contains two versions of the game:
 | Current | `src/` | `CMakeLists.txt` | `x64/<Configuration>/TaikoManyGimmicks.exe` |
 | Legacy | `Legacy/src/` | `Legacy/TaikoManyGimmicks.vcxproj` (in `TaikoManyGimmicks.slnx`) | `Legacy/<Configuration>/TaikoManyGimmicks_Legacy.exe` |
 
-The current version is a rewrite of the legacy code with a clearer structure (C++20), with fixes and new features added. It runs on Windows and Linux. Its design notes are in [REFACTORED.md](REFACTORED.md) (in Japanese). Until 2026-11-26 the current version was in the `refactored/` folder and the legacy version was at the top level.
+The current version is a rewrite of the legacy code with a clearer structure (C++20), with fixes and new features added. It runs on Windows and Linux. Its design notes are in [REFACTORED.md](REFACTORED.md) (in Japanese). The changes in each release are in [CHANGELOG.md](CHANGELOG.md) (in Japanese). Until 2026-11-26 the current version was in the `refactored/` folder and the legacy version was at the top level.
 
 ## How to Build
 ### Requirements
