@@ -1,5 +1,6 @@
 ﻿#include "Render/PlayField.h"
 #include "Chart/ChartData.h"
+#include "Chart/DaijiroEnvironment.h"
 #include "Config/GameConfig.h"
 #include "Skin/Skin.h"
 
@@ -20,9 +21,9 @@ void PlayField::UpdateOrigin(const Skin& skin, const ChartData& chart) {
 	// (JPOSSCROLL の移動量は譜面の px)
 	originX_ = lane.Left() + lane.judge + chart.Note_addx * chartScale_;
 	originY_ = lane.y + chart.Note_addy * chartScale_;
-	// 1 小節の長さ: スクロール枠の幅。太鼓さん大次郎の再現では、判定枠からスクロール枠の右端まで (幅 - judge。DaijiroEnvironment)
+	// 1 小節の長さ: スクロール枠の幅。太鼓さん大次郎の再現では、それに大次郎の側で掛かる倍速を掛ける (DaijiroEnvironment)
 	const bool daijiro = chart.Environment == GameEnvironment::Taikodaijiro && chart.TJAChartFlag;
-	noteDrawRate_ = daijiro ? lane.width - lane.judge : lane.width;
+	noteDrawRate_ = daijiro ? lane.width * DaijiroEnvironment::ScrollRate : lane.width;
 }
 
 double PlayField::NotePosition(const TJANoteData& data, const ChartData& chart, double nowtime, double nowbpm) {
