@@ -739,6 +739,8 @@ WASI SDK（<https://github.com/WebAssembly/wasi-sdk/releases>。clang++ と C++ 
 pwsh Skins/Default/Wasm/build.ps1 -WasiSdk C:\wasi-sdk
 ```
 
+WASI SDK の入れ方・ビルドのしかた・うまくいかないときは、`Skins\Default\Wasm\README.md` に書いてあります。
+
 自分で clang++ を呼ぶときは、次のようにします（`-mexec-model=reactor` は要ります。読むときに本体が `_initialize` を呼び、C++ のグローバル変数を初期化します）：
 
 ```

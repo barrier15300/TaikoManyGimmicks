@@ -1,4 +1,4 @@
-# このフォルダの HLSL (スキンのカスタムシェーダー) を、<名前>.spv (Vulkan) と <名前>.dxil (Direct3D 12) にする (Windows)
+﻿# このフォルダの HLSL (スキンのカスタムシェーダー) を、<名前>.spv (Vulkan) と <名前>.dxil (Direct3D 12) にする (Windows)
 # (tmg_mesh.hlsli を #include したものは頂点シェーダー (vs_6_0)、ほかはエフェクト (ピクセルシェーダー。ps_6_0) として変換する)
 #
 # DXC (https://github.com/microsoft/DirectXShaderCompiler/releases) を使う。展開したフォルダの bin\x64\dxc.exe を
