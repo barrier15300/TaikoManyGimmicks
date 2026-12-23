@@ -5,6 +5,7 @@
 #include "Config/KeyConfig.h"
 #include "Config/SettingsFile.h"
 #include "Core/FadeController.h"
+#include "Core/FrameInput.h"
 #include "Core/KeyboardInput.h"
 #include "Core/MouseInput.h"
 #include "Core/SceneState.h"
@@ -52,6 +53,7 @@ public:
 	// ---- 入力 ----
 	KeyboardInput input;
 	MouseInput mouse;
+	FrameInput frameInput;    // スキンの要素が読むキーとマウスのボタン (描くフレームごと)
 	std::string dragFilePath; // ドラッグ&ドロップされた譜面 (読み込み待ち)
 
 	// ---- 選曲・演奏 ----

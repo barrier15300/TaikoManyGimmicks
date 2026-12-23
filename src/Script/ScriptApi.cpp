@@ -1015,6 +1015,25 @@ double Ease(sol::this_state L, Number rate) {
 // set_mouse(x, y): マウスを動かす (ゲームのウィンドウが前に無い・録画の書き出し中は動かさない)。動かしたか
 bool SetMouse(sol::this_state L, Number x, Number y) { return Elements(L).SetMouse(x, y); }
 
+// hide_cursor(): このフレームの間、マウスのカーソルを隠す (draw の中だけ: 設定で隠した要素が、代わりの絵を描かずにカーソルだけ消さないように)
+void HideCursor(Drawing d) { d.elements->HideCursor(); }
+
+// key_down(名前)・key_pressed(名前)・key_released(名前): キーを押しているか・このフレームで押したか・離したか (名前は設定画面と同じ)
+template<FrameInput::Query Query>
+bool KeyIs(sol::this_state L, Name name) {
+	SkinElements& elements = Elements(L);
+	const std::optional<int> key = elements.KeyIndex(name.value);
+	if (!key) { ArgError(L, 1, Lang(L).Format("「{0}」というキーはありません (設定画面と同じ名前で書いてください)", std::string(name.value))); }
+	return elements.Context().frameInput.Is(*key, Query);
+}
+
+// mouse_down(ボタン)・mouse_pressed(ボタン)・mouse_released(ボタン): マウスのボタン ("left"・"right"・"middle") について、同じもの
+template<FrameInput::Query Query>
+bool MouseIs(sol::this_state L) {
+	constexpr const char* buttons[] = { "left", "right", "middle" }; // (FrameInput::MouseLeft から順に)
+	return Elements(L).Context().frameInput.Is(FrameInput::MouseLeft + CheckOption(L, 1, nullptr, buttons), Query);
+}
+
 // print(…): 記録 (Skin.log) に書く
 void Print(sol::this_state L, sol::variadic_args args) {
 	std::string line;
@@ -1212,6 +1231,14 @@ int ScriptApi::Open(lua_State* L) {
 	lua.set_function("clickable", &Clickable);
 	lua.set_function("value_names", &ValueNames);
 	lua.set_function("set_mouse", &SetMouse);
+	lua.set_function("hide_cursor", &HideCursor);
+	using Query = FrameInput::Query;
+	lua.set_function("key_down", &KeyIs<Query::Down>);
+	lua.set_function("key_pressed", &KeyIs<Query::Pressed>);
+	lua.set_function("key_released", &KeyIs<Query::Released>);
+	lua.set_function("mouse_down", &MouseIs<Query::Down>);
+	lua.set_function("mouse_pressed", &MouseIs<Query::Pressed>);
+	lua.set_function("mouse_released", &MouseIs<Query::Released>);
 
 	// game: 本体の値 (ScriptValues)。名前から表の番号を引く
 	const auto values = ScriptValues::All();

@@ -83,8 +83,9 @@ std::pair<double, double> PlayField::NoteOffsets(const TMGNoteData& data, const 
 	}
 	else if (chart.ScrollType == SCROLLType::BMScroll || chart.ScrollType == SCROLLType::HBScroll) {
 		// 判定枠を過ぎたノーツ (BMFlag) は自分の速さ (BPM × HISPEED) で流れる。まだのノーツは、基準のノーツ (BMTime) が今の速さで流れた先の、
-		// 道のり (BMDistance) のところ。JUDGEDELAY は自分の BPM の道のり。速さで割らないので、HISPEED が 0 (止まる) でもそのまま求まる
-		const bool passed = data.BMFlag;
+		// 道のり (BMDistance) のところ。JUDGEDELAY は自分の BPM の道のり。速さで割らないので、HISPEED が 0 (止まる) でもそのまま求まる。
+		// #LAYERSTART で重ねたノーツは、過ぎた後も元の流れに合わせて流れる (その分も BMTime・BMDistance に入っている。PlayingRenderer::PlanTmgNotes)
+		const bool passed = data.BMFlag && !data.Overlay();
 		const double speed = passed ? data.BPM * data.HiSpeed : nowbpm * nowhispeed;
 		pos = (((passed ? data.AbsTime : data.BMTime) - nowtime) * speed + (passed ? 0 : data.BMDistance) + data.JudgeDelaySec * data.BPM) / 240;
 	}

@@ -71,13 +71,16 @@ public:
 	static Error InsertCommands(const std::vector<std::string>& lines, std::span<const CommandInsert> items, std::span<const std::string_view> kinds, Edit& edit);
 	// 行の命令の名前 ("#SCROLL" など。命令の行でなければ空)
 	static std::string_view CommandNameOf(std::string_view line);
+	// 音符の行 line の、column の文字より後ろに音符が無いか ('0' と、1 つまでの ',' と、コメントだけ)。
+	// 無ければ InsertCommands は、行を分けずに、その行の後ろに after の命令を入れる
+	static bool QuietAfter(std::string_view line, size_t column);
 	// lines に edit を当てた全体の文
 	static std::vector<std::string> Applied(const std::vector<std::string>& lines, const Edit& edit);
 	// before から after への書き換え (前後の同じ行を除いたもの。行を消すだけのときは、隣の行を 1 つ含める)。同じなら false
 	static bool Diff(const std::vector<std::string>& before, const std::vector<std::string>& after, Edit& edit);
 	// 2 つの文字の間 (別の行にあるとき、その間の行) の命令の名前
 	static std::vector<std::string_view> CommandsBetween(const std::vector<std::string>& lines, const ChartSourceMap::Slot& a, const ChartSourceMap::Slot& b);
-	// それより前に書いた命令の効き目が切れる・どう変わるか分からない命令か (分岐の段・GRADATION・#RESETCOMMAND・#INCLUDE など)
+	// それより前に書いた命令の効き目が切れる・どう変わるか分からない命令か (分岐の段・GRADATION・#RESETCOMMAND・#INCLUDE・重ねる範囲の境目など)
 	static bool IsBoundary(std::string_view name);
 };
 

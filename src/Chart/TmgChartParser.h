@@ -10,6 +10,56 @@
 
 namespace tmg {
 
+// 譜面を上から読み進めるときの状態: 次に置くノーツの雛形と時刻・まだ音符に付けていない命令・途中の譜面分岐・#GRADATION・連打など。
+// #LAYERSTART〜#LAYEREND では、これの写しを取っておいて、範囲ごとに始まりへ・重ね終わったら元の範囲の終わりへ戻す
+// (TmgChartParser::SaveFlow)。範囲ごとに分かれるものは、パーサーに直に置かずに、必ずここに置く (置き忘れると範囲の境目で混ざる)
+class TmgChartFlow {
+protected:
+	TMGNoteData current_;     // 次に置くノーツの雛形 (旧 TMGMainData)
+	TMGNoteData branchBase_;  // 分岐開始時点の雛形 (旧 TMGMemData)
+	// 次に置くノーツに付ける #GRADATION・#NOTESPAWN・#CHANGESEVOL・#FORCEEND (ノーツの外に置くもの。
+	// 置くときに ChartData::Gradations・NoteSpawns・SeVolumeChanges・ForceEndNotes へ移す。PlaceNote)
+	class PendingEvents {
+	public:
+		GradationData gradation;
+		std::vector<NoteSpawnData> spawns;
+		std::optional<double> seVolume;
+		bool forceEnd = false;
+	};
+	PendingEvents pending_;            // current_ に付ける分
+	PendingEvents branchBasePending_;  // branchBase_ に付ける分
+
+	double barlineTime_ = 0;        // この流れで最後に置いた小節線の時刻 (#BRANCHSTART の判定の時刻)
+	bool nowbarlineoffflag_ = false;
+
+	int branchcount_ = 0;
+	double branchaddtime_ = 0;
+	bool nowbranchstartflag_ = false;
+	size_t branchLayer_ = 0;        // 今の #BRANCHSTART を書いた所の、#LAYERSTART の深さ
+
+	int gradationstartindex_ = 0;
+	int gradationlatestindex_ = -1; // #GRADATION(Start)〜(End) の間: 一番新しい GRADATION (Start か、その続き) を持つ音符 (無ければ -1)
+	bool gradationActive_ = false;  // #GRADATION(Start)〜(End) の間
+
+	// 効いている #NOTESPAWN の、出る (消える) 時刻と、その命令の付いた音符
+	class SpawnTime {
+	public:
+		std::optional<double> time;
+		int note = -1;
+		bool operator==(const SpawnTime&) const = default;
+	};
+	class SpawnEffect {
+	public:
+		SpawnTime appear;
+		SpawnTime vanish;
+		bool operator==(const SpawnEffect&) const = default;
+	};
+	SpawnEffect spawn_;
+
+	int rollStartIndex_ = 0;
+	bool rollStartFlag_ = false;
+};
+
 // .tmg 譜面の 1 コースを ChartData::TMGNoteDatas に変換する (旧 ChartLoadProcess の TMG 部分)
 //
 // TjaChartParser と同じく、ChartInfoReader が求めたコースの範囲 ("#START()" ～ "#END()") だけを読む。
@@ -17,7 +67,7 @@ namespace tmg {
 // 読んでいる場所は「ファイルと行」の並び (frames_。取り込みの入れ子の分だけ積む) で持ち、
 // 選ばれなかった #IF の枝の中・0 回の #LOOP の中の #INCLUDE は読まない。#LOOP の中では回ごとに読む。
 // 書き方の誤りは例外ではなく ChartResult (ファイル・行・文字位置つき) で返す。
-class TmgChartParser {
+class TmgChartParser : private TmgChartFlow {
 public:
 	// seed: ドンカッ入れ替え (RandomRate) などの乱数の種。解析は読み込み用のスレッドで行うので、DxLib の GetRand は使わない
 	// lang: 数式のエラー・知らせの文の訳 (読むだけ。ワーカースレッドから使う)
@@ -152,6 +202,10 @@ private:
 	void BarlineSize(const std::string& line);
 	void ResetCommand(const std::string& line);
 	void Gradation(const std::string& line);
+	// 重ねる (#LAYERSTART(そろえる側)・#LAYERAND()・#LAYEREND())
+	void LayerStart(const std::string& line);
+	void LayerAnd(const std::string& line);
+	void LayerEnd(const std::string& line);
 	// 効果音の音量 (#CHANGESEVOL(百分率))・演奏を終える (#FORCEEND())。演奏中に、その時刻を過ぎたときに効く (PlayingScene)
 	void ChangeSeVolume(const std::string& line);
 	void ForceEnd(const std::string& line);
@@ -163,7 +217,76 @@ private:
 	// 今の行 (position_) の音符を読む。小節の頭なら、小節の終わりの ',' まで先読みする (取り込むファイルの中も)
 	void ReadNoteLine(const std::string& line);
 	void CommitNote(char type, bool emptyBar);
+	// current_ と pending_ の命令から、音符を 1 つ置く
+	void PlaceNote();
+	// 時刻を進めずに、空白の音符 (長さ 0。type は '0' か、連打の終わりの '8') を 1 つ置く。次の音符を待っている命令は、これに付く
+	void PlaceBlank(char type);
+	// 次に置く音符に付ける命令 (ゴーゴー・歌詞・#NOTESPAWN など、1 回きりのもの) があるか・下ろす
+	bool HasWaitingEvents() const;
+	void ClearWaitingEvents();
 	void Finish();
+
+	// ---- 重ねる (#LAYERSTART〜#LAYEREND) ----
+	// 小節が初めに書かれた範囲を「元の範囲」とし、ほかの範囲はその上に重ねるだけにする (後ろの譜面・BPM などは元の範囲から続く)。
+	// どの範囲も #LAYERSTART の所の時刻と状態から読み、置いた音符はそのまま配列の後ろに並べる
+	class SavedFlow {
+	public:
+		TmgChartFlow flow;
+		FormulaScope::GradationLists gradations; // #VARIABLE(Write, v, a~b) の値の並び
+	};
+	SavedFlow SaveFlow() const { return SavedFlow{ *this, scope_.Gradations() }; }
+	void RestoreFlow(const SavedFlow& saved);
+	// 範囲 1 つが置いたもの (音符・小節線・分岐の番号。[first, end)) と、終わりの時刻
+	class LayerRange {
+	public:
+		size_t firstNote = 0, endNote = 0;
+		size_t firstBar = 0, endBar = 0;
+		size_t firstBranch = 0, endBranch = 0;
+		double endTime = 0;
+	};
+	class LayerGroup {
+	public:
+		Position open;                  // #LAYERSTART の行 (閉じていないときの知らせ)
+		bool alignEnd = false;          // 終わりをそろえるか (false なら始まり)
+		SavedFlow start;                // #LAYERSTART の所の状態
+		std::vector<LayerRange> ranges; // 書かれた順
+		int base = -1;                  // 元の範囲 (ranges の番号)
+		bool baseMeasured = false;      // 元の範囲に小節があるか (無ければ、小節のある範囲が出てきたときに替わる)
+		SavedFlow end;                  // 元の範囲の終わりの状態
+	};
+	std::vector<LayerGroup> layers_;    // (入れ子の分だけ積む)
+	bool layered_ = false;              // #LAYERSTART を 1 度でも読んだか
+	int overlayCount_ = 0;              // 重ねた範囲の数 (TMGNoteData・BarlineData の Layer の番号)
+	void BeginLayerRange();
+	void EndLayerRange();
+	// 範囲 range に置いたものを「重ねたもの」にし、時刻を shift 秒ずらす
+	void OverlayRange(const LayerRange& range, double shift);
+	// 命令の前に、次の音符を待っている命令を、空白の音符に付けて置いておく
+	void PlaceWaitingEvents();
+	// 流れの頭に空白の音符を置き、配列の上で前にある流れの #GRADATION・#NOTESPAWN を止めて、この流れのものを続ける
+	void PlaceFlowHead();
+	// 小節の途中でないか・#LAYERSTART の中か・分岐が範囲の境目をまたいでいないか確かめる (違えば PlacementError)
+	void CheckBetweenMeasures() const;
+	void CheckInLayer() const;
+	void CheckBranchLayer() const;
+	// 今の GRADATION を写して、変わり始める時刻を変えずに、次に置く音符から続けるもの
+	GradationData ContinuedGradation() const;
+
+	// 配列でいちばん後ろの #GRADATION が Start なら、その音符 (End か、まだ無ければ -1)・配列の後ろで効いている #NOTESPAWN。
+	// (どちらも、配列の並びで次の命令まで効くので、流れが変わるときに、今の流れのものと違えば置き直す)
+	int openGradation_ = -1;
+	SpawnEffect placedSpawn_;
+	// 重ねている間に置いた、前の音符から続く #GRADATION・#NOTESPAWN。範囲ごと時刻をずらすときに、続きの元 (origin) が
+	// 範囲の外なら、効き始める時刻が変わらないように、秒数の方を直す
+	class ContinuedEvent {
+	public:
+		enum class Kind { Gradation, NoteSpawn };
+		Kind kind = Kind::Gradation;
+		size_t index = 0;  // ChartData::Gradations・NoteSpawns の番号
+		int note = 0;      // 付いている音符
+		int origin = 0;    // 元の命令の付いた音符
+	};
+	std::vector<ContinuedEvent> continued_;
 
 	TMGNoteData& LastNote() { return chart_.TMGNoteDatas.back(); }
 	std::string line_; // 読んでいる行 (定数を置き換えた後)
@@ -184,42 +307,20 @@ private:
 	ChartData& chart_;
 	CommandTable<TmgChartParser> commands_;
 
-	// ---- 解析中の状態 ----
-	TMGNoteData current_;     // 次に置くノーツの雛形 (旧 TMGMainData)
-	TMGNoteData branchBase_;  // 分岐開始時点の雛形 (旧 TMGMemData)
-	// 次に置くノーツに付ける #GRADATION・#NOTESPAWN・#CHANGESEVOL・#FORCEEND (ノーツの外に置くもの。
-	// 置くときに ChartData::Gradations・NoteSpawns・SeVolumeChanges・ForceEndNotes へ移す。CommitNote)
-	class PendingEvents {
-	public:
-		GradationData gradation;
-		std::vector<NoteSpawnData> spawns;
-		std::optional<double> seVolume;
-		bool forceEnd = false;
-	};
+	// ---- 解析中の状態 (範囲ごとに分かれるものは TmgChartFlow) ----
 	// pending_ の #CHANGESEVOL・#FORCEEND を、置いた音符 (TMGNoteDatas の添字) に付けて、pending_ から下ろす
 	void AttachSoundEvents(int note);
-	PendingEvents pending_;            // current_ に付ける分
-	PendingEvents branchBasePending_;  // branchBase_ に付ける分
 	std::vector<int> balloon_;
 
 	int barlinecount_[2]{ 0,0 };
 	int barlinenote_ = 0;
 	Position noteSource_;        // 今読んでいる音符の行 (小節線の SourceFile・SourceLine にする)
 	ChartParseCommon::SlotSpanRecorder slotSpans_; // (譜面エディター用: 小節の中の文字ごとの時刻)
-	int branchcount_ = 0;
-	int gradationstartindex_ = 0;
-	int gradationlatestindex_ = -1; // #GRADATION(Start)〜(End) の間: 一番新しい GRADATION (Start か、その続き) を持つ音符 (無ければ -1)
-	bool gradationActive_ = false;  // #GRADATION(Start)〜(End) の間
 	double offset_ = 0;
 	double headerBpm_ = 0;     // ヘッダの BPM: (#RESETCOMMAND で戻す値)
-	double branchaddtime_ = 0;
 	bool readbarflag_ = false;
-	bool nowbarlineoffflag_ = false;
-	bool nowbranchstartflag_ = false;
 	bool branchstartfindflag_ = false;
 	int noteCount_ = 0;
-	int rollStartIndex_ = 0;
-	bool rollStartFlag_ = false;
 
 	mutable std::mt19937 random_; // (定数の置き換え Math.random は const 関数から使う)
 	// 0..max の整数 (sys::Random(max)・DxLib の GetRand(max) と同じ範囲)

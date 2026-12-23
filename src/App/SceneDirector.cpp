@@ -159,6 +159,7 @@ void SceneDirector::Proc() {
 		ctx_.input.MuteThisTick();
 		ctx_.mouse.MuteThisTick();
 	}
+	ctx_.frameInput.Collect(ctx_.input, ctx_.mouse); // (コマンドの入力が使ったものは、スキンにも見せない)
 
 	// フェード中もロジックは止めない (旧実装ではフェードの間ロジックスレッドが止まっていた)
 	UpdateTransition();
@@ -468,6 +469,7 @@ void SceneDirector::DrawFrame() {
 		chartLoad_.RollTip();
 	}
 	SceneOf(id).Draw();
+	input::SetCursorVisible(!ctx_.elements.TakeCursorHidden());
 	// スキンの要素 (Lua) が動いているときのエラー
 	if (auto message = ctx_.elements.TakeMessage()) { console_.ShowMessage(std::move(*message)); }
 

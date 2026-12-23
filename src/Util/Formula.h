@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -87,6 +88,11 @@ public:
     void WriteVariableGradation(const std::string& name, const std::vector<double>& values);
     // 値の並びを消す (#GRADATION(Start) の後。変数の値は最後の値のまま)
     void ClearGradations();
+    // 値の並びの写しを取る・写しのとおりに戻す (変数の名前 → 値の並び。変数の値は変えない)。
+    // #LAYERSTART〜#LAYEREND で、範囲ごとに #GRADATION の途中へ戻るのに使う
+    using GradationLists = std::map<std::string, std::vector<double>, std::less<>>;
+    GradationLists Gradations() const;
+    void RestoreGradations(const GradationLists& lists);
     // 式が、値の並びを持つ変数を使っているときの GRADATION の値
     class GradationUse {
     public:

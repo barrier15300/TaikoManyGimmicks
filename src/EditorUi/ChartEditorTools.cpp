@@ -88,6 +88,7 @@ std::vector<ArgumentSpec> ArgumentsOf(std::string_view name, size_t count, std::
 		return { A{ TrKey("秒"), {} }, A{ TrKey("距離 (x+yi なら縦にも)"), {} }, A{ TrKey("向き (0 左・1 右)"), { "0", "1" } } };
 	}
 	if (name == "#BRANCHSTART") { return { A{ TrKey("条件"), { "p", "r", "s" } }, A{ TrKey("玄人"), {} }, A{ TrKey("達人"), {} } }; }
+	if (name == "#LAYERSTART") { return { A{ TrKey("そろえる側"), { "Start", "End" } } }; }
 	if (name == "#COLOR") { return { A{ "R", {} }, A{ "G", {} }, A{ "B", {} } }; }
 	if (name == "#BARLINESIZE") { return { A{ TrKey("太さ"), {} }, A{ TrKey("長さ"), {} } }; }
 	if (name == "#VARIABLE") {

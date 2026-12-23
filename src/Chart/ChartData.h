@@ -115,7 +115,8 @@ public:
 	// .tmg の #GRADATION・#NOTESPAWN (命令のあった音符だけが持つので、音符の中に置かずにここに並べる。音符は添字を持つ。TmgChartParser::CommitNote)
 	std::vector<GradationData> Gradations;
 	std::vector<NoteSpawnData> NoteSpawns;
-	// .tmg の #CHANGESEVOL・#FORCEEND (命令の後の音符の添字。譜面の順。音符の中には持たない: 音符は何十万個にもなるので、音符を大きくしない)
+	// .tmg の #CHANGESEVOL・#FORCEEND (命令の後の音符の添字。譜面の順。#LAYERSTART で重ねた譜面の #CHANGESEVOL は時刻の順。
+	// 音符の中には持たない: 音符は何十万個にもなるので、音符を大きくしない)
 	std::vector<SeVolumeChangeData> SeVolumeChanges;
 	std::vector<int> ForceEndNotes;
 	// 曲の効果音の音量 (百分率。ヘッダーの SEVOL:。無い・設定 ChartHeaderSound を切ったときは 100。ChartSetup::FinishSong が決める)
@@ -164,7 +165,7 @@ public:
 		return { const_cast<NoteSpawnData*>(spawns.data()), spawns.size() };
 	}
 
-	// 効果音の音量 (百分率): time (秒) までに過ぎた、今の分岐の #CHANGESEVOL のうち、譜面でいちばん後ろのもの (無ければ HeaderSeVolume)
+	// 効果音の音量 (百分率): time (秒) までに過ぎた、今の分岐の #CHANGESEVOL のうち、並びでいちばん後ろのもの (無ければ HeaderSeVolume)
 	double SeVolumeAt(double time) const {
 		double volume = HeaderSeVolume;
 		for (const SeVolumeChangeData& change : SeVolumeChanges) {
@@ -291,6 +292,23 @@ public:
 		for (auto& stop : JiroScrollStops) { stop.start += seconds; }
 	}
 
+	// 時刻 time (秒) の小節の番号: その時刻までに始まった小節のうち、並びでいちばん後ろのもの (無ければ 0)。
+	// #LAYERSTART で重ねた小節は数えない (元の範囲の小節)。負の #DELAY などで小節線の時刻は前後することがあるので、全部を見る
+	int BarlineAt(double time) const {
+		int found = 0;
+		for (int i = 0; i < (int)BarlineDatas.size(); ++i) {
+			const BarlineData& bar = BarlineDatas[(size_t)i];
+			if (!bar.Overlay() && bar.AbsTime <= time) { found = i; }
+		}
+		return found;
+	}
+	// 小節 index の次の小節 (重ねた小節は飛ばす。無ければ -1)
+	int NextBarline(int index) const {
+		for (int i = index + 1; i < (int)BarlineDatas.size(); ++i) {
+			if (!BarlineDatas[(size_t)i].Overlay()) { return i; }
+		}
+		return -1;
+	}
 	// カーソルの小節線の時刻 (譜面制作モード)。BarlineIndex が範囲外でも読める (小節線が無ければ 0)
 	double CurrentBarlineTime() const {
 		if (BarlineDatas.empty()) { return 0; }

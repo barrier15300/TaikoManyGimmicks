@@ -44,6 +44,7 @@ void PlayingScene::OnExit() {
 	exporting_ = false;
 	ctx_.skin.SetSeLog(nullptr);
 	ctx_.mouse.EndReplayPosition(); // (書き出しで演奏データの位置にしていたマウスを、実際の位置に戻す)
+	ctx_.frameInput.EndReplay();
 	// (#CHANGESEVOL で変えた効果音の音量は、曲の音量 (SEVOL:) に戻す)
 	ChartSetup::ApplySeVolume(ctx_.config, ctx_.skin, ctx_.session.chart.HeaderSeVolume);
 	appliedSeVolume_.reset();
@@ -123,7 +124,7 @@ void PlayingScene::UpdateEditMode() {
 	// 譜面エディターで時刻を送っている: 小節の途中でも、その時刻のゲームの状態を作って映す
 	if (const std::optional<double> scrub = ctx_.editor.ScrubTime()) {
 		barMotion_.Reset();
-		cd.BarlineIndex = ContainingBarline(*scrub);
+		cd.BarlineIndex = cd.BarlineAt(*scrub + 1e-9);
 		cd.NowTime = *scrub;
 		ctx_.session.anim[Anim::NowTime] = cd.NowTime;
 		progress_.Update(true, cd.NowTime);
@@ -183,18 +184,9 @@ void PlayingScene::HandleEditKeys() {
 	}
 	// 譜面エディターの「ここから再生」: 小節の途中の時刻から (止めたときに戻る小節は、その時刻を含む小節)
 	if (double editorTime = 0; ctx_.editor.TakePlayTimeRequest(editorTime)) {
-		cd.BarlineIndex = ContainingBarline(editorTime);
+		cd.BarlineIndex = cd.BarlineAt(editorTime + 1e-9);
 		StartFrom(editorTime);
 	}
-}
-
-int PlayingScene::ContainingBarline(double time) const {
-	const auto& bars = ctx_.session.chart.BarlineDatas;
-	int containing = 0;
-	for (int i = 0; i < (int)bars.size(); ++i) {
-		if (bars[(size_t)i].AbsTime <= time + 1e-9) { containing = i; }
-	}
-	return containing;
 }
 
 void PlayingScene::SwapChart(ChartData& next) {
@@ -258,9 +250,10 @@ void PlayingScene::UpdatePlayMode() {
 		Pause();
 		return;
 	}
-	// 演奏データ: オート演奏の切り替え (ショートカットキーなどで演奏中にも変わる) と、マウスの位置 (スキンが使う) を記録する
+	// 演奏データ: オート演奏の切り替え (ショートカットキーなどで演奏中にも変わる) と、マウスの位置・押しているキー (スキンが使う) を記録する
 	ctx_.record.CaptureAutoPlay(cd.NowTime, config.AutoPlayFlag);
 	ctx_.record.CaptureMouse(cd.NowTime, ctx_.mouse.X(), ctx_.mouse.Y());
+	ctx_.record.CaptureKeys(cd.NowTime, ctx_.frameInput.Held());
 
 	// 曲の再生: 時計が曲の頭を過ぎていれば (遅れていても) 時計の位置から鳴らし始め、
 	// 曲の再生位置が演奏の時計から大きくずれたら、曲の位置を時計に合わせる (SongSync)
@@ -367,7 +360,7 @@ void PlayingScene::BeginRecording() {
 		header.date = Replay::Now("%Y-%m-%d %H:%M:%S");
 		header.autoAtStart = ctx_.config.AutoPlayFlag;
 		header.settings = Replay::SettingsOf(ctx_.config, cd.Environment);
-		record.BeginCapture(std::move(header));
+		record.BeginCapture(std::move(header), ctx_.frameInput.Held());
 		return;
 	}
 
@@ -384,6 +377,10 @@ void PlayingScene::BeginRecording() {
 	exporting_ = true;
 	replayIndex_ = 0;
 	mouseIndex_ = 0;
+	keyIndex_ = 0;
+	ctx_.frameInput.BeginReplay(); // (書き出しの間に押したキーは、スキンに見せない)
+	ApplyReplayKeys(0);
+	ctx_.frameInput.BeginFrame(true); // (時刻 0 のものは、押したまま演奏に入ったもの。「押した」ことにはしない)
 	exportLast_ = -recorder_.Tick(); // 最初のゲーム処理は時刻 0
 	cd.Song.sound.Stop();                // 曲は鳴らさない (音声は後で混ぜる)
 	cd.NowClock.SetManual(0);            // 時計は書き出しが 1 フレームずつ進める
@@ -594,6 +591,7 @@ void PlayingScene::RunExportTick(double now) {
 	ctx_.session.anim[Anim::NowTime] = now;
 	recorder_.Se().SetNow(now);
 	ApplyReplayMouse(now);
+	ApplyReplayKeys(now);
 
 	const bool songPlaying = recorder_.UpdateSong(cd.BlankTime, now);
 	// 曲の終了: 録画に曲が入るなら鳴り終わったとき、入らないなら譜面の時刻 (演奏中と同じ。RecordSession は曲の長さが分かるときだけ曲を鳴らす)
@@ -633,6 +631,11 @@ void PlayingScene::ApplyReplayMouse(double time) {
 	if (moves.empty()) { return; } // (マウスを記録する前の演奏データ・/Record auto: 実際のマウスのまま)
 	while (mouseIndex_ + 1 < moves.size() && moves[mouseIndex_ + 1].time <= time) { ++mouseIndex_; }
 	ctx_.mouse.SetReplayPosition(moves[mouseIndex_].x, moves[mouseIndex_].y);
+}
+
+void PlayingScene::ApplyReplayKeys(double time) {
+	const auto& keys = exportReplay_.keys;
+	for (; keyIndex_ < keys.size() && keys[keyIndex_].time <= time; ++keyIndex_) { ctx_.frameInput.Set(keys[keyIndex_].index, keys[keyIndex_].down); }
 }
 
 void PlayingScene::ApplyChartSeVolume(double time) {

@@ -705,20 +705,34 @@ void PlayingRenderer::PlanTmgNotes() {
 		// BMSCROLL/HBSCROLL: 基準のノーツ (BMFlag・先頭) からの道のりを、ノーツごとの速さ (BPM × HISPEED) で足していく。
 		// (今の速さで割って時刻に直さないので、HISPEED が 0 でも割らずに済む)
 		PerfMeter::Scope measure(perf.bmTime);
-		double anchor = notes[0].AbsTime;
+		double anchor = 0;
 		double distance = 0;
-		for (int i = 0, size = (int)notes.size(); i < size; ++i) {
-			TMGNoteData& item = notes[i];
-			if (item.BMFlag || i == 0) {
+		const TMGNoteData* previous = nullptr; // 元の流れの、1 つ前のノーツ
+		for (TMGNoteData& item : notes) {
+			if (item.Overlay()) { continue; }
+			if (item.BMFlag || previous == nullptr) {
 				anchor = item.AbsTime;
 				distance = 0;
 			}
-			else {
-				const TMGNoteData& prev = notes[i - 1];
-				distance += (prev.RelaTime + prev.DelayTime) * (prev.BPM * prev.HiSpeed);
-			}
+			else { distance += (previous->RelaTime + previous->DelayTime) * (previous->BPM * previous->HiSpeed); }
 			item.BMTime = anchor;
 			item.BMDistance = distance;
+			previous = &item;
+		}
+		// #LAYERSTART で重ねたノーツは、元の流れの同じ時刻の場所に置く (そこに元の流れのノーツがあれば、そのノーツと同じ位置になる)。
+		// 重ねた範囲の中の BPM・HISPEED は、流れる速さには効かない (流れは元の範囲が決める)
+		for (const NoteIndex::OverlayNote& overlay : ctx_.session.index.OverlayNotes()) {
+			TMGNoteData& item = notes[overlay.note];
+			const TMGNoteData& base = notes[overlay.base];
+			const double speed = base.BPM * base.HiSpeed;
+			if (item.BMFlag) { // 過ぎた: 元の流れの、その場所の速さで離れていく
+				item.BMTime = nowTime;
+				item.BMDistance = (item.AbsTime - nowTime) * speed;
+			}
+			else {
+				item.BMTime = base.BMTime;
+				item.BMDistance = base.BMDistance + overlay.since * speed;
+			}
 		}
 	}
 

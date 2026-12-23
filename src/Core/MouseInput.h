@@ -61,6 +61,13 @@ public:
 	int Wheel() const { return wheel_; }
 	// このティックにボタンが押された位置 (1 回の押下につき 1 つ)
 	const std::vector<Click>& Presses() const { return presses_; }
+	// KeyboardInput と同じ: button (Mouse::Left など) がこのティックに押されたか・押されているか
+	bool Triggered(int button) const {
+		return std::ranges::any_of(presses_, [button](const Click& click) { return click.button == button; });
+	}
+	bool IsDown(int button) const {
+		return std::ranges::any_of(buttons_, [button](const Button& b) { return b.mask == button && b.flag.Press(); });
+	}
 
 	// 描画側など、ティックより間隔の粗い処理向け: 累計値の差分で変化を知る
 	int WheelTotal() const { return wheelTotal_; }

@@ -300,6 +300,10 @@ public:
 	// 太鼓さん大次郎の再現: 後の #BRANCHSTART が同じ段をもう一度選んで、共通になったダミー (段が切り替わっても抜けていかない。BranchDirector)
 	bool DaijiroKeptDummy = false;
 
+	// (重ねる #LAYERSTART は .tmg だけなので、いつも元の流れ。TMGNoteData::Layer)
+	static constexpr int Layer = 0;
+	static constexpr bool Overlay() { return false; }
+
 	// 分岐を書き換える
 	void SetBranch(BranchType branch) { IsBranch = branch; }
 };
@@ -312,8 +316,9 @@ public:
 	// ---- 8 バイト ----
 	double AbsTime = 0;
 	double RelaTime = 0;
-	// BMSCROLL/HBSCROLL (演奏中に PlayingRenderer::DrawTmgNotes が毎フレーム作る): 基準のノーツ (判定枠を過ぎた最後のノーツ (BMFlag)。無ければ先頭) の時刻と、
+	// BMSCROLL/HBSCROLL (演奏中に PlayingRenderer::PlanTmgNotes が毎フレーム作る): 基準のノーツ (判定枠を過ぎた最後のノーツ (BMFlag)。無ければ先頭) の時刻と、
 	// 基準のノーツからこのノーツまでの道のり (間のノーツごとの「次のノーツまでの時間 × そのノーツの BPM × HISPEED」の和)。位置は PlayField::NoteOffsets
+	// (#LAYERSTART で重ねたノーツ (Overlay) は、元の流れの、同じ時刻の場所)
 	double BMTime = 0;
 	double BMDistance = 0;
 	double DelayTime = 0;
@@ -374,6 +379,11 @@ public:
 	// #NOTESPAWN (ChartData::NoteSpawns の NoteSpawnFirst から NoteSpawnCount 個。命令の無い音符は 0 個。ChartData::NoteSpawnsOf)
 	int NoteSpawnFirst = 0;
 	int NoteSpawnCount = 0;
+
+	// この音符のある流れ: 0 なら元の流れ、1 からは #LAYERSTART で重ねた範囲 (範囲ごとに違う番号)。
+	// 重ねた音符は、BPM・HISPEED など、元の流れから決まるものには数えない (NoteIndex)。番号は、譜面エディターが同じ流れの音符をたどるのに使う
+	int Layer = 0;
+	bool Overlay() const { return Layer != 0; }
 
 	// ---- 1 バイト ----
 	BranchType DrawBranch = BranchType::Null;
@@ -437,6 +447,9 @@ class BarlineData {
 public:
 	double AbsTime = 0;
 	bool DisplayFlag = false;
+	// この小節のある流れ (TMGNoteData::Layer と同じ番号)。重ねた小節は「今の小節」に数えない (ChartData::BarlineAt)
+	int Layer = 0;
+	bool Overlay() const { return Layer != 0; }
 	// この小節の 1 文字目 (音符か ',') があるファイル (ChartData::SourceFiles の番号。0 は譜面のファイル) と、その行 (0 から)。番兵は -1。
 	// 譜面エディター (Editor/ChartSourceMap) が文と時刻を対応させるためだけに使う (演奏には使わない)
 	int SourceFile = 0;

@@ -50,13 +50,19 @@ private:
 
 std::string Short(double value) { return EditorUi::Short(value); }
 
+// 命令の印を出すために覚えておく、1 つ前の音符の値
+class CommandValues {
+public:
+	double bpm = std::numeric_limits<double>::quiet_NaN();
+	double scroll = bpm, scrolli = bpm, suddenSpawn = bpm, suddenMotion = bpm;
+};
+
 // 1 つの譜面 (TJA か TMG) の命令 (値が変わったところ) とゴーゴーの区間を描く
 template<class Note>
 void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<Note>& notes, const TimeAxisView& view, float firstRowY, float rowHeight) {
 	MarkerRows markers(ui, view, firstRowY, rowHeight);
-	double bpm = std::numeric_limits<double>::quiet_NaN();
-	double scroll = bpm, scrolli = bpm, suddenSpawn = bpm, suddenMotion = bpm;
-	std::optional<double> gogoStart;
+	std::vector<std::optional<CommandValues>> flows; // 流れごと (#LAYERSTART で重ねた範囲は、その範囲の中で変わったところ)
+	std::vector<std::pair<double, bool>> gogo;       // ゴーゴーの始まり (true)・終わりの時刻
 	auto band = [&view](double from, double to, ColorA color) {
 		const float x1 = (std::max)(view.X(from), view.left), x2 = (std::min)(view.X(to), view.right);
 		if (x2 > x1) { view.draw->Fill(Vec2(x1, view.top), Vec2(x2, view.bottom), color); }
@@ -70,13 +76,15 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 		// (ゴーゴー・JPOSSCROLL は、演奏の進みで倒される GOGOFlag・JPOSFlag ではなく、読み込んだときの印を見る)
 		const bool gogoStartHere = (note.WrittenEvents & WrittenEvent::GogoStart) != 0;
 		const bool gogoEndHere = (note.WrittenEvents & WrittenEvent::GogoEnd) != 0;
-		if (gogoStartHere) { gogoStart = note.AbsTime; }
-		if (gogoEndHere && gogoStart) {
-			band(*gogoStart, note.AbsTime, kGogoColor);
-			gogoStart.reset();
-		}
+		if (gogoStartHere) { gogo.emplace_back(note.AbsTime, true); }
+		if (gogoEndHere) { gogo.emplace_back(note.AbsTime, false); }
 		// 命令 (今の分岐のものだけ。値が変わったところ)
 		if (onBranch) {
+			if ((size_t)note.Layer >= flows.size()) { flows.resize((size_t)note.Layer + 1); }
+			std::optional<CommandValues>& flow = flows[(size_t)note.Layer];
+			// (重ねた範囲の最初は、範囲の始まりの値の、空の音符)
+			if (!flow) { flow = note.Overlay() ? CommandValues{ note.BPM, note.Scroll, note.Scrolli, note.SuddenSpawnSec, note.SuddenMotionSec } : CommandValues(); }
+			auto& [bpm, scroll, scrolli, suddenSpawn, suddenMotion] = *flow;
 			if (note.BPM != bpm) {
 				if (visible) { markers.Put(x, Rgba(255, 120, 120), "BPM " + Short(note.BPM)); }
 				bpm = note.BPM;
@@ -109,6 +117,16 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 			}
 		}
 		if (note.BranchStart && visible) { markers.Put(x, Rgba(255, 255, 255), "BRANCH"); }
+	}
+	// (重ねた譜面は、時刻の順に始まり・終わる)
+	if (flows.size() > 1) { std::stable_sort(gogo.begin(), gogo.end(), [](const auto& a, const auto& b) { return a.first < b.first; }); }
+	std::optional<double> gogoStart;
+	for (const auto& [time, start] : gogo) {
+		if (start) { gogoStart = time; }
+		else if (gogoStart) {
+			band(*gogoStart, time, kGogoColor);
+			gogoStart.reset();
+		}
 	}
 	if (gogoStart) { band(*gogoStart, *gogoStart + 1e6, kGogoColor); } // 終わりの無いゴーゴータイム
 }
@@ -250,10 +268,7 @@ void ChartEditor::TimeAxisContextMenu(double songTime) {
 	const ChartData& cd = ctx_.session.chart;
 	// その時刻の小節 (一番近い小節線と、その時刻を含む小節)
 	const double chartTime = menuTime_ + cd.BlankTime;
-	int containing = 0;
-	for (int i = 0; i < (int)cd.BarlineDatas.size(); ++i) {
-		if (cd.BarlineDatas[(size_t)i].AbsTime <= chartTime + 1e-9) { containing = i; }
-	}
+	const int containing = cd.BarlineAt(chartTime + 1e-9);
 	ui_->TextDisabled(lang.Format("{0} 秒 (小節 {1})", EditorUi::Seconds(menuTime_), containing));
 	ui_->Separator();
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("一番近い小節へ移る"), "moveBar"))) { MoveToNearestBarline(menuTime_); }

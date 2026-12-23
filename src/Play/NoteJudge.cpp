@@ -34,10 +34,10 @@ void NoteJudge::HitNotes(bool isDon) {
 	session_.index.Refresh(cd);
 	const int judged = FindJudgedNote<Note>(isDon);
 
-	// 判定するノーツより前の連打・風船 (と判定するノーツ) を配列の順に
+	// 判定するノーツより前の連打・風船 (と判定するノーツ) を順に (前か後ろかは NoteIndex::Before)
 	events_.clear();
 	for (int i : session_.index.RollNotes()) {
-		if (judged >= 0 && i >= judged) { break; } // RollNotes は配列の順
+		if (judged >= 0 && !session_.index.Before(notes, i, judged)) { continue; }
 		if (notes[i].RollFlag || notes[i].BalloonFlag == 1) { events_.push_back(i); }
 	}
 	if (judged >= 0) { events_.push_back(judged); }
@@ -78,7 +78,7 @@ int NoteJudge::FindJudgedNote(bool isDon) const {
 		const auto [begin, end] = list.Range(from, to);
 		for (size_t k = begin; k < end; ++k) {
 			const int i = list.NoteAt(k);
-			if ((judged < 0 || i < judged) && CanJudge(notes[i], isDon)) { judged = i; }
+			if ((judged < 0 || index.Before(notes, i, judged)) && CanJudge(notes[i], isDon)) { judged = i; }
 		}
 	}
 	return judged;

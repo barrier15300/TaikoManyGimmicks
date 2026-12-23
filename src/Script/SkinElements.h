@@ -97,6 +97,13 @@ public:
 	// マウスをゲームの画面の (x, y) へ動かす (set_mouse)。動かしたら true。
 	// ゲームのウィンドウが前に無い・しまってある・録画の書き出し中は、動かさずに false
 	bool SetMouse(double x, double y);
+	// このフレームの間、マウスのカーソルを隠す (hide_cursor)。重ねて描く画面 (Pause) が出ていれば、その画面が決める。
+	// 録画の書き出し中と、譜面制作モードで止めている間 (音符をクリックして調べるなど、本体がマウスを使う) は隠さない
+	void HideCursor();
+	// このフレームでカーソルを隠すか (描いた後に 1 回読む。読んだら、次のフレームのために出す方へ戻す)
+	bool TakeCursorHidden() { return std::exchange(cursorHidden_, false); }
+	// キーの名前 (設定画面・/Shortcut と同じ) の番号 (FrameInput)。無い名前なら nullopt
+	std::optional<int> KeyIndex(std::string_view name);
 	ScriptResources& Resources() { return *resources_; }
 	// 今、読んでいるか描いている要素の画面 (重ねて描く画面 (Pause) も)
 	SkinScreen CurrentScreen() const { return currentScreen_; }
@@ -166,6 +173,8 @@ private:
 	double overlayNow_ = 0;
 	bool restarted_ = false;
 	std::uint64_t seenHits_ = 0;       // hit を呼び終えた数 (HitLog::Count)
+	bool cursorHidden_ = false;        // このフレームで、最後に描いた画面がカーソルを隠した
+	std::map<std::string, std::optional<int>, std::less<>> keyNames_; // 探したことのあるキーの名前 (KeyIndex)
 	bool drawing_ = false;
 	std::optional<std::string> hiddenFrom_; // hidden を付けたときの HiddenSkinElements (読み直したら nullopt)
 

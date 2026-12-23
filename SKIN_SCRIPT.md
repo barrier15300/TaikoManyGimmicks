@@ -645,6 +645,37 @@ gfx.notes(res.note, { barline = 0xFFFFFF, branch_barline = 0xFFFF00 })
 | `clickable(x1, y1, x2, y2, "back")` | 難易度の選択から戻る |
 | `clickable(x1, y1, x2, y2, "pause", 番号)` | 一時停止の画面で、その項目（`game.pause_items` の番号）を選ぶ（選んでいる項目なら決める） |
 
+### キーボードとマウス
+
+| 関数 | 意味 |
+|---|---|
+| `key_down("名前")` | そのキーを押している間 true |
+| `key_pressed("名前")` | 押したフレームだけ true（押したままでも 1 回だけ） |
+| `key_released("名前")` | 離したフレームだけ true |
+| `mouse_down("left")`・`mouse_pressed(…)`・`mouse_released(…)` | マウスのボタンについて、同じもの。`"left"`・`"right"`・`"middle"`（位置は `game.mouse_x`・`mouse_y`） |
+| `set_mouse(x, y)` | マウスを画面の (x, y) へ動かします（座標は `game.mouse_x`・`mouse_y` と同じ。画面の外は端に）。動かしたら true。ゲームのウィンドウが前に無い（ほかのアプリ・譜面エディターを使っている）・しまってある・録画を書き出しているときは、動かさずに false。毎フレーム呼ぶと、遊ぶ人がマウスを動かせなくなります |
+| `hide_cursor()` | そのフレームの間、マウスのカーソルを隠します。`draw` の中で毎フレーム呼びます |
+
+キーの名前は、設定画面のキーの表示や `/Shortcut` と同じです（大文字・小文字は区別しません）。無い名前を書くとエラーになります。
+
+| キー | 名前 |
+|---|---|
+| 文字・数字・ファンクション | `A`〜`Z`・`0`〜`9`・`F1`〜`F12` |
+| よく使うもの | `Space`・`Enter`・`Tab`・`BackSpace`・`Esc`・`Up`・`Down`・`Left`・`Right`・`Insert`・`Delete`・`Home`・`End`・`PageUp`・`PageDown` |
+| 一緒に押すもの（左・右は別） | `LShift`・`RShift`・`LCtrl`・`RCtrl`・`LAlt`・`RAlt`・`LWin`・`RWin`・`Apps` |
+| 記号 | `Minus`・`Caret`・`Yen`・`At`・`LBracket`・`RBracket`・`Semicolon`・`Colon`・`Comma`・`Period`・`Slash`・`Backslash` |
+| テンキー | `Num0`〜`Num9`・`NumAdd`・`NumSubtract`・`NumMultiply`・`NumDivide`・`NumDecimal`・`NumEnter`・`NumLock` |
+| そのほか | `Convert`・`NoConvert`・`Kana`・`Kanji`・`CapsLock`・`PrintScreen`・`ScrollLock`・`Pause` |
+
+（この表に無いキーは、設定画面でキーを割り当てると `#13` のような番号で出ます。その番号を `key_down("#13")` のように書きます。）
+
+- 分かるのは、押したかどうかだけです。スキンが使っても、ゲームはそのキーでいつもどおり動きます（`F` を使うと、音符も叩きます）。
+- 太鼓を叩いた動きには、キーではなく `game.since_don_left` などや `hit` を使ってください。叩くキーは遊ぶ人が変えられます。オート演奏では、キーは押したことになりません。
+- 「押した」「離した」は、`update` と `draw` のどちらで見ても同じです。画面に入る前から押していたキーは、押したことにはなりません（押している間 `key_down` は true です）。
+- ゲームが受け取らなかった分は入りません：コマンド（`/`）の文字を打っている間のキー、画面の下の知らせのクリック、読み込み画面に入った直後（0.15 秒）に押した分など。
+- 演奏中に押したキーとマウスのボタンは、演奏データにも残します。録画の書き出しでは、演奏したときと同じ時刻に押したことになります（書き出し中に本物のキーを押しても、動画には入りません。オート演奏・`/Record ignore` の録画と、前の版の演奏データでは、何も押していないことになります）。
+- 次のときは、`hide_cursor` を呼んでもカーソルを出したままにします：ゲームのウィンドウが前に無い・譜面エディターの上にある・譜面制作モードで止めている・録画を書き出している。一時停止しているときは、`Pause` の要素が呼んだときだけ隠します。
+
 ### そのほか
 
 | 関数 | 意味 |
@@ -653,7 +684,6 @@ gfx.notes(res.note, { barline = 0xFFFFFF, branch_barline = 0xFFFF00 })
 | `require("名前")` | スキンのフォルダの `名前.lua` を動かして、その結果を返します（2 回目からは同じ結果） |
 | `print(…)` | exe の横の `Skin.log` に書きます（確認用） |
 | `value_names()` | `game` で読める名前の並び |
-| `set_mouse(x, y)` | マウスを画面の (x, y) へ動かします（座標は `game.mouse_x`・`mouse_y` と同じ。画面の外は端に）。動かしたら true。ゲームのウィンドウが前に無い（ほかのアプリ・譜面エディターを使っている）・しまってある・録画を書き出しているときは、動かさずに false。毎フレーム呼ぶと、遊ぶ人がマウスを動かせなくなります |
 
 Lua の標準の関数では、`string`・`table`・`math`・`utf8`・`coroutine` と基本の関数が使えます。ファイルを開く・プログラムを動かすもの（`io`・`os`・`load` など）は使えません。
 
@@ -807,6 +837,49 @@ end
 return M
 ```
 
+### マウスのカーソルを自分で描く
+
+ほかの絵の上に出るように、その画面の `elems` の最後に並べます（どの画面でも出すなら、それぞれの画面に）。
+
+```lua
+local M = {}
+
+function M.draw()
+	hide_cursor()
+	local x, y = game.mouse_x, game.mouse_y
+	local radius = mouse_down("left") and 9 or 13
+	gfx.circle(x, y, radius, 0xFFD040)
+	gfx.circle(x, y, radius, 0x303030, { fill = false, thickness = 3 })
+end
+
+return M
+```
+
+### 押しているキーを出す（Tab で出す・しまう）
+
+録画の書き出しでも、演奏したときに押したとおりに光ります。
+
+```lua
+local M = {}
+local keys = { "D", "F", "J", "K" }
+local visible = true
+
+function M.update()
+	if key_pressed("Tab") then visible = not visible end
+end
+
+function M.draw()
+	if not visible then return end
+	for i, name in ipairs(keys) do
+		local x = 20 + (i - 1) * 50
+		gfx.rect(x, 660, x + 44, 704, key_down(name) and 0xFF5050 or 0x404040)
+		gfx.text(name, x + 18, 674)
+	end
+end
+
+return M
+```
+
 ### 要素どうしで値を共有する
 
 `Elements/shared.lua` に `return { count = 0 }` と書いておくと、どの要素からも同じ表を使えます。
@@ -916,7 +989,9 @@ Lua の表の関数の代わりに、次のマクロで書きます（どれも�
 | `tmg::Value("combo").number()`・`.boolean()`・`.string()`・`.field("oni")`・`.item(0)` | `game.combo` など |
 | `tmg::Setting("color").string()`・`.is("2p")` | `settings.color`・`settings.color == "2p"` |
 | `tmg::now()`・`tmg::ease(割合, tmg::Out, tmg::Quad)`・`tmg::random()`・`tmg::print(文)` | `game.now`・`ease`・`math.random`・`print` |
-| `tmg::set_mouse(x, y)` | `set_mouse(x, y)` |
+| `tmg::key_down("F")`・`key_pressed("F")`・`key_released("F")` | `key_down("F")` など |
+| `tmg::mouse_down(tmg::MouseLeft)`・`mouse_pressed(…)`・`mouse_released(…)`（`tmg::MouseRight`・`MouseMiddle`） | `mouse_down("left")` など |
+| `tmg::set_mouse(x, y)`・`tmg::hide_cursor()` | `set_mouse(x, y)`・`hide_cursor()` |
 
 - 本体の値の名前は Lua の `game.…` と同じです（5 章）。読めない画面では `kind()` が `tmg::Value::Nil`、`number()` は既定値（0）です。
 - 色は `tmg::rgb(r, g, b)`、省くときは -1（白・黒など、その関数の既定の色）です。

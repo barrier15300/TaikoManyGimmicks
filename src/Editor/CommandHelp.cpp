@@ -49,6 +49,11 @@ constexpr CommandHelp kCommands[] = {
 	{ "#BRANCHEND", TrKey("#BRANCHEND()"), TrKey("#BRANCHEND"), TrKey("分岐の終わり"), true },
 	{ "#SECTION", TrKey("#SECTION()"), TrKey("#SECTION"), TrKey("分岐の判定のための数え直し"), true },
 	{ "#LEVELHOLD", TrKey("#LEVELHOLD()"), TrKey("#LEVELHOLD"), TrKey("今の段から動かなくする"), true },
+	// 重ねる (.tmg)
+	{ "#LAYERSTART", TrKey("#LAYERSTART(そろえる側)"), nullptr,
+		TrKey("ここから #LAYEREND までの、#LAYERAND で区切った範囲を、時間を重ねて流す。小節が初めに書かれた範囲が元の流れで、#LAYEREND の後ろはそこから続く。そろえる側は Start (始まり。省いたとき) か End (終わり)"), false },
+	{ "#LAYERAND", TrKey("#LAYERAND()"), nullptr, TrKey("重ねる次の範囲の始まり (時刻も BPM・スクロールなどの状態も、#LAYERSTART の所に戻る)"), true },
+	{ "#LAYEREND", TrKey("#LAYEREND()"), nullptr, TrKey("重ねる範囲の終わり"), true },
 	// そのほか
 	{ "#GOGOSTART", TrKey("#GOGOSTART()"), TrKey("#GOGOSTART"), TrKey("ゴーゴータイムの始まり"), true },
 	{ "#GOGOEND", TrKey("#GOGOEND()"), TrKey("#GOGOEND"), TrKey("ゴーゴータイムの終わり"), true },

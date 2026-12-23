@@ -246,6 +246,7 @@ void SkinElements::BeginFrame(SkinScreen id) {
 		source_ = source;
 		if (shown) {
 			resources_->ClearCanvases(id, false);
+			ctx_.frameInput.BeginFrame(true); // (この画面を出したキーを、この画面で押したことにしない)
 			for (Element& element : screen) { CallStart(element); }
 		}
 		for (Element& element : screen) { CallUpdate(element); }
@@ -261,6 +262,7 @@ void SkinElements::BeginFrame(SkinScreen id) {
 		screenStart_ = clock;
 	}
 	if (id == SkinScreen::Playing) { restarted_ = false; }
+	ctx_.frameInput.BeginFrame(entered);
 	ScriptValues::Source source;
 	source.ctx = &ctx_;
 	source.scene = SceneOf(id);
@@ -302,6 +304,7 @@ void SkinElements::BeginFrame(SkinScreen id) {
 void SkinElements::Draw(SkinScreen id, const ScreenView& view) {
 	Screen& screen = screens_[(size_t)id];
 	clickAreas_.clear();
+	cursorHidden_ = false;
 	if (screen.empty()) {
 		if (id == SkinScreen::Pause) { overlayShown_ = overlayDrawn_ = true; }
 		else { screen_ = id; }
@@ -352,6 +355,17 @@ bool SkinElements::SetMouse(double x, double y) {
 	if (IsExporting() || !input::SetMousePosition(x, y)) { return false; }
 	ctx_.mouse.RefreshPosition(); // (この後の game.mouse_x・mouse_y が、動かした位置になるように)
 	return true;
+}
+
+void SkinElements::HideCursor() {
+	const bool editing = currentScreen_ == SkinScreen::Playing && ctx_.session.chart.ChartCreateMode;
+	cursorHidden_ = !IsExporting() && !editing;
+}
+
+std::optional<int> SkinElements::KeyIndex(std::string_view name) {
+	auto found = keyNames_.find(name);
+	if (found == keyNames_.end()) { found = keyNames_.emplace(std::string(name), KeyConfig::ParseKeyName(name)).first; }
+	return found->second;
 }
 
 std::optional<ClickArea> SkinElements::ClickAreaAt(SkinScreen screen, double x, double y) const {

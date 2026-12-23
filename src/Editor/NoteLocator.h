@@ -9,7 +9,8 @@ namespace tmg {
 // 小節の中の '0' でない文字と、その小節の音符 (小節線の FirstNote から次の小節線の FirstNote の前まで。'0' でないもの) を、順に対応させる
 // (数が合わなければ対応させない。読んだ順なので、小節の途中の #DELAY・#BPMCHANGE や、時間の重なった小節があっても対応できる)。
 // 小節線 (音符の無い小節の頭) は、その小節の 1 文字目 (空の小節なら ',') に対応させる。
-// 音符は「小節 (小節線の番号) と、その小節の何文字目か」で覚える (命令の行を足しても、譜面を読み直しても変わらない)
+// 音符は「小節 (小節線の番号) と、その小節の何文字目か」で覚える (命令の行を足しても、譜面を読み直しても変わらない)。
+// 前後の音符・小節 (NextObject など) は、同じ流れの中で探す (#LAYERSTART で重ねた範囲には、命令の効き目がほかの範囲から続かない)
 class NoteLocator {
 public:
 	NoteLocator(const ChartSourceMap& map, const std::vector<std::string>& lines, const std::vector<BarlineData>& barlines, BranchType branch)
@@ -24,10 +25,8 @@ public:
 	// 音符 notes[index] の小節 (小節線の番号) と、その小節の何文字目か
 	template<class Note>
 	bool SlotOf(const std::vector<Note>& notes, size_t index, int& barline, int& slot) const {
-		// (FirstNote は小節線の順に大きくなる。音符の無い小節は次の小節と同じ番号なので、番号が index 以下の最後の小節)
-		const auto it = std::upper_bound(barlines_.begin(), barlines_.end(), (int)index, [](int value, const BarlineData& bar) { return value < bar.FirstNote; });
-		if (it == barlines_.begin()) { return false; }
-		barline = (int)(it - barlines_.begin()) - 1;
+		barline = BarOf((int)index);
+		if (barline < 0) { return false; }
 		const ChartSourceMap::Measure* m = map_.MeasureOfBarline(barline);
 		if (m == nullptr) { return false; }
 		const Note& note = notes[index];
@@ -82,40 +81,49 @@ public:
 		out = { m->endLine, comma };
 		return true;
 	}
-	// 小節 barline の次の小節 (今の分岐。無ければ -1)
+	// 小節 barline の次の小節 (今の分岐・同じ流れ。無ければ -1)
 	template<class Note>
 	int NextBarline(const std::vector<Note>& notes, int barline) const {
+		if (barline < 0) { return -1; }
 		for (size_t i = (size_t)barline + 1; i < barlines_.size(); ++i) {
+			if (barlines_[i].Layer != barlines_[(size_t)barline].Layer) { continue; }
 			const int first = barlines_[i].FirstNote;
 			if (first < 0 || first >= (int)notes.size() || OnBranch(notes[(size_t)first])) { return (int)i; }
 		}
 		return -1;
 	}
-	// notes[index] より後ろ (前) の、最初の音符・小節線 (今の分岐。無ければ -1)
+	// notes[index] より後ろの、最初の音符・小節線 (今の分岐・同じ流れ。無ければ -1)
 	template<class Note>
 	int NextObject(const std::vector<Note>& notes, int index) const {
-		for (size_t i = (size_t)index + 1; i < notes.size(); ++i) {
-			if (IsObject(notes[i].Type, notes[i].Barline) && OnBranch(notes[i])) { return (int)i; }
-		}
-		return -1;
+		return Find(notes, index, 1, notes[(size_t)index].Layer, [](const Note& note) { return IsObject(note.Type, note.Barline); });
 	}
-	// notes[index] より後ろの、最初の音符 (小節線だけのものは飛ばす。今の分岐。無ければ -1)
+	// notes[index] より後ろの、最初の音符 (小節線だけのものは飛ばす。今の分岐・同じ流れ。無ければ -1)
 	template<class Note>
 	int NextNote(const std::vector<Note>& notes, int index) const {
-		for (size_t i = (size_t)index + 1; i < notes.size(); ++i) {
-			if (IsNote(notes[i].Type) && OnBranch(notes[i])) { return (int)i; }
-		}
-		return -1;
+		return Find(notes, index, 1, notes[(size_t)index].Layer, [](const Note& note) { return IsNote(note.Type); });
 	}
+	// notes[index] より前の、最後の音符・小節線 (今の分岐・流れ layer。無ければ -1)
 	template<class Note>
-	int PreviousObject(const std::vector<Note>& notes, int index) const {
-		for (int i = index - 1; i >= 0; --i) {
-			if (IsObject(notes[(size_t)i].Type, notes[(size_t)i].Barline) && OnBranch(notes[(size_t)i])) { return i; }
-		}
-		return -1;
+	int PreviousObject(const std::vector<Note>& notes, int index, int layer) const {
+		return Find(notes, index, -1, layer, [](const Note& note) { return IsObject(note.Type, note.Barline); });
 	}
 
 private:
+	// 音符 index のある小節 (小節線の番号。どの小節よりも前なら -1)
+	int BarOf(int index) const {
+		// (FirstNote は小節線の順に大きくなる。音符の無い小節は次の小節と同じ番号なので、番号が index 以下の最後の小節)
+		const auto it = std::upper_bound(barlines_.begin(), barlines_.end(), index, [](int value, const BarlineData& bar) { return value < bar.FirstNote; });
+		return (int)(it - barlines_.begin()) - 1;
+	}
+	// notes[index] から step (1 か -1) ずつ進んで、初めの wanted なもの (今の分岐・流れ layer。無ければ -1)
+	template<class Note, class Wanted>
+	int Find(const std::vector<Note>& notes, int index, int step, int layer, const Wanted& wanted) const {
+		for (int i = index + step; i >= 0 && i < (int)notes.size(); i += step) {
+			const Note& note = notes[(size_t)i];
+			if (note.Layer == layer && wanted(note) && OnBranch(note)) { return i; }
+		}
+		return -1;
+	}
 	// 小節の '0' でない文字が、それぞれ何文字目か
 	std::vector<int> NonZeroSlots(const ChartSourceMap::Measure& m) const {
 		std::vector<int> digits;

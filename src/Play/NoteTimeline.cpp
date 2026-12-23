@@ -97,7 +97,8 @@ void NoteTimeline::UpdateTmg(double drawTime) {
 	auto& notes = cd.TMGNoteDatas;
 	const NoteIndex& index = session_.index;
 
-	// JPOSSCROLL (Default 指定なら、それまでの移動量を打ち消す位置へ戻る。「それまで」は配列で前にあるノーツの合計)
+	// JPOSSCROLL (Default 指定なら、それまでの移動量を打ち消す位置へ戻る。「それまで」は一覧で前にあるノーツの合計。
+	// 一覧は配列の順。#LAYERSTART で重ねた譜面では時刻の順)
 	double jposX = 0;
 	double jposY = 0;
 	for (int i : index.JposNotes()) {
@@ -502,6 +503,7 @@ void NoteTimeline::UpdateBpmSpawn(std::vector<TJANoteData>& notes, int i) {
 // 通過した (叩ける分岐の) ノーツの BPM・歌詞・LEVELHOLD・ゴーゴー
 //   - BPM・歌詞・HiSpeed は旧実装でも「通過したノーツを配列の順に代入」していたので、配列でいちばん後ろの通過済みノーツの値になる
 //     (通過したノーツが無ければ前の値のまま)。時刻順の一覧の先頭から「時刻を過ぎた数」までの最大のノーツ番号で求める
+//     #LAYERSTART で重ねた譜面では、BPM・HiSpeed は元の流れのもの (重ねたノーツは数えない)、歌詞は最後に過ぎた #LYRIC のもの
 //   - LEVELHOLD・ゴーゴーは付いているノーツだけを配列の順に見る (ゴーゴーは 1 回きり)
 template<class Note>
 void NoteTimeline::ApplyPassedEvents(std::vector<Note>& notes) {
@@ -509,17 +511,26 @@ void NoteTimeline::ApplyPassedEvents(std::vector<Note>& notes) {
 	const NoteIndex& index = session_.index;
 
 	// BPM・歌詞・HiSpeed は位置と表示にだけ効くので描画の時刻で決める (UpdateTja/UpdateTmg を参照)
+	const auto passedIn = [&](const NoteIndex::TimeList& list) { return cd.ChartCreateMode ? list.CountAtOrBefore(drawTime_) : list.CountBefore(drawTime_); };
 	int last = -1;
 	for (int l = 0; l < index.OnBranchListCount(); ++l) {
 		const NoteIndex::TimeList& list = index.OnBranchList(l);
-		const size_t passed = cd.ChartCreateMode ? list.CountAtOrBefore(drawTime_) : list.CountBefore(drawTime_);
-		last = (std::max)(last, list.LastNoteIn(passed));
+		last = (std::max)(last, list.LastNoteIn(passedIn(list)));
 	}
 	if (last >= 0) {
 		const Note& item = notes[last];
 		cd.NowBPM = item.BPM;
 		cd.NowLyricIndex = item.LyricIndex;
 		if constexpr (std::is_same_v<Note, TMGNoteData>) { cd.NowHiSpeed = item.HiSpeed; }
+	}
+	if (index.Layered()) {
+		cd.NowLyricIndex = initialLyric_;
+		for (size_t k = passedIn(index.LyricNotes()); k-- > 0;) {
+			const Note& item = notes[index.LyricNotes().NoteAt(k)];
+			if (!OnBranch(item)) { continue; }
+			cd.NowLyricIndex = item.LyricIndex;
+			break;
+		}
 	}
 
 	for (int i : index.EventNotes()) {

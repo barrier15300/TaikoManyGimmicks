@@ -119,6 +119,8 @@ std::filesystem::path Replay::PathFor(const std::string& nameOrPath) {
 //   A <時刻 (秒)> <1|0>     … オート演奏の切り替え
 //   Mouse=<数>
 //   M <時刻 (秒)> <x> <y>   … マウスの位置 (ゲームの画面の座標。この行を知らない版は読み飛ばす)
+//   Keys=<数>
+//   K <時刻 (秒)> <番号> <1|0> … キー・マウスのボタンを押した・離した (番号は FrameInput。キーコードと、256 左・257 右・258 中ボタン。この行・番号を知らない版は読み飛ばす)
 
 bool Replay::Save(const std::filesystem::path& path, std::string& error, const Localization& lang) const {
 	std::error_code fsError;
@@ -151,6 +153,8 @@ bool Replay::Save(const std::filesystem::path& path, std::string& error, const L
 		}
 		out << "Mouse=" << ToString(mouse.size()) << "\n";
 		for (const MouseMove& m : mouse) { out << "M " << ToString(m.time) << " " << ToString(m.x) << " " << ToString(m.y) << "\n"; }
+		out << "Keys=" << ToString(keys.size()) << "\n";
+		for (const KeyChange& k : keys) { out << "K " << ToString(k.time) << " " << ToString(k.index) << (k.down ? " 1\n" : " 0\n"); }
 	}
 	// (書き込み・置き換えのどこで失敗しても一時ファイルは消える)
 	if (!FileIo::WriteFileAtomic(path, out.str(), temp)) {
@@ -209,6 +213,18 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 			m.time = time * timeScale;
 			if (!read || !std::isfinite(m.time)) { broken = true; continue; }
 			replay.mouse.push_back(m);
+			continue;
+		}
+		if (line.size() > 2 && line[0] == 'K' && line[1] == ' ') {
+			// "<時刻> <番号> <1|0>" (キー・マウスのボタン)
+			std::string_view rest = line.substr(2);
+			KeyChange k;
+			int down = 0;
+			const bool read = TakeNumber(rest, k.time) && TakeNumber(rest, k.index) && TakeNumber(rest, down);
+			if (!read || !std::isfinite(k.time)) { broken = true; continue; }
+			if (k.index <= 0 || k.index >= FrameInput::Count) { continue; } // (この版の知らない番号。見た目にしか使わないので、読み飛ばす)
+			k.down = down != 0;
+			replay.keys.push_back(k);
 			continue;
 		}
 		if (line.starts_with("Setting ")) {
@@ -277,6 +293,7 @@ std::optional<Replay> Replay::Load(const std::filesystem::path& path, std::strin
 	// 時刻順 (同じ時刻は書いた順) に並べておく
 	std::stable_sort(replay.events.begin(), replay.events.end(), [](const Event& a, const Event& b) { return a.time < b.time; });
 	std::stable_sort(replay.mouse.begin(), replay.mouse.end(), [](const MouseMove& a, const MouseMove& b) { return a.time < b.time; });
+	std::stable_sort(replay.keys.begin(), replay.keys.end(), [](const KeyChange& a, const KeyChange& b) { return a.time < b.time; });
 	return replay;
 }
 

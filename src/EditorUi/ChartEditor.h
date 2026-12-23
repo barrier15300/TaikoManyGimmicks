@@ -882,6 +882,7 @@ private:
 	int snapGeneration_ = -1;
 	// 時間の範囲が重なった小節を並べる段 (分岐ごと。UpdateNotesSnapshot で作る)。
 	// 小節は文の順に、空いている一番上の段へ (長さ 0 の小節は段を増やさず一番上)。音符は、その小節の段。
+	// #LAYERSTART で重ねた範囲は、範囲ごとに 1 つの段にまとめる (元の流れの下に)。
 	// 小節の範囲は ChartSourceMap の頭と終わり (小節の長さから決めたもの。#DELAY で次の小節が前に来たときも重なりが分かる)
 	class NoteLanes {
 	public:

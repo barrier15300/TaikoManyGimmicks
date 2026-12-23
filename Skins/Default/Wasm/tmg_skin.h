@@ -94,6 +94,10 @@ TMG_IMPORT(tmg_ease) double tmg_ease(double rate, int32_t mode, int32_t curve);
 TMG_IMPORT(tmg_random) double tmg_random();
 TMG_IMPORT(tmg_print) void tmg_print(const char* text, int32_t size);
 TMG_IMPORT(tmg_set_mouse) int32_t tmg_set_mouse(double x, double y);
+TMG_IMPORT(tmg_hide_cursor) void tmg_hide_cursor();
+// キー・マウスのボタン (what: 0 押しているか・1 このフレームで押したか・2 離したか)
+TMG_IMPORT(tmg_key) int32_t tmg_key(const char* name, int32_t size, int32_t what);
+TMG_IMPORT(tmg_mouse) int32_t tmg_mouse(int32_t button, int32_t what);
 }
 
 // 本体が呼ぶ関数を書く (例: TMG_EXPORT_DRAW() { … })
@@ -657,5 +661,17 @@ inline double random() { return tmg_random(); }
 inline void print(std::string_view text) { tmg_print(text.data(), (int32_t)text.size()); }
 // マウスを画面の (x, y) へ動かす (画面の外は端に)。動かしたら true (ゲームのウィンドウが前に無い・録画の書き出し中は動かさない)
 inline bool set_mouse(double x, double y) { return tmg_set_mouse(x, y) != 0; }
+// このフレームの間、マウスのカーソルを隠す (TMG_EXPORT_DRAW の中で、隠しておく間は毎フレーム呼ぶ。録画の書き出し中と、譜面制作モードで止めている間は隠れない)
+inline void hide_cursor() { tmg_hide_cursor(); }
+
+// キーを押しているか・このフレームで押したか・離したか。名前は設定画面と同じ ("Space"・"A"・"Num0" など。大文字・小文字は区別しない。無い名前はエラー)
+inline bool key_down(std::string_view name) { return tmg_key(name.data(), (int32_t)name.size(), 0) != 0; }
+inline bool key_pressed(std::string_view name) { return tmg_key(name.data(), (int32_t)name.size(), 1) != 0; }
+inline bool key_released(std::string_view name) { return tmg_key(name.data(), (int32_t)name.size(), 2) != 0; }
+// マウスのボタンについて、同じもの (位置は tmg::Value("mouse_x")・("mouse_y"))
+enum MouseButton : int32_t { MouseLeft = 0, MouseRight = 1, MouseMiddle = 2 };
+inline bool mouse_down(MouseButton button = MouseLeft) { return tmg_mouse(button, 0) != 0; }
+inline bool mouse_pressed(MouseButton button = MouseLeft) { return tmg_mouse(button, 1) != 0; }
+inline bool mouse_released(MouseButton button = MouseLeft) { return tmg_mouse(button, 2) != 0; }
 
 } // namespace tmg

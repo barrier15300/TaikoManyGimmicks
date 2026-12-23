@@ -57,6 +57,29 @@ std::vector<ChartSourceMap::Slot> ChartSourceMap::SlotsOf(const std::vector<std:
 	return slots;
 }
 
+ChartSourceMap::LayerMark ChartSourceMap::LayerMarkOf(std::string_view line) {
+	const std::string_view name = CommandName(line);
+	return name == "LAYERSTART" ? LayerMark::Start : name == "LAYERAND" ? LayerMark::And : name == "LAYEREND" ? LayerMark::End : LayerMark::None;
+}
+
+int ChartSourceMap::NextLayerLine(int line, int end) const {
+	const auto it = std::upper_bound(layerLines_.begin(), layerLines_.end(), line, [](int value, const auto& mark) { return value < mark.first; });
+	return it != layerLines_.end() && it->first < end ? it->first : -1;
+}
+
+int ChartSourceMap::LayerEndLine(int line) const {
+	int result = line, depth = 0;
+	for (const auto& [at, mark] : layerLines_) {
+		if (at <= line) { continue; }
+		if (mark == LayerMark::Start) { ++depth; }
+		else if (mark == LayerMark::End && --depth < 0) {
+			result = at; // (line のある範囲の終わり。その外側にもあるかもしれないので、続けて見る)
+			depth = 0;
+		}
+	}
+	return result;
+}
+
 void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& sourceFiles, const ChartLines& source) {
 	Clear();
 	const std::vector<std::string>& lines = source.lines;
@@ -80,6 +103,7 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 		else if (name == "M") { branch = BranchType::Master; }
 		else if (name == "BRANCHEND" || name == "BRANCHSTART" || name == "END") { branch = BranchType::Null; }
 		branchOf[i] = branch;
+		if (const LayerMark mark = LayerMarkOf(lines[i]); mark != LayerMark::None) { layerLines_.emplace_back((int)i, mark); }
 	}
 
 	size_t valid = 0, used = 0;
@@ -104,6 +128,7 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 		m.beat = barlines[b].Beat;
 		m.spans = barlines[b].SlotSpans;
 		m.branch = branchOf[(size_t)first];
+		m.layer = barlines[b].Layer;
 		bool closed = false;
 		for (int i = first; i < (int)lines.size() && !closed; ++i) {
 			const std::string_view name = CommandName(lines[(size_t)i]);
@@ -211,6 +236,13 @@ bool ChartSourceMap::PositionOfLine(const std::vector<std::string>& lines, int l
 			time = m.TimeAt((double)slot / (std::max)(1, m.slots));
 			return true;
 		}
+		// 重ねる範囲の終わりに書いた命令 (次の境目が #LAYERAND・#LAYEREND): 次の小節は別の範囲なので、前の小節の終わり
+		const int mark = NextLayerLine(m.endLine, it != byLine_.end() ? measures_[(size_t)*it].firstLine : (int)lines.size());
+		if (mark > line && LayerMarkOf(lines[(size_t)mark]) != LayerMark::Start) {
+			barline = m.barline;
+			time = m.end;
+			return true;
+		}
 	}
 	if (it == byLine_.end()) { return false; }
 	const Measure& next = measures_[(size_t)*it];
@@ -263,12 +295,12 @@ const ChartSourceMap::Measure* ChartSourceMap::MeasureOfBarline(int barline) con
 	return it != measures_.end() && it->barline == barline ? &*it : nullptr;
 }
 
-std::vector<const ChartSourceMap::Measure*> ChartSourceMap::Sequence(BranchType branch) const {
+std::vector<const ChartSourceMap::Measure*> ChartSourceMap::Sequence(BranchType branch, int layer) const {
 	std::vector<const Measure*> sequence;
 	sequence.reserve(byLine_.size());
 	for (int index : byLine_) {
 		const Measure& m = measures_[(size_t)index];
-		if (m.branch == BranchType::Null || m.branch == branch) { sequence.push_back(&m); }
+		if (m.layer == layer && (m.branch == BranchType::Null || m.branch == branch)) { sequence.push_back(&m); }
 	}
 	return sequence;
 }

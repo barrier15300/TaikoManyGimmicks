@@ -945,6 +945,35 @@ double Ease(Host&, double rate, std::int32_t mode, std::int32_t curve) { return 
 double Random(Host& h) { return h.element.Random(); }
 // マウスを動かす (動かしたら 1)
 std::int32_t SetMouse(Host& h, double x, double y) { return h.Elements().SetMouse(x, y) ? 1 : 0; }
+// このフレームの間、マウスのカーソルを隠す
+void HideCursor(Host& h) {
+	if (RequireDrawing(h)) { h.Elements().HideCursor(); }
+}
+// キー・マウスのボタンの状態 (what: 0 押しているか・1 このフレームで押したか・2 離したか。FrameInput::Query の順)
+std::int32_t InputIs(Host& h, int index, std::int32_t what) {
+	if (what < 0 || what > (std::int32_t)FrameInput::Query::Released) {
+		h.Fail(h.lang.Format("状態の番号 {0} はありません", (int)what));
+		return 0;
+	}
+	return h.Elements().Context().frameInput.Is(index, (FrameInput::Query)what) ? 1 : 0;
+}
+std::int32_t KeyIs(Host& h, std::uint32_t name, std::uint32_t size, std::int32_t what) {
+	const std::string text = h.Text(name, size);
+	if (h.failed) { return 0; }
+	const std::optional<int> key = h.Elements().KeyIndex(text);
+	if (!key) {
+		h.Fail(h.lang.Format("「{0}」というキーはありません (設定画面と同じ名前で書いてください)", text));
+		return 0;
+	}
+	return InputIs(h, *key, what);
+}
+std::int32_t MouseIs(Host& h, std::int32_t button, std::int32_t what) {
+	if (button < 0 || button >= FrameInput::Count - FrameInput::MouseLeft) {
+		h.Fail(h.lang.Format("マウスのボタン {0} はありません", (int)button));
+		return 0;
+	}
+	return InputIs(h, FrameInput::MouseLeft + button, what);
+}
 void Print(Host& h, std::uint32_t text, std::uint32_t size) {
 	const std::string content = h.Text(text, size);
 	if (!h.failed) { h.Elements().WriteLog(content); }
@@ -1089,6 +1118,7 @@ bool DefineAll(wasmtime::Linker& l) {
 		Define<SettingKind>(l, t, "tmg_setting_kind") && Define<SettingNumber>(l, t, "tmg_setting_number") &&
 		Define<SettingString>(l, t, "tmg_setting_string") && Define<Ease>(l, t, "tmg_ease") &&
 		Define<Random>(l, t, "tmg_random") && Define<Print>(l, t, "tmg_print") && Define<SetMouse>(l, t, "tmg_set_mouse") &&
+		Define<HideCursor>(l, t, "tmg_hide_cursor") && Define<KeyIs>(l, t, "tmg_key") && Define<MouseIs>(l, t, "tmg_mouse") &&
 		Define<WasiFdWrite>(l, w, "fd_write") && Define<WasiFdRead>(l, w, "fd_read") && Define<WasiFdClose>(l, w, "fd_close") &&
 		Define<WasiFdSeek>(l, w, "fd_seek") && Define<WasiFdFdstatGet>(l, w, "fd_fdstat_get") && Define<WasiFdPrestatGet>(l, w, "fd_prestat_get") &&
 		Define<WasiClockTimeGet>(l, w, "clock_time_get") && Define<WasiRandomGet>(l, w, "random_get") && Define<WasiProcExit>(l, w, "proc_exit") &&

@@ -30,6 +30,7 @@ public:
 		double Low() const { return start < end ? start : end; }
 		double High() const { return start < end ? end : start; }
 		BranchType branch = BranchType::Null; // #N・#E・#M の中なら、その分岐
+		int layer = 0;          // 流れの番号 (0 なら元の流れ、1 からは #LAYERSTART で重ねた範囲ごと。BarlineData::Layer)
 		// 文字ごとの時刻 (頭, 終わり)。等分にならない小節だけ (文字の数 slots と同じ数。そうでなければ空)
 		std::vector<std::pair<double, double>> spans;
 		// 小節の中の位置 fraction (0〜1。文字の並びの上の割合。マス目なら 位置 / マス目の数) の時刻
@@ -47,11 +48,12 @@ public:
 	// 小節線 (読み込んだ譜面) と、読み込んだときの文 (#INCLUDE を展開した行の並び) から作る。
 	// sourceFiles: 小節線の SourceFile の番号のファイル (ChartData::SourceFiles。0 は譜面のファイル)
 	void Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& sourceFiles, const ChartLines& source);
-	void Clear() { measures_.clear(); byLine_.clear(); }
+	void Clear() { measures_.clear(); byLine_.clear(); layerLines_.clear(); }
 	bool Valid() const { return !measures_.empty(); }
 	const std::vector<Measure>& Measures() const { return measures_; }
 
-	// line 行目の命令・音符が効く位置 (その行から後の最初の音符): 小節の番号と時刻 (譜面の時刻)。分からなければ false
+	// line 行目の命令・音符が効く位置 (その行から後の最初の音符。重ねる範囲の終わりの命令なら、その範囲の終わり):
+	// 小節の番号と時刻 (譜面の時刻)。分からなければ false
 	bool PositionOfLine(const std::vector<std::string>& lines, int line, int& barline, double& time) const;
 	// 文の位置 (line 行目の、バイトの位置 column) の音符の文字: 小節の番号と、その小節の何文字目か。
 	// その位置より後ろで同じ行の最初の音符 (無ければ、その行の最後の音符)。音符の無い行なら、後ろの最初の音符。分からなければ false
@@ -60,8 +62,16 @@ public:
 	const Measure* MeasureAt(double chartTime, BranchType branch) const;
 	// 小節線の番号 barline の小節 (無ければ nullptr)
 	const Measure* MeasureOfBarline(int barline) const;
-	// 文の順に並べた小節 (分岐の外の小節と、分岐 branch の小節)
-	std::vector<const Measure*> Sequence(BranchType branch) const;
+	// 文の順に並べた小節 (分岐の外の小節と、分岐 branch の小節のうち、流れ layer のもの)
+	std::vector<const Measure*> Sequence(BranchType branch, int layer = 0) const;
+
+	// 重ねる範囲の境目の行 (#LAYERSTART・#LAYERAND・#LAYEREND)
+	enum class LayerMark { None, Start, And, End };
+	static LayerMark LayerMarkOf(std::string_view line);
+	// line 行目より後ろで、end 行目より前の、最初の境目の行 (無ければ -1)
+	int NextLayerLine(int line, int end) const;
+	// line 行目が重ねる範囲の中なら、それを閉じる #LAYEREND の行 (入れ子なら一番外側のもの。中でなければ line)
+	int LayerEndLine(int line) const;
 
 	// 行の音符の部分 (コメントの前まで。命令の行・音符の無い行なら空)
 	static std::string_view NotePart(std::string_view line);
@@ -75,6 +85,7 @@ public:
 private:
 	std::vector<Measure> measures_; // 小節線の順
 	std::vector<int> byLine_;       // measures_ の番号を firstLine の順に並べたもの
+	std::vector<std::pair<int, LayerMark>> layerLines_; // 重ねる範囲の境目の行 (前から順に)
 };
 
 } // namespace tmg

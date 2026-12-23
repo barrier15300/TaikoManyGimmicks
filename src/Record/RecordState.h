@@ -9,7 +9,7 @@ class GameConfig;
 // 演奏データの記録と、録画 (書き出し) の予約 (GameContext が持つ)
 //
 // 演奏データ (Replay):
-//   演奏画面は普通の演奏のたびに、叩いた打面と時刻・オート演奏の切り替え・マウスの位置を記録し (譜面制作モードを除く)、曲が終わったら
+//   演奏画面は普通の演奏のたびに、叩いた打面と時刻・オート演奏の切り替え・マウスの位置・押したキーとマウスのボタンを記録し (譜面制作モードを除く)、曲が終わったら
 //   結果と一緒に Replays/last.tmgreplay に保存する (最初から最後までオート演奏だったときは保存しない)。
 //   /SaveReplay 名前 で、最後の演奏データに名前を付けて残せる。
 // 録画 (RecordSession。演奏画面を 1 フレームずつ描いて ffmpeg で動画にする):
@@ -19,7 +19,7 @@ class GameConfig;
 //   /Record ignore  … 次の演奏を、何も叩かずにその場で書き出す (音符は叩かれずに流れていき、不可になる)
 //   演奏データを書き出すときは、譜面を同じ乱数の種で読み直し、解析・判定に効く設定を演奏したときの値にして
 //   (終わったら元に戻す)、記録した入力を同じ時刻に与える。判定・分岐・スコアが演奏どおりに再現される。
-//   マウスの位置も、その時刻のものにする (スキンの game.mouse_x・mouse_y)。
+//   マウスの位置と、押しているキー・マウスのボタンも、その時刻のものにする (スキンの game.mouse_x・key_down など)。
 class RecordState {
 public:
 	// ---- /Record auto・/Record ignore (次の演奏を、その場で書き出す予約) ----
@@ -32,13 +32,16 @@ public:
 	Reservation TakeReservation() { return std::exchange(reservation_, Reservation::None); }
 
 	// ---- 演奏データの記録 (演奏画面) ----
-	// header: 譜面・設定などを入れた演奏データ (出来事と結果は空)
-	void BeginCapture(Replay header) {
+	// header: 譜面・設定などを入れた演奏データ (出来事と結果は空)。held: 始めるときに、もう押しているキー・マウスのボタン (時刻 0 に入れる)
+	void BeginCapture(Replay header, const FrameInput::States& held) {
 		capture_ = std::move(header);
 		capture_.events.clear();
 		capture_.mouse.clear();
+		capture_.keys.clear();
+		captureKeys_.reset();
 		captureAuto_ = capture_.autoAtStart;
 		capturing_ = true;
+		CaptureKeys(0, held);
 		resultNote.clear();
 	}
 	bool IsCapturing() const { return capturing_; }
@@ -63,6 +66,15 @@ public:
 	}
 	// マウスの位置を記録する最短の間隔 (秒。動かし続けても 1 秒に 240 回まで。ファイルが大きくなりすぎないように)
 	static inline constexpr double MouseInterval = 1.0 / 240;
+	// 押しているキー・マウスのボタンを毎ティック渡す (前に渡したときと変わったものを記録する。一時停止の間に変わった分は、続けたときにまとめて)
+	void CaptureKeys(double time, const FrameInput::States& held) {
+		if (!capturing_ || held == captureKeys_) { return; }
+		const FrameInput::States changed = held ^ captureKeys_;
+		for (int i = 0; i < FrameInput::Count; ++i) {
+			if (changed[(size_t)i]) { capture_.keys.push_back(Replay::KeyChange{ time, i, held[(size_t)i] }); }
+		}
+		captureKeys_ = held;
+	}
 	void CancelCapture() { capturing_ = false; }
 	// 曲が終わった: 結果を付けて Replays/last.tmgreplay に保存する (オート演奏だけなら保存しない)
 	void FinishCapture(const Replay::Result& result, const Localization& lang);
@@ -101,6 +113,7 @@ private:
 	Replay capture_;
 	bool capturing_ = false;
 	bool captureAuto_ = false;
+	FrameInput::States captureKeys_; // 記録した分までの、押しているもの
 
 	std::optional<Replay> exportReplay_;
 	std::optional<Reload> reload_;

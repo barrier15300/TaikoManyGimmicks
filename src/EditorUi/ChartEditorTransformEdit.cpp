@@ -544,7 +544,7 @@ void ChartEditor::ReadTransformGradation(const TransformEntry& first) {
 	while (end < (int)notes.size() && cd.GradationFlagOf(notes[(size_t)end]) != GradationType::Start && cd.GradationFlagOf(notes[(size_t)end]) != GradationType::End) { ++end; }
 	grad.hasEnd = end < (int)notes.size() && cd.GradationFlagOf(notes[(size_t)end]) == GradationType::End;
 	const NoteLocator locator = BaseLocator();
-	const int last = locator.PreviousObject(notes, end);
+	const int last = locator.PreviousObject(notes, end, notes[(size_t)first.note].Layer);
 	if (last > first.note && locator.SlotOf(notes, (size_t)last, grad.last.barline, grad.last.slot)) { grad.lastNote = last; }
 	else { grad.last = first.key; }
 	grad.loadedLast = grad.last;
@@ -771,9 +771,11 @@ std::vector<std::pair<TransformKey, double>> ChartEditor::LerpZeroSlots(const st
 	const TransformKey first = picked.front()->key;
 	const int lastBarline = after ? after->key.barline : picked.back()->key.barline;
 	double end = after ? after->time : picked.back()->time;
+	const ChartSourceMap::Measure* firstMeasure = map_.MeasureOfBarline(first.barline);
 	for (int barline = first.barline; barline <= lastBarline; ++barline) {
 		const ChartSourceMap::Measure* m = map_.MeasureOfBarline(barline);
 		if (m == nullptr || m->slots <= 0) { continue; }
+		if (firstMeasure != nullptr && m->layer != firstMeasure->layer) { continue; } // (間に書いてある、#LAYERSTART で重ねた別の範囲の小節には書かない)
 		// (見ている分岐の小節だけ: 小節線の番号はほかの分岐の小節も続けて数えるので、間にある別の分岐の小節に書かない)
 		if (m->branch != BranchType::Null && m->branch != TransformBase().NowBranchFlag) { continue; }
 		const std::vector<ChartSourceMap::Slot> slots = ChartSourceMap::SlotsOf(mapSource_.lines, *m);
@@ -1124,6 +1126,27 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 		return set;
 	};
 
+	// 重ねる範囲の境目 (#LAYERSTART・#LAYERAND・#LAYEREND の行): at より後ろで、next (無ければ文の終わり) より前の、最初のもの。
+	// #LAYERSTART の所の状態は、重ねるどの範囲にも続き、元の範囲の終わりの状態は #LAYEREND の後ろに続くので、
+	// 次の音符との間に境目があれば、境目の手前で元の値に戻す
+	auto edgeAfter = [&](const ChartSourceMap::Slot& at, const std::optional<ChartSourceMap::Slot>& next) -> std::optional<ChartSourceMap::Slot> {
+		const int line = map_.NextLayerLine(at.line, next ? next->line : (int)mapSource_.lines.size());
+		return line >= 0 ? std::optional(ChartSourceMap::Slot{ line, 0 }) : std::nullopt;
+	};
+	auto opensLayers = [&](const std::optional<ChartSourceMap::Slot>& edge) {
+		return edge && ChartSourceMap::LayerMarkOf(mapSource_.lines[(size_t)edge->line]) == ChartSourceMap::LayerMark::Start;
+	};
+	// 音符の文字 at (key) のすぐ後ろに書いた命令が効き始める時刻: 次に読む文字の時刻 (小節の中に無ければ、小節の終わり)
+	auto timeAfter = [&](const TransformKey& key, const ChartSourceMap::Slot& at) {
+		const ChartSourceMap::Measure* m = map_.MeasureOfBarline(key.barline);
+		const std::vector<ChartSourceMap::Slot> slots = ChartSourceMap::SlotsOf(mapSource_.lines, *m);
+		size_t next = (size_t)key.slot + 1;
+		if (NoteEditing::QuietAfter(mapSource_.lines[(size_t)at.line], at.column)) {
+			while (next < slots.size() && slots[next].line == at.line) { ++next; } // (その行の後ろに書くので)
+		}
+		return next < slots.size() ? m->TimeAt((double)next / (double)slots.size()) : m->end;
+	};
+
 	cd.ForEachNoteList([&](const auto& notes) {
 		auto valuesAt = [&](int note) { return NoteTransform::Of(notes, (size_t)note, cd); };
 		// ---- 音符ごとの値 ----
@@ -1170,18 +1193,21 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 			append(item.before, writer.Commands(state, target, true, &item.removed, forced));
 			append(item.before, entry.extra);
 			const int next = locator.NextObject(notes, entry.note);
+			const std::optional<ChartSourceMap::Slot> nextSlot = slotOfNote(notes, next);
+			const std::optional<ChartSourceMap::Slot> edge = edgeAfter(slot, nextSlot);
 			const bool nextChanged = next >= 0 && std::any_of(t.draft.entries.begin(), t.draft.entries.end(), [next](const auto& other) { return other.second.note == next && other.second.Touched(); });
-			if (next >= 0 && !nextChanged) {
-				const std::optional<ChartSourceMap::Slot> nextSlot = slotOfNote(notes, next);
-				const NoteTransform::GroupMask set = nextSlot ? writtenBetween(slot, *nextSlot) : NoteTransform::GroupMask{};
-				const NoteTransform nextValue = valuesAt(next);
-				const NoteTransform from = target.SeenLater(notes[(size_t)next].AbsTime - entry.time);
+			if (edge ? next >= 0 || opensLayers(edge) : next >= 0 && !nextChanged) {
+				const std::optional<ChartSourceMap::Slot>& until = edge ? edge : nextSlot;
+				const NoteTransform::GroupMask set = until ? writtenBetween(slot, *until) : NoteTransform::GroupMask{};
+				const double at = timeAfter(key, slot); // (戻す命令が効き始める時刻)
+				const NoteTransform original = edge ? entry.loaded.SeenLater(at - entry.time) : valuesAt(next).SeenLater(at - notes[(size_t)next].AbsTime);
+				const NoteTransform from = target.SeenLater(at - entry.time);
 				NoteTransform to = from;
 				for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 					const auto group = (Group)g;
-					if (NoteTransform::Persistent(group) && group != Group::Measure && !set[(size_t)g] && !TransformCarries(group) && !entry.loaded.Same(group, target)) { to.Copy(group, nextValue); }
+					if (NoteTransform::Persistent(group) && group != Group::Measure && !set[(size_t)g] && !TransformCarries(group) && !entry.loaded.Same(group, target)) { to.Copy(group, original); }
 				}
-				restoreAfter(slot, nextSlot, RestoreFormat(writer, notes[(size_t)next]).Commands(from, to, true));
+				restoreAfter(slot, edge ? std::nullopt : nextSlot, RestoreFormat(writer, notes[(size_t)(edge ? entry.note : next)]).Commands(from, to, true));
 			}
 			previous = &entry;
 			previousSlot = slot;
@@ -1208,7 +1234,17 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 			barSlot = slot;
 			const int after = locator.NextBarline(notes, key.barline);
 			ChartSourceMap::Slot afterSlot;
-			if (after < 0 || TransformCarries(Group::Measure) || !locator.Position(after, 0, afterSlot) || writtenBetween(slot, afterSlot)[(size_t)Group::Measure]) { continue; }
+			const bool found = after >= 0 && locator.Position(after, 0, afterSlot);
+			if (const std::optional<ChartSourceMap::Slot> edge = edgeAfter(slot, found ? std::optional(afterSlot) : std::nullopt); opensLayers(edge)) {
+				// (次が #LAYERSTART なら、重ねる範囲にも続かないように、この小節の後ろで戻す)
+				const ChartSourceMap::Measure* m = map_.MeasureOfBarline(key.barline);
+				ChartSourceMap::Slot last;
+				if (!TransformCarries(Group::Measure) && !writtenBetween(slot, *edge)[(size_t)Group::Measure] && locator.Position(key.barline, (std::max)(m->slots - 1, 0), last)) {
+					append(itemAt(last).after, writer.Commands(entry.desired, entry.loaded, true));
+				}
+				continue;
+			}
+			if (!found || TransformCarries(Group::Measure) || writtenBetween(slot, afterSlot)[(size_t)Group::Measure]) { continue; }
 			const bool written = std::any_of(t.draft.entries.begin(), t.draft.entries.end(), [after](const auto& other) {
 				return other.first.barline == after && other.second.head && other.second.Edited(Group::Measure);
 			});
@@ -1230,15 +1266,20 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 			writer.polarDiv = grad.polarDiv;
 			// 始めの音符の前で効いている値 (書いてあった GRADATION は取り除くので、その前の音符の値)
 			NoteTransform state = valuesAt(grad.firstNote);
+			NoteTransform::GroupMask forced{}; // (前の値が分からないので、値が変わらなくても書くまとまり)
 			if (grad.fromChart) {
-				const int before = locator.PreviousObject(notes, grad.firstNote);
+				const auto& start = notes[(size_t)grad.firstNote];
+				const int before = locator.PreviousObject(notes, grad.firstNote, start.Layer);
+				// (重ねた範囲の初めの音符: 前の値は #LAYERSTART の所から続いてきたもの。GRADATION で変えていたまとまりだけが分からない)
+				const bool inherited = before < 0 && start.Overlay();
+				if (inherited) { forced = MovingAt(notes, (size_t)grad.firstNote, cd); }
 				const NoteTransform left = before >= 0 ? valuesAt(before).SeenLater(notes[(size_t)grad.firstNote].AbsTime - notes[(size_t)before].AbsTime) : NoteTransform();
 				// (前の音符も GRADATION の区間の中なら、そこで変わるまとまりの値は分からないので、読んだときの始めの値とみなす)
 				const NoteTransform::GroupMask unknown = before >= 0 ? MovingAt(notes, (size_t)before, cd) : NoteTransform::GroupMask{};
 				for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 					const auto group = (Group)g;
 					if (!TransformWriter::Gradable(group)) { continue; }
-					const bool known = !unknown[(size_t)g] && (before >= 0 || group != Group::Barline);
+					const bool known = !unknown[(size_t)g] && !inherited && (before >= 0 || group != Group::Barline);
 					state.Copy(group, known ? left : grad.loadedKeys.front());
 				}
 			}
@@ -1253,11 +1294,12 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 					continue;
 				}
 				if (!moving[(size_t)g]) { fixed.Copy(group, keys.front()); }
+				else { forced[(size_t)g] = false; }
 				changed[(size_t)g] = !grad.keys.back().Same(group, grad.fromChart ? grad.loadedKeys.back() : valuesAt(grad.lastNote));
 			}
 			NoteEditing::CommandInsert& head = itemAt(firstSlot);
 			head.gradation = true;
-			append(head.before, writer.Commands(state, fixed, true, &head.removed));
+			append(head.before, writer.Commands(state, fixed, true, &head.removed, forced));
 			// (書いてあった極座標のものを、同じ分割数で書き直すなら、書いてあった半径と角度に合わせる)
 			const bool samePolar = grad.fromChart && grad.polar && grad.polarDiv == writer.polarDiv;
 			head.block = grad.enabled ? writer.GradationBlock(keys, grad.setting, true, samePolar ? std::span<const NoteTransform>(grad.loadedKeys) : std::span<const NoteTransform>(),
@@ -1269,6 +1311,8 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 			ChartSourceMap::Slot oldEnd;
 			if (grad.fromChart && grad.hasEnd && locator.Position(grad.loadedLast.barline, grad.loadedLast.slot, oldEnd)) { itemAt(oldEnd).gradationEnd = true; }
 			const int next = locator.NextObject(notes, grad.lastNote);
+			const std::optional<ChartSourceMap::Slot> nextSlot = slotOfNote(notes, next);
+			const std::optional<ChartSourceMap::Slot> edge = edgeAfter(lastSlot, nextSlot);
 			if (!head.block.empty()) {
 				// (書いてあった GRADATION に終わりが無ければ、足さない)
 				if (grad.fromChart && !grad.hasEnd && grad.last == grad.loadedLast) { continue; }
@@ -1276,20 +1320,19 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 				tail.gradationEnd = true;
 				tail.afterBlock = { "#GRADATION(End)" };
 			}
-			if (next < 0) { continue; }
-			// 終わりの後ろは終わりの値のままなので、次の音符の値に戻す
+			if (next < 0 && !opensLayers(edge)) { continue; }
+			// 終わりの後ろは終わりの値のままなので、次の音符の値 (間に重ねる範囲の境目があれば、書いてあった終わりの値) に戻す
 			NoteTransform ending = fixed;
 			for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 				if (moving[(size_t)g]) { ending.Copy((Group)g, keys.back()); }
 			}
-			const NoteTransform from = ending.SeenLater(notes[(size_t)next].AbsTime - notes[(size_t)grad.lastNote].AbsTime);
-			const NoteTransform nextValue = valuesAt(next);
-			NoteTransform to = from;
+			const NoteTransform original = !edge ? valuesAt(next) : grad.fromChart ? grad.loadedKeys.back() : valuesAt(grad.lastNote);
+			NoteTransform to = ending;
 			for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 				const auto group = (Group)g;
-				if (TransformWriter::Gradable(group) && !TransformCarries(group)) { to.Copy(group, nextValue); }
+				if (TransformWriter::Gradable(group) && !TransformCarries(group)) { to.Copy(group, original); }
 			}
-			restoreAfter(lastSlot, slotOfNote(notes, next), RestoreFormat(writer, notes[(size_t)next]).Commands(from, to, true));
+			restoreAfter(lastSlot, edge ? std::nullopt : nextSlot, RestoreFormat(writer, notes[(size_t)(edge ? grad.lastNote : next)]).Commands(ending, to, true));
 		}
 	});
 	for (PendingRestore& restore : restores) {

@@ -45,7 +45,6 @@ private:
 	void HandleEditKeys();
 	void StartFromCursor();  // 譜面制作モード: カーソルの小節 (BarlineIndex) から再生を始める
 	void StartFrom(double time); // 譜面制作モード: 譜面の時刻 time から再生を始める (小節の途中からでも)
-	int ContainingBarline(double time) const; // 時刻 time を含む小節 (小節線の番号)
 	// 譜面制作モードの停止中: 譜面の中身を next と入れ替える (譜面エディターが、動かしている値をゲームに映すのに使う)
 	void SwapChart(ChartData& next);
 	// ノーツの進行・分岐・成績 (演奏中と書き出しで共通)
@@ -57,6 +56,8 @@ private:
 	void RunExportTick(double now);  // 書き出しのゲーム処理 1 回分
 	// 書き出し: マウスの位置を、演奏データの time までのいちばん新しいもの (まだ無ければ最初のもの) にする
 	void ApplyReplayMouse(double time);
+	// 書き出し: 演奏データの time までに押した・離したキーとマウスのボタンを、そのとおりにする (スキン用)
+	void ApplyReplayKeys(double time);
 	void CancelExport();             // 書き出しを Esc で取り消して選曲画面へ
 	void ReloadForEdit();            // 曲を止め、譜面制作モード (停止中) で譜面を読み直す
 	void LeaveToSongSelect();        // 曲を捨てて選曲画面へ
@@ -89,6 +90,7 @@ private:
 	Replay exportReplay_;         // 書き出す演奏データ
 	size_t replayIndex_ = 0;      // 次に起こす演奏データの出来事
 	size_t mouseIndex_ = 0;       // 今のマウスの位置 (演奏データの mouse の番号)
+	size_t keyIndex_ = 0;         // 次に押す・離すもの (演奏データの keys の番号)
 	double exportLast_ = 0;       // 書き出しで最後にゲーム処理をした譜面上の時刻 (秒)
 	Replay::Result exportResult_; // 書き出しで曲が終わった時点の成績
 	Stopwatch resultHold_;        // 書き出しが終わってから結果画面へ進むまでの表示

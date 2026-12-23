@@ -91,6 +91,30 @@ std::optional<ChartSourceMap::Slot> NextNote(const std::vector<std::string>& lin
 
 char CharAt(const std::vector<std::string>& lines, const ChartSourceMap::Slot& slot) { return lines[(size_t)slot.line][slot.column]; }
 
+// 時間の重なった小節を並べる段 (UpdateNotesSnapshot)
+constexpr double kLaneEpsilon = 1e-4; // (これより小さい重なり・長さは無いものとする)
+class LaneSpan {
+public:
+	LaneSpan(double from, double to) : low(from), high(to) {}
+	void Add(double from, double to) {
+		low = (std::min)(low, from);
+		high = (std::max)(high, to);
+	}
+	bool Long() const { return high - low > kLaneEpsilon; }
+	bool Overlaps(const LaneSpan& other) const { return low < other.high - kLaneEpsilon && other.low < high - kLaneEpsilon; }
+	double low, high; // 時間の範囲
+};
+class LaneUse {
+public:
+	double end = 0;              // 最後に置いた小節の終わり
+	std::vector<LaneSpan> spans; // 置いた小節
+	void Add(const LaneSpan& span) {
+		end = (std::max)(end, span.high);
+		spans.push_back(span);
+	}
+	bool Free(const LaneSpan& span) const { return std::none_of(spans.begin(), spans.end(), [&](const LaneSpan& used) { return used.Overlaps(span); }); }
+};
+
 } // namespace
 
 // ------------------------------------------------------------
@@ -308,15 +332,17 @@ bool ChartEditor::AppendMeasures(int count, int position, char type) {
 		}
 	}
 	const int grid = TicksOf(last); // (足す小節は最後の小節と同じ拍子)
-	if (last.endLine < 0 || last.endLine >= (int)NotesLines().size()) {
+	// (最後の小節が重ねる範囲の中なら、#LAYEREND の後ろに足す: 重ねた範囲の長さや、そろえる位置を変えない)
+	const int after = NotesMap().LayerEndLine(last.endLine);
+	if (last.endLine < 0 || after >= (int)NotesLines().size()) {
 		SetStatus(lang.Tr("譜面の文が読み込んだときと違うので、書き換えられません"), true);
 		return false;
 	}
-	// 最後の小節の ',' の行の後ろに、空の小節 (",") と、音符を置く小節を足す (字下げは最後の小節の行と同じ)
-	const std::string& endLine = NotesLines()[(size_t)last.endLine];
+	// 最後の小節の ',' の行 (か #LAYEREND の行) の後ろに、空の小節 (",") と、音符を置く小節を足す (字下げはその行と同じ)
+	const std::string& endLine = NotesLines()[(size_t)after];
 	const std::string indent = endLine.substr(0, endLine.find_first_not_of(" \t") == std::string::npos ? 0 : endLine.find_first_not_of(" \t"));
 	NoteEditing::Edit edit;
-	edit.firstLine = edit.lastLine = last.endLine;
+	edit.firstLine = edit.lastLine = after;
 	edit.lines = { endLine };
 	for (int k = 0; k < count; ++k) {
 		if (k + 1 < count || type == '0') {
@@ -354,8 +380,12 @@ bool ChartEditor::PlaceRoll(const ChartSourceMap::Measure& a, int aGrid, int aPo
 	const ChartSourceMap::Measure& last = swapped ? a : b;
 	const int firstGrid = swapped ? bGrid : aGrid, firstPosition = swapped ? bPosition : aPosition;
 	const int lastGrid = swapped ? aGrid : bGrid, lastPosition = swapped ? aPosition : bPosition;
+	if (first.layer != last.layer) {
+		SetStatus(lang.Tr("連打の始まりと終わりは、同じ範囲に置いてください (#LAYERSTART で重ねた、別の範囲の小節です)"), true);
+		return false;
+	}
 
-	const MeasureList sequence = NotesMap().Sequence(NotesBranch());
+	const MeasureList sequence = NotesMap().Sequence(NotesBranch(), first.layer);
 	const auto firstIt = std::find(sequence.begin(), sequence.end(), &first);
 	const auto lastIt = std::find(sequence.begin(), sequence.end(), &last);
 	NoteEditing::Edit edit;
@@ -416,7 +446,7 @@ bool ChartEditor::PlaceRoll(const ChartSourceMap::Measure& a, int aGrid, int aPo
 
 bool ChartEditor::EraseAt(const ChartSourceMap::Measure& measure, int grid, int position) {
 	const Localization& lang = ctx_.lang;
-	const MeasureList sequence = NotesMap().Sequence(NotesBranch());
+	const MeasureList sequence = NotesMap().Sequence(NotesBranch(), measure.layer);
 	const auto it = std::find(sequence.begin(), sequence.end(), &measure);
 	if (it == sequence.end()) {
 		SetStatus(lang.Tr("その時刻の小節が見つかりません"), true);
@@ -512,12 +542,16 @@ bool ChartEditor::PlaceCommandAt(double songTime, bool remove) {
 	else {
 		std::string value = Text::Trim(commandValue_[kind]);
 		if (value.empty() && kind == 1) {
-			// (BPM の値が空なら、その時刻の BPM)
+			// (BPM の値が空なら、その時刻の BPM: その小節までに書いた、同じ流れ (#LAYERSTART) の音符のうち、その時刻までの、最後のもの。
+			//  時刻の重なった小節では、後ろに書いた音符のほうが先の時刻のことがあるので、全部を見る)
 			cd.ForEachNoteList([&](const auto& notes) {
-				for (const auto& note : notes) {
-					if (note.AbsTime > snapped + cd.BlankTime + 1e-9) { break; }
-					if (cd.OnPlayableBranch(note)) { value = NumberParse::ToTrimmed(note.BPM, 3); }
+				const auto next = (size_t)measure->barline + 1;
+				const size_t end = next < cd.BarlineDatas.size() ? (size_t)(std::max)(cd.BarlineDatas[next].FirstNote, 0) : notes.size();
+				std::optional<double> bpm;
+				for (size_t i = 0; i < (std::min)(end, notes.size()); ++i) {
+					if (notes[i].Layer == measure->layer && notes[i].AbsTime <= snapped + cd.BlankTime + 1e-9 && cd.OnPlayableBranch(notes[i])) { bpm = notes[i].BPM; }
 				}
+				if (bpm) { value = NumberParse::ToTrimmed(*bpm, 3); }
 			});
 		}
 		if (value.empty()) {
@@ -804,9 +838,9 @@ void ChartEditor::UpdateNotesSnapshot() {
 			item.RollFlag = note.RollFlag;
 			item.RollEndIndex = note.RollEndIndex;
 			snapNotes_.push_back(item);
-			// 今の分岐の、BPM の変わるところ (BPM で流すのに使う)
+			// 今の分岐の、BPM の変わるところ (BPM で流すのに使う。#LAYERSTART で重ねたノーツの BPM は、元の流れの速さではないので除く)
 			if (!game.OnPlayableBranch(note)) { continue; }
-			if (note.BPM != bpm) {
+			if (note.BPM != bpm && !note.Overlay()) {
 				snapBpm_.emplace_back(note.AbsTime - cd.BlankTime, note.BPM);
 				bpm = note.BPM;
 			}
@@ -831,28 +865,46 @@ void ChartEditor::UpdateNotesSnapshot() {
 		NoteLanes& lanes = snapLanes_[b];
 		lanes = NoteLanes();
 		lanes.ofNote.assign(snapNotes_.size(), 0);
+		// (元の流れの小節を先に、文の順に。その後ろに、#LAYERSTART で重ねた範囲を 1 つずつ)
 		std::vector<const ChartSourceMap::Measure*> order;
+		std::map<int, LaneSpan> layers; // (重ねた範囲ごとの、時間の範囲)
 		for (const ChartSourceMap::Measure& m : snapMeasures_) {
-			if (m.branch == BranchType::Null || (size_t)m.branch == b) { order.push_back(&m); }
+			if (m.branch != BranchType::Null && (size_t)m.branch != b) { continue; }
+			order.push_back(&m);
+			if (m.layer != 0) { layers.try_emplace(m.layer, m.Low(), m.High()).first->second.Add(m.Low(), m.High()); }
 		}
-		std::stable_sort(order.begin(), order.end(), [](const ChartSourceMap::Measure* x, const ChartSourceMap::Measure* y) { return x->barline < y->barline; });
-		constexpr double kEpsilon = 1e-4; // (これより小さい重なり・長さは無いものとする)
-		std::vector<double> laneEnd; // (段ごとの、最後に置いた小節の終わり)
+		std::stable_sort(order.begin(), order.end(), [](const ChartSourceMap::Measure* x, const ChartSourceMap::Measure* y) {
+			return x->layer != y->layer ? x->layer < y->layer : x->barline < y->barline;
+		});
+		std::vector<LaneUse> uses;    // (段ごとの、使っている時間)
+		std::map<int, int> layerLane; // (重ねた範囲を置いた段)
+		// 元の流れの小節 (low から) を置く段・重ねた範囲の span を置く段 (元の流れの一番上の段には入れない)
+		auto mainLane = [&](double low) {
+			size_t l = 0;
+			while (l < uses.size() && uses[l].end > low + kLaneEpsilon) { ++l; }
+			return (std::min)((int)l, MaxNoteLanes - 1);
+		};
+		auto overlayLane = [&](const LaneSpan& span) {
+			size_t l = 1;
+			while (l < uses.size() && !uses[l].Free(span)) { ++l; }
+			return (std::min)((int)l, MaxNoteLanes - 1);
+		};
 		for (const ChartSourceMap::Measure* m : order) {
 			const bool known = m->barline > 0 && m->barline < (int)cd.BarlineDatas.size(); // (cd: ノーツエディターの譜面)
 			// (小節の範囲。負の拍子の小節は、終わりから頭まで。ChartSourceMap の小節の長さで決めたもの)
-			const double low = m->Low(), high = m->High();
+			const LaneSpan span(m->Low(), m->High());
 			int lane = 0;
-			if (high - low > kEpsilon) {
-				lane = -1;
-				for (size_t l = 0; l < laneEnd.size() && lane < 0; ++l) {
-					if (laneEnd[l] <= low + kEpsilon) { lane = (int)l; }
-				}
-				if (lane < 0) {
-					lane = (std::min)((int)laneEnd.size(), MaxNoteLanes - 1);
-					if (lane == (int)laneEnd.size()) { laneEnd.push_back(0); }
-				}
-				laneEnd[(size_t)lane] = (std::max)(laneEnd[(size_t)lane], high);
+			if (m->layer != 0) {
+				// (範囲の中の小節が全部入る段に)
+				const LaneSpan& whole = layers.at(m->layer);
+				if (!layerLane.contains(m->layer)) { layerLane[m->layer] = whole.Long() ? overlayLane(whole) : 0; }
+				lane = layerLane[m->layer];
+			}
+			if (span.Long()) {
+				if (m->layer == 0) { lane = mainLane(span.low); }
+				else if (lane < (int)uses.size() && !uses[(size_t)lane].Free(span)) { lane = overlayLane(span); } // (範囲の中でも重なっている小節 (負の #DELAY))
+				if (lane >= (int)uses.size()) { uses.resize((size_t)lane + 1); }
+				uses[(size_t)lane].Add(span);
 			}
 			if (m->barline >= (int)lanes.ofBarline.size()) { lanes.ofBarline.resize((size_t)m->barline + 1, 0); }
 			lanes.ofBarline[(size_t)m->barline] = (unsigned char)lane;
@@ -862,7 +914,7 @@ void ChartEditor::UpdateNotesSnapshot() {
 			const int last = m->barline + 1 < (int)cd.BarlineDatas.size() ? cd.BarlineDatas[(size_t)m->barline + 1].FirstNote : (int)snapNotes_.size();
 			for (int i = (std::max)(first, 0); i < (std::min)(last, (int)snapNotes_.size()); ++i) { lanes.ofNote[(size_t)i] = (unsigned char)lane; }
 		}
-		lanes.count = (std::max)(1, (int)laneEnd.size());
+		lanes.count = (std::max)(1, (int)uses.size());
 	}
 	// 命令の印: 譜面の文に書いてある命令 (#START・#END と分岐の段の印を除く) と、それが効く時刻
 	std::vector<BranchType> branchOf; // (小節線の番号 → 分岐)
@@ -971,10 +1023,12 @@ void ChartEditor::DrawNotesPanel() {
 		draw->PushClip(Vec2(p0.x, rowTopOf(row)), Vec2(p1.x, rowTopOf(row) + rowHeight));
 		return true;
 	};
-	float smallest = rowHeight;
+	float smallest = rowHeight; // (いちばん低い段の高さ)
 	for (size_t r = 0; r < rows.size(); ++r) { smallest = (std::min)(smallest, subHeight(r)); }
 	view.noteScale = std::clamp(smallest / 44, parallel || smallest < rowHeight ? 0.6f : 1.2f, 3.0f) * noteZoom_;
 	const float tick = 8 * view.noteScale; // 分割の線の半分の長さ
+	// 下の段の小節の番号は、その段の上の端に書く (線や音符と重ならない高さがあれば。無ければ、いちばん上の行に)
+	auto numbered = [&](size_t row) { return subHeight(row) * 0.5f - tick * 1.6f >= lineHeight; };
 	// マウスのある段 (並べているときは、その段の分岐に置く・消す)。いなければ書き換える分岐の段
 	size_t activeRow = 0;
 	for (size_t r = 0; r < rows.size(); ++r) {
@@ -1045,6 +1099,7 @@ void ChartEditor::DrawNotesPanel() {
 				}
 			}
 			BranchType previous = BranchType::Null;
+			std::vector<LabelSpots> laneSpots((size_t)lanes.count);
 			for (const ChartSourceMap::Measure& m : snapMeasures_) {
 				if (m.branch != BranchType::Null && m.branch != rows[r]) { continue; }
 				const bool branchStart = m.branch != previous;
@@ -1084,20 +1139,34 @@ void ChartEditor::DrawNotesPanel() {
 				const float lineTop = lanes.count > 1 ? laneTop(r, lane) : common ? bandTop : rowTop;
 				const float lineBottom = lanes.count > 1 ? lineTop + subHeight(r) : common ? p1.y : rowBottom;
 				draw->Line(Vec2(x0, lineTop), Vec2(x0, lineBottom), cursor ? EditorDraw::CursorBarColor : EditorDraw::BarlineColor, cursor ? 2.0f : 1.0f);
+				if (lane > 0 && numbered(r)) {
+					const std::string number = std::to_string(m.barline);
+					if (laneSpots[(size_t)lane].Take(x0 + 2, ui_->TextSize(number).x + 6) || cursor) {
+						draw->Text(Vec2(x0 + 2, lineTop), cursor ? EditorDraw::CursorBarColor : EditorDraw::DimTextColor, number);
+					}
+				}
 			}
 			if (clipped) { draw->PopClip(); }
 		}
-		// 小節の番号 (分岐の外と、書き換える分岐の小節。前の番号と重なるなら書かない。カーソルの小節はいつも)
-		float numberEnd = -FLT_MAX;
+		// 小節の番号 (分岐の外と、書き換える分岐の小節。下の段のものは、上でその段に書いていなければ)。
+		// 重なるなら書かない。先に場所を取るのは、カーソルの小節・いちばん上の段の小節・下の段の小節の順
+		const size_t editRow = (size_t)std::distance(rows.begin(), std::find(rows.begin(), rows.end(), editing));
+		std::array<std::vector<const ChartSourceMap::Measure*>, 3> labelled;
 		for (const ChartSourceMap::Measure& m : snapMeasures_) {
 			if (m.branch != BranchType::Null && m.branch != editing) { continue; }
-			const float x0 = view.X(m.start);
-			if ((std::max)(x0, view.X(m.end)) < p0.x || (std::min)(x0, view.X(m.end)) > p1.x) { continue; }
-			const bool cursor = m.barline == cd.BarlineIndex && cd.ChartCreateMode;
-			if (x0 + 2 < numberEnd && !cursor) { continue; }
-			const std::string number = std::to_string(m.barline);
-			draw->Text(Vec2(x0 + 2, p0.y), cursor ? EditorDraw::CursorBarColor : EditorDraw::DimTextColor, number);
-			numberEnd = x0 + 2 + ui_->TextSize(number).x + 6;
+			const float x0 = view.X(m.start), x1 = view.X(m.end);
+			if ((std::max)(x0, x1) < p0.x || (std::min)(x0, x1) > p1.x) { continue; }
+			const bool lower = lanesOf(editRow).LaneOf(m.barline) > 0;
+			if (lower && numbered(editRow)) { continue; }
+			labelled[m.barline == cd.BarlineIndex && cd.ChartCreateMode ? 0 : lower ? 2 : 1].push_back(&m);
+		}
+		LabelSpots spots;
+		for (size_t order = 0; order < labelled.size(); ++order) {
+			for (const ChartSourceMap::Measure* m : labelled[order]) {
+				const float x = view.X(m->start) + 2;
+				const std::string number = std::to_string(m->barline);
+				if (spots.Take(x, ui_->TextSize(number).x + 6)) { draw->Text(Vec2(x, p0.y), order == 0 ? EditorDraw::CursorBarColor : EditorDraw::DimTextColor, number); }
+			}
 		}
 	}
 	else {

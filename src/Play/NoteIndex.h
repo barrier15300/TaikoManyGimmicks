@@ -12,6 +12,9 @@ namespace tmg {
 //   - 種類ごとのノーツ番号 (配列の順のまま)
 // を持ち、使う側は「処理が起こりうるノーツ」だけを集めてから配列の順に並べ直して、旧実装と同じ処理を行う。
 //
+// #LAYERSTART で重ねた譜面 (.tmg) では、重ねたノーツ (TMGNoteData::Layer) が配列では後ろ、時刻では前になる。
+// 順序が結果に効くもの (叩く相手・JPOSSCROLL・ゴーゴー・歌詞) は、重ねた譜面だけ時刻の順にする (Before・JposNotes・EventNotes・LyricNotes)。
+//
 // 時刻 (AbsTime) は読み込み後に変わらない。分岐 (IsBranch) は分岐が決まったとき (BranchDirector) に変わるので、
 // 分岐ごとの一覧は ChartData::BranchRevision が変わったら作り直す。
 class NoteIndex {
@@ -25,7 +28,7 @@ public:
 			int note = 0;  // ノーツ番号
 		};
 		std::vector<Entry> entries;
-		std::vector<int> prefixMaxNote; // 先頭から i 番目までのノーツ番号の最大 (= 配列でいちばん後ろのもの)
+		std::vector<int> prefixMaxNote; // 先頭から i 番目までのノーツ番号の最大 (= 配列でいちばん後ろのもの。分岐ごとの一覧では、重ねたノーツは数えない)
 
 		size_t Size() const { return entries.size(); }
 		double TimeAt(size_t i) const { return entries[i].time; }
@@ -60,7 +63,24 @@ public:
 	int OnBranchListCount() const { return onBranchCount_; }
 	const TimeList& OnBranchList(int i) const { return *onBranch_[i]; }
 
-	// 種類ごとのノーツ番号 (配列の順)
+	// #LAYERSTART で重ねたノーツと、元の流れの同じ時刻の場所 (BMSCROLL/HBSCROLL の位置に使う。PlayingRenderer::PlanTmgNotes)
+	class OverlayNote {
+	public:
+		int note = 0;     // ノーツ番号
+		int base = 0;     // 元の流れ (共通と、同じ分岐・今の分岐) のノーツのうち、そのノーツの時刻までの最後のもの (無ければ先頭)
+		double since = 0; // base の時刻から、そのノーツの時刻まで (秒)
+	};
+	const std::vector<OverlayNote>& OverlayNotes() const { return overlayNotes_; } // 配列の順
+	// 重ねたノーツのある譜面か
+	bool Layered() const { return layered_; }
+	// ノーツ a が b より先か: 普通は配列の順 (旧実装と同じ)、重ねた譜面では時刻の順 (同じ時刻なら配列の順)
+	template<class Note>
+	bool Before(const std::vector<Note>& notes, int a, int b) const {
+		if (layered_ && notes[a].AbsTime != notes[b].AbsTime) { return notes[a].AbsTime < notes[b].AbsTime; }
+		return a < b;
+	}
+
+	// 種類ごとのノーツ番号 (配列の順。JposNotes・EventNotes は、重ねた譜面では時刻の順)
 	const std::vector<int>& RollNotes() const { return rollNotes_; }        // 連打・風船 (5, 6, 7, 9)
 	const std::vector<int>& SuddenNotes() const { return suddenNotes_; }    // SUDDEN が付いたもの (とその連打の終点)
 	const std::vector<int>& JposNotes() const { return jposNotes_; }        // JPOSSCROLL
@@ -70,10 +90,12 @@ public:
 	// 範囲は「開始ノーツから、次の開始・終了ノーツの手前まで」(NoteTimeline::ApplyGradation が書き換える範囲)
 	int GradationSlotOf(int note) const { return note >= 0 && note < (int)gradationSlotOf_.size() ? gradationSlotOf_[note] : -1; }
 	const std::vector<int>& EventNotes() const { return eventNotes_; }      // ゴーゴー・LEVELHOLD
+	const TimeList& LyricNotes() const { return lyricNotes_; }              // 歌詞が変わるノーツ (重ねた譜面だけ。時刻の順)
 
 private:
 	template<class Note> void BuildFrom(const std::vector<Note>& notes, const ChartData& chart);
 	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, BranchType now);
+	void BuildOverlayNotes(const std::vector<TMGNoteData>& notes, BranchType now);
 	bool Matches(const ChartData& chart) const;
 
 	// 作ったときの譜面 (別の譜面になっていたら作り直す)
@@ -97,6 +119,9 @@ private:
 	std::vector<int> gradationNotes_;
 	std::vector<int> gradationSlotOf_;
 	std::vector<int> eventNotes_;
+	bool layered_ = false;
+	std::vector<OverlayNote> overlayNotes_;
+	TimeList lyricNotes_;
 };
 
 } // namespace tmg

@@ -333,15 +333,11 @@ const ScriptValues::Source::Bar& ScriptValues::Source::CurrentBar() const {
 	const ChartData& cd = ctx->session.chart;
 	const auto& bars = cd.BarlineDatas;
 	if (bars.empty()) { return *bar_; }
-	// (#DELAY の負の値などで小節線の時刻は前後することがあるので、全部を見る)
-	size_t last = 0;
-	for (size_t i = 0; i < bars.size(); ++i) {
-		if (bars[i].AbsTime <= cd.NowTime) { last = i; }
-	}
-	bar_->index = (int)last;
-	if (last + 1 < bars.size()) {
-		const double length = bars[last + 1].AbsTime - bars[last].AbsTime;
-		if (length > 0) { bar_->progress = std::clamp((cd.NowTime - bars[last].AbsTime) / length, 0.0, 1.0); }
+	bar_->index = cd.BarlineAt(cd.NowTime);
+	if (const int next = cd.NextBarline(bar_->index); next >= 0) {
+		const double start = bars[(size_t)bar_->index].AbsTime;
+		const double length = bars[(size_t)next].AbsTime - start;
+		if (length > 0) { bar_->progress = std::clamp((cd.NowTime - start) / length, 0.0, 1.0); }
 	}
 	return *bar_;
 }

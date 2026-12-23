@@ -36,6 +36,22 @@ public:
 	bool Visible(float x, float margin) const { return x >= left - margin && x <= right + margin; }
 };
 
+// 横に並べる短い文字 (小節の番号) の場所取り: 先に取ったものと重なるものは書かない (並びは左からとは限らない)
+class LabelSpots {
+public:
+	// x から幅 width の所が空いていれば取る
+	bool Take(float x, float width) {
+		const auto next = taken_.lower_bound(x);
+		if (next != taken_.end() && next->first < x + width) { return false; }
+		if (next != taken_.begin() && std::prev(next)->second > x) { return false; }
+		taken_.emplace_hint(next, x, x + width);
+		return true;
+	}
+
+private:
+	std::map<float, float> taken_; // 左の端 → 右の端
+};
+
 class EditorDraw {
 public:
 	EditorDraw() = delete;

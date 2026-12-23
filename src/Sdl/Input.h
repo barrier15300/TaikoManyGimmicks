@@ -55,6 +55,8 @@ void MousePosition(int& x, int& y);
 // マウスをゲームの画面の (x, y) へ動かす (画面の外は端に収める)。
 // ゲームのウィンドウが前に無い (ほかのアプリ・譜面エディターのウィンドウを使っている)・しまってあるときは、動かさずに false
 bool SetMousePosition(double x, double y);
+// ゲームの画面の上で、マウスのカーソルを出すか (毎フレーム呼ぶ)。ゲームのウィンドウが前に無い (ほかのアプリ・譜面エディターを使っている) ときは、いつも出す
+void SetCursorVisible(bool visible);
 // ホイールを奥へ回した量 (前に読んでからの合計)。reset なら 0 に戻す
 int MouseWheel(bool reset = true);
 

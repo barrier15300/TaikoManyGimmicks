@@ -57,18 +57,21 @@ void ChartEditor::DrawTimeRuler(const TimeAxisView& view, float top, float botto
 	scrubDragging_ = active;
 	if (active) { ScrubTo(time); }
 	view.draw->Fill(Vec2(view.left, top), Vec2(view.right, bottom), Rgba(44, 44, 50));
-	// 小節の番号 (重ならないものだけ)
-	float lastLabel = -1e9f;
+	// 小節の番号 (重ならないものだけ。先に場所を取るのは、カーソルの小節・元の流れの小節・#LAYERSTART で重ねた小節の順)
+	std::array<std::vector<int>, 3> labelled;
 	for (int i = 0; i < (int)cd.BarlineDatas.size(); ++i) {
 		const BarlineData& bar = cd.BarlineDatas[(size_t)i];
-		const float x = view.X(bar.AbsTime);
-		if (!view.Visible(x, 0)) { continue; }
-		const bool cursor = i == cd.BarlineIndex && cd.ChartCreateMode;
-		view.draw->Line(Vec2(x, top), Vec2(x, bottom), cursor ? EditorDraw::CursorBarColor : EditorDraw::BarlineColor);
-		const std::string number = std::to_string(i);
-		if (x - lastLabel > ui_->TextSize(number).x + 6 || cursor) {
-			view.draw->Text(Vec2(x + 2, top + 1), cursor ? EditorDraw::CursorBarColor : EditorDraw::DimTextColor, number);
-			lastLabel = x;
+		if (view.Visible(view.X(bar.AbsTime), 0)) { labelled[i == cd.BarlineIndex && cd.ChartCreateMode ? 0 : bar.Overlay() ? 2 : 1].push_back(i); }
+	}
+	LabelSpots spots;
+	for (size_t order = 0; order < labelled.size(); ++order) {
+		for (const int i : labelled[order]) {
+			const float x = view.X(cd.BarlineDatas[(size_t)i].AbsTime);
+			view.draw->Line(Vec2(x, top), Vec2(x, bottom), order == 0 ? EditorDraw::CursorBarColor : EditorDraw::BarlineColor);
+			const std::string number = std::to_string(i);
+			if (spots.Take(x + 2, ui_->TextSize(number).x + 6)) {
+				view.draw->Text(Vec2(x + 2, top + 1), order == 0 ? EditorDraw::CursorBarColor : EditorDraw::DimTextColor, number);
+			}
 		}
 	}
 	const float now = view.X(cd.NowTime);

@@ -166,6 +166,12 @@ void InsertText(TextBox& box, std::string typed) {
 	box.cursor += typed.size();
 }
 
+// 動作確認用: TMG_DEBUG_INPUT=1 で、受け取ったキーとカーソルの表示の変わり目を標準エラーに出す
+bool DebugInput() {
+	static const bool debug = std::getenv("TMG_DEBUG_INPUT") != nullptr;
+	return debug;
+}
+
 void StopTextInput() {
 	if (Window() != nullptr) { SDL_StopTextInput(Window()); }
 }
@@ -217,14 +223,12 @@ void HandleKeyForBox(TextBox& box, const SDL_KeyboardEvent& key) {
 
 void InputHandleEvent(const SDL_Event& event) {
 	InputState& in = I();
-	// 動作確認用: TMG_DEBUG_INPUT=1 で受け取ったキーを標準エラーに出す
-	static const bool debugInput = std::getenv("TMG_DEBUG_INPUT") != nullptr;
-	if (debugInput && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)) {
+	if (DebugInput() && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)) {
 		Log(std::string("key ") + (event.type == SDL_EVENT_KEY_DOWN ? "down" : "up") + " scancode=" +
 			std::to_string((int)event.key.scancode) + " (" + SDL_GetScancodeName(event.key.scancode) + ") key=" +
 			std::to_string(Mapped().keyOf[(size_t)event.key.scancode]) + " repeat=" + (event.key.repeat ? "1" : "0"));
 	}
-	if (debugInput && event.type == SDL_EVENT_TEXT_INPUT) { Log(std::string("text '") + event.text.text + "'"); }
+	if (DebugInput() && event.type == SDL_EVENT_TEXT_INPUT) { Log(std::string("text '") + event.text.text + "'"); }
 	if (UiHandleEvent(event)) { return; } // (UI の文書の文字入力欄に入力している)
 
 	switch (event.type) {
@@ -385,6 +389,18 @@ bool SetMousePosition(double x, double y) {
 	const ScreenMapping mapping(window);
 	SDL_WarpMouseInWindow(window, (float)mapping.ToWindowX(x), (float)mapping.ToWindowY(y));
 	return true;
+}
+
+void SetCursorVisible(bool visible) {
+	SDL_Window* window = Window();
+	// (SDL はアプリのどのウィンドウの上でも隠すので、譜面エディターのウィンドウの上では出す。動作確認でマウスを動かしていれば、ゲームの上にあるとする)
+	const bool inGame = TestInputState().pointer ||
+		(window != nullptr && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0 && !OtherWindowHasMouse());
+	const bool show = visible || !inGame;
+	if (show == SDL_CursorVisible()) { return; }
+	if (show) { SDL_ShowCursor(); }
+	else { SDL_HideCursor(); }
+	if (DebugInput()) { Log(show ? "cursor shown" : "cursor hidden"); }
 }
 
 int MouseWheel(bool reset) {

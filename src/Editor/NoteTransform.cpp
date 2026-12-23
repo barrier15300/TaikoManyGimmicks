@@ -168,9 +168,10 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 		const double later = note.AbsTime - notes[i].AbsTime;
 		auto isSpawn = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Spawn || item.Type == NoteSpawnType::Dispose_Spawn; };
 		auto isVanish = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Vanish || item.Type == NoteSpawnType::Dispose_Vanish; };
-		// (初めに出ているかは、一番近い命令のあった音符の 1 つ目で決まる)
+		// (初めに出ているかは、一番近い命令のあった音符の 1 つ目で決まる。#LAYERSTART の流れの頭に置いたものは、前の流れのものを止める Init の次)
 		if (!shownKnown) {
-			shown = !isSpawn(spawns.front());
+			const auto first = std::find_if(spawns.begin(), spawns.end(), [](const NoteSpawnData& item) { return item.Type != NoteSpawnType::Init; });
+			shown = first == spawns.end() || !isSpawn(*first);
 			shownKnown = true;
 		}
 		bool spawnHere = false, vanishHere = false, initHere = false;

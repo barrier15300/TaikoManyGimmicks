@@ -14,7 +14,8 @@ namespace tmg {
 namespace {
 
 // 音符ごとに書けない命令 (譜面の構造を変えるもの)
-constexpr std::string_view kRefused[] = { "#START", "#END", "#BRANCHSTART", "#BRANCHEND", "#N", "#E", "#M", "#GRADATION", "#INCLUDE", "#VARIABLE", "#FUNCTION", "#RESETCOMMAND" };
+constexpr std::string_view kRefused[] = { "#START", "#END", "#BRANCHSTART", "#BRANCHEND", "#N", "#E", "#M", "#GRADATION", "#INCLUDE", "#VARIABLE", "#FUNCTION", "#RESETCOMMAND",
+	"#LAYERSTART", "#LAYERAND", "#LAYEREND" };
 
 // 一番外の区切りで分ける (括弧の中の区切りでは分けない)
 std::vector<std::string> SplitTop(std::string_view text, char delimiter) {

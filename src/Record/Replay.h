@@ -2,6 +2,7 @@
 #include "Platform.h"
 #include "Chart/GameEnvironment.h"
 #include "Config/KeyConfig.h"
+#include "Core/FrameInput.h"
 
 namespace tmg {
 
@@ -14,6 +15,7 @@ class GameConfig;
 //   - 設定: 譜面の解析と判定に効く設定 (SettingNames)。書き出すときは一時的にこの値にする
 //   - 出来事: 叩いた打面と時刻 (判定に使った譜面上の時刻)、オート演奏の切り替え
 //   - マウスの位置: 演奏中に動いたときの位置と時刻 (スキンが game.mouse_x・mouse_y で使う。書き出すときにこの位置にする)
+//   - キーとマウスのボタン: 演奏中に押した・離したものと時刻 (スキンが key_down・mouse_down などで使う。叩いた判定には使わない)
 //   - 結果: 曲が終わった時点の成績 (書き出した結果と同じになったか確かめる)
 //
 // 演奏画面は演奏のたびに記録し、曲が終わったら Replays/last.tmgreplay に保存する (RecordState)。
@@ -35,6 +37,13 @@ public:
 		double time = 0; // 譜面上の時刻 (秒)
 		int x = 0;       // ゲームの画面の座標 (game.mouse_x・mouse_y と同じ)
 		int y = 0;
+	};
+	// キー・マウスのボタンを押した・離した (番号は FrameInput と同じ)
+	class KeyChange {
+	public:
+		double time = 0; // 譜面上の時刻 (秒)
+		int index = 0;
+		bool down = false;
 	};
 	class Result {
 	public:
@@ -60,6 +69,7 @@ public:
 	Result result;
 	std::vector<Event> events;
 	std::vector<MouseMove> mouse; // 時刻の順 (空: マウスを記録する前の演奏データ)
+	std::vector<KeyChange> keys;  // 時刻の順
 
 	// プレイヤーが叩いた区間があるか (最初から最後までオート演奏なら false)
 	bool HasPlayerInput() const;

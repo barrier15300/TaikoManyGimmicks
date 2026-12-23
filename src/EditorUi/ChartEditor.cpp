@@ -856,7 +856,8 @@ void CountChartLine(std::string_view line, bool inside, int& notes, int& measure
 }
 
 // テキストを畳める範囲 (行 [始まり, 終わり])。行を順に Add して、最後に Finish で受け取る。
-//   #START〜#END・COURSE: から次の COURSE: の前まで・#BRANCHSTART〜#BRANCHEND・#N / #E / #M から次の段の前まで・#GRADATION(Set)〜(End)
+//   #START〜#END・COURSE: から次の COURSE: の前まで・#BRANCHSTART〜#BRANCHEND・#N / #E / #M から次の段の前まで・#GRADATION(Set)〜(End)・
+//   #LAYERSTART〜#LAYEREND・#LAYERAND から次の範囲の前まで (入れ子も)
 //   (「前まで」は、間の空の行を除いた最後の行まで)
 class FoldRegionBuilder {
 public:
@@ -868,6 +869,7 @@ public:
 		else if (name == "#END") {
 			Close(start_, index);
 			start_ = -1;
+			layers_.clear();
 		}
 		else if (name == "#BRANCHSTART") {
 			branch_ = index;
@@ -881,6 +883,16 @@ public:
 			Close(section_, lastFilled_);
 			Close(branch_, index);
 			section_ = branch_ = -1;
+		}
+		else if (name == "#LAYERSTART") { layers_.push_back({ index, -1 }); }
+		else if ((name == "#LAYERAND" || name == "#LAYEREND") && !layers_.empty()) {
+			auto& [group, range] = layers_.back();
+			Close(range, lastFilled_);
+			if (name == "#LAYERAND") { range = index; }
+			else {
+				Close(group, index);
+				layers_.pop_back();
+			}
 		}
 		else if (name == "#GRADATION") {
 			// (引数の始まり: "#GRADATION(Set, …)" か "#GRADATION Set …")
@@ -910,6 +922,7 @@ private:
 	}
 	std::vector<std::pair<int, int>> regions_;
 	int start_ = -1, branch_ = -1, section_ = -1, gradation_ = -1, course_ = -1;
+	std::vector<std::pair<int, int>> layers_; // 開いている #LAYERSTART の行と、その中の今の #LAYERAND の行 (無ければ -1)
 	int lastFilled_ = -1; // 空でない最後の行
 };
 

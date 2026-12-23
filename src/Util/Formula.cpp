@@ -484,6 +484,21 @@ void FormulaScope::ClearGradations() {
 	for (auto& [name, variable] : impl_->variables) { variable.gradation.clear(); }
 }
 
+FormulaScope::GradationLists FormulaScope::Gradations() const {
+	GradationLists lists;
+	for (const auto& [name, variable] : impl_->variables) {
+		if (!variable.gradation.empty()) { lists.emplace(name, variable.gradation); }
+	}
+	return lists;
+}
+
+void FormulaScope::RestoreGradations(const GradationLists& lists) {
+	for (auto& [name, variable] : impl_->variables) {
+		const auto found = lists.find(name);
+		variable.gradation = found != lists.end() ? found->second : std::vector<double>();
+	}
+}
+
 std::optional<FormulaScope::GradationUse> FormulaScope::GradationOf(const std::string& expression) const {
 	// 式の中の名前 (英字か _ で始まる英数字と _ の並び。Math.sin の sin のように '.' の後のものは除く)
 	const Impl::Variable* used = nullptr;

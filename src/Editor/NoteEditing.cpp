@@ -196,7 +196,7 @@ std::vector<std::string_view> NoteEditing::CommandsBetween(const std::vector<std
 bool NoteEditing::IsBoundary(std::string_view name) {
 	constexpr std::string_view names[] = {
 		"#GRADATION", "#RESETCOMMAND", "#INCLUDE", "#VARIABLE", "#FUNCTION", "#BRANCHSTART", "#BRANCHEND", "#N", "#E", "#M", "#START", "#END",
-		"#IF", "#ELSEIF", "#ELSE", "#IFEND", "#LOOP", "#LOOPEND",
+		"#IF", "#ELSEIF", "#ELSE", "#IFEND", "#LOOP", "#LOOPEND", "#LAYERSTART", "#LAYERAND", "#LAYEREND",
 	};
 	return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
@@ -257,10 +257,8 @@ NoteEditing::Error InsertOne(std::vector<std::string>& work, const NoteEditing::
 	const std::string head = line.substr(0, slot.column);
 	const std::string tail = line.substr(slot.column + 1);
 	const bool headBlank = IsBlank(head);
-	// (後ろに音符が無ければ (0 と ',' とコメントだけ)、行を分けずに、後ろに入れる命令はその行の後ろへ)
-	const size_t comment = tail.find("//");
-	const bool tailQuiet = std::all_of(tail.begin(), tail.begin() + (std::ptrdiff_t)(comment == std::string::npos ? tail.size() : comment),
-		[](char c) { return c == '0' || c == ',' || c == ' ' || c == '\t' || c == '\r'; }) && std::count(tail.begin(), tail.end(), ',') <= 1;
+	// (後ろに音符が無ければ、行を分けずに、後ろに入れる命令はその行の後ろへ)
+	const bool tailQuiet = NoteEditing::QuietAfter(line, slot.column);
 	const bool hasAfter = !item.after.empty() || !item.afterBlock.empty() || item.gradationEnd;
 	auto isKind = [&kinds](std::string_view text) {
 		const std::string_view name = NoteEditing::CommandNameOf(text);
@@ -348,6 +346,12 @@ NoteEditing::Error InsertOne(std::vector<std::string>& work, const NoteEditing::
 }
 
 } // namespace
+
+bool NoteEditing::QuietAfter(std::string_view line, size_t column) {
+	const std::string_view tail = line.substr((std::min)(column + 1, line.size()));
+	const std::string_view notes = tail.substr(0, tail.find("//"));
+	return notes.find_first_not_of("0, \t\r") == std::string_view::npos && std::count(tail.begin(), tail.end(), ',') <= 1;
+}
 
 NoteEditing::Error NoteEditing::InsertCommands(const std::vector<std::string>& lines, std::span<const CommandInsert> items, std::span<const std::string_view> kinds, Edit& edit) {
 	// 後ろの音符から入れる (前の音符の文字の位置が変わらないように)
