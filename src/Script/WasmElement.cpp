@@ -121,6 +121,21 @@ std::int32_t LoadImage(Host& h, std::uint32_t path, std::uint32_t pathSize, std:
 	return h.element.Images().Add(image);
 }
 
+// キャンバス (大きさが 0 以下なら画面の大きさ)。番号は画像と同じ並び
+std::int32_t LoadCanvas(Host& h, std::uint32_t name, std::uint32_t nameSize, std::int32_t width, std::int32_t height) {
+	if (!RequireLoading(h)) { return -1; }
+	const std::string canvasName = h.Text(name, nameSize);
+	if (h.failed) { return -1; }
+	auto size = [](std::int32_t value) { return value > 0 ? std::optional<double>(value) : std::nullopt; };
+	std::string error;
+	const ScriptImage* canvas = SkinDraw::LoadCanvas(h.Elements(), canvasName, size(width), size(height), error);
+	if (canvas == nullptr) {
+		h.element.LoadProblems().push_back(h.element.Name() + ": " + error);
+		return -1;
+	}
+	return h.element.Images().Add(canvas);
+}
+
 std::int32_t LoadFont(Host& h, std::uint32_t file, std::uint32_t fileSize, std::uint32_t name, std::uint32_t nameSize,
 	double size, double thick, double edge, double space) {
 	if (!RequireLoading(h)) { return -1; }
@@ -410,8 +425,10 @@ const ScriptShader* ShaderArg(Host& h, std::int32_t handle) {
 
 // tmg_effect: kind color shader flags (i32) v[4] padding (f64) params[16] (f32)。v の意味は種類ごと (NaN は既定)
 // (params は 16 個のまま。シェーダーには 64 個まで渡せるが、残りは 0)
+// 後から足したもの (構造体の大きさが足りなければ、古い tmg_skin.h で作った .wasm なので読まない): images[3] (i32。ほかの画像の番号。負なら無し) (4 バイト空き)
 constexpr std::uint32_t kWasmEffectParams = 16;
 constexpr std::uint32_t kEffectSize = 56 + kWasmEffectParams * 4;
+constexpr std::uint32_t kEffectImagesSize = kEffectSize + (std::uint32_t)gfx::kEffectImages * 4 + 4;
 // params (f32 が kWasmEffectParams 個。数でないものは 0)
 void ReadParams(const std::uint8_t* data, std::array<float, gfx::kEffectParams>& params) {
 	for (size_t i = 0; i < kWasmEffectParams; ++i) {
@@ -424,7 +441,8 @@ const std::uint8_t* StructAt(Host& h, std::uint32_t base, std::int32_t index, st
 	const std::uint64_t at = (std::uint64_t)base + (std::uint64_t)index * (std::uint64_t)(std::max)(size, 0);
 	return at <= UINT32_MAX ? h.Struct((std::uint32_t)at, size, needed, what) : h.Bytes(UINT32_MAX, 1);
 }
-SkinEffect ReadEffect(Host& h, const std::uint8_t* data) {
+// size: data に読める大きさ (kEffectSize か kEffectImagesSize)
+SkinEffect ReadEffect(Host& h, const std::uint8_t* data, std::uint32_t size) {
 	SkinEffect effect;
 	const std::int32_t kind = Read<std::int32_t>(data, 0);
 	if (kind < 0 || kind > (int)SkinEffect::Kind::Shader) {
@@ -469,6 +487,10 @@ SkinEffect ReadEffect(Host& h, const std::uint8_t* data) {
 		break;
 	case SkinEffect::Kind::Shader:
 		effect.shader = ShaderArg(h, Read<std::int32_t>(data, 8));
+		for (size_t i = 0; size >= kEffectImagesSize && i < effect.images.size(); ++i) {
+			const std::int32_t handle = Read<std::int32_t>(data, kEffectSize + i * 4);
+			if (handle >= 0) { effect.images[i] = ImageArg(h, handle); }
+		}
 		break;
 	}
 	return effect;
@@ -484,8 +506,9 @@ std::optional<SkinDrawOptions> LayerOptions(Host& h, std::uint32_t effects, std:
 	o.blend = BlendArg(h, blend);
 	o.alpha = std::clamp(alpha, 0, 255);
 	for (std::int32_t i = 0; i < count && !h.failed; ++i) {
-		const std::uint8_t* data = StructAt(h, effects, i, size, kEffectSize, "tmg_effect");
-		if (data != nullptr) { o.effects.push_back(SkinDraw::ToEffect(ReadEffect(h, data), h.Elements().Source().now)); }
+		const std::uint32_t readable = size >= (std::int32_t)kEffectImagesSize ? kEffectImagesSize : kEffectSize;
+		const std::uint8_t* data = StructAt(h, effects, i, size, readable, "tmg_effect");
+		if (data != nullptr) { o.effects.push_back(SkinDraw::ToEffect(ReadEffect(h, data, readable), h.Elements().Source().now)); }
 	}
 	if (h.failed) { return std::nullopt; }
 	return o;
@@ -499,7 +522,28 @@ void LayerBegin(Host& h, std::uint32_t effects, std::int32_t count, std::int32_t
 }
 void LayerEnd(Host& h) {
 	if (!RequireDrawing(h)) { return; }
-	if (!SkinDraw::EndLayer(h.Elements(), false)) { h.Fail(h.lang.Tr("閉じるレイヤーがありません (tmg_layer_begin と対にしてください)")); }
+	if (!SkinDraw::EndLayer(h.Elements(), SkinLayer::Kind::Layer)) { h.Fail(h.lang.Tr("閉じるレイヤーがありません (tmg_layer_begin と対にしてください)")); }
+}
+
+// キャンバスに描き始める (keep: 0 でなければ、前の絵を残したまま。fade: 前の絵が半分に薄まる秒数 (NaN なら薄めない))
+void CanvasBegin(Host& h, std::int32_t handle, std::int32_t keep, double fade) {
+	if (!RequireDrawing(h)) { return; }
+	const ScriptImage* canvas = ImageArg(h, handle);
+	if (canvas == nullptr) { return; }
+	SkinCanvasMode mode;
+	mode.keep = keep != 0;
+	if (!std::isnan(fade)) { mode.fade = fade; }
+	if (std::optional<std::string> problem = SkinDraw::BeginCanvas(h.Elements(), *canvas, mode)) { h.Fail(std::move(*problem)); }
+}
+void CanvasEnd(Host& h) {
+	if (!RequireDrawing(h)) { return; }
+	if (!SkinDraw::EndLayer(h.Elements(), SkinLayer::Kind::Canvas)) { h.Fail(h.lang.Tr("閉じるキャンバスがありません (tmg_canvas_begin と対にしてください)")); }
+}
+void CopyScreen(Host& h, std::int32_t handle) {
+	if (!RequireDrawing(h)) { return; }
+	const ScriptImage* canvas = ImageArg(h, handle);
+	if (canvas == nullptr) { return; }
+	if (std::optional<std::string> problem = SkinDraw::CopyScreen(h.Elements(), *canvas)) { h.Fail(std::move(*problem)); }
 }
 
 // ---- 3D (メッシュ・3D の場面・モデル) ----
@@ -537,7 +581,7 @@ void Begin3D(Host& h, std::uint32_t at, std::int32_t cameraSize, std::uint32_t e
 }
 void End3D(Host& h) {
 	if (!RequireDrawing(h)) { return; }
-	if (!SkinDraw::EndLayer(h.Elements(), true)) { h.Fail(h.lang.Tr("閉じる 3D の場面がありません (tmg_begin_3d と対にしてください)")); }
+	if (!SkinDraw::EndLayer(h.Elements(), SkinLayer::Kind::Scene3D)) { h.Fail(h.lang.Tr("閉じる 3D の場面がありません (tmg_begin_3d と対にしてください)")); }
 }
 
 // tmg_transform: x y z rx ry rz scale_x scale_y scale_z (f64。角度は度)
@@ -1028,6 +1072,8 @@ bool DefineAll(wasmtime::Linker& l) {
 		Define<DrawNotes>(l, t, "tmg_draw_notes") && Define<Clickable>(l, t, "tmg_clickable") &&
 		Define<LoadShader>(l, t, "tmg_load_shader") && Define<Blend>(l, t, "tmg_blend") &&
 		Define<LayerBegin>(l, t, "tmg_layer_begin") && Define<LayerEnd>(l, t, "tmg_layer_end") &&
+		Define<LoadCanvas>(l, t, "tmg_load_canvas") && Define<CanvasBegin>(l, t, "tmg_canvas_begin") &&
+		Define<CanvasEnd>(l, t, "tmg_canvas_end") && Define<CopyScreen>(l, t, "tmg_copy_screen") &&
 		Define<LoadVertexShader>(l, t, "tmg_load_vertex_shader") && Define<LoadModel>(l, t, "tmg_load_model") &&
 		Define<ModelCount>(l, t, "tmg_model_count") && Define<ModelName>(l, t, "tmg_model_name") &&
 		Define<ModelAnimation>(l, t, "tmg_model_animation") && Define<ModelNode>(l, t, "tmg_model_node") &&

@@ -31,7 +31,7 @@ You can also clone it from Visual Studio 2026.
 2. Choose the `Windows Debug` or `Windows Release` configuration in the toolbar.
 3. Select `TaikoManyGimmicks.exe` as the startup item, then press F5 to build and run.
 
-The first build downloads the sources of SDL3 and FreeType and builds them into the executable, so it needs an internet connection. The executable is written to `x64/<Configuration>/` (for example, `x64/Debug/`). The build also copies the `Skins` and `Languages` folders next to it.
+The first build downloads the sources of SDL3, FreeType, RmlUi and other libraries and builds them into the executable, so it needs an internet connection. The executable is written to `x64/<Configuration>/` (for example, `x64/Debug/`). The build also copies the `Skins` and `Languages` folders next to it.
 
 ### Build the Current Version (Linux)
 Install the requirements (Ubuntu / Debian):
@@ -47,7 +47,7 @@ cmake --preset linux-release
 cmake --build --preset linux-release -j
 ```
 
-The first build downloads the source of SDL3 and builds it into the executable. The executable is written to `x64/Release/TaikoManyGimmicks`. To draw Japanese text, the game needs a Japanese font: it uses one that fontconfig finds (such as `fonts-noto-cjk`), or the font file named by the `TMG_FONT` environment variable.
+The first build downloads the sources of SDL3, RmlUi and other libraries and builds them into the executable. The executable is written to `x64/Release/TaikoManyGimmicks`. To draw Japanese text, the game needs a Japanese font: it uses one that fontconfig finds (such as `fonts-noto-cjk`), or the font file named by the `TMG_FONT` environment variable.
 
 ### Build the Legacy Version (Windows)
 1. Open `TaikoManyGimmicks.slnx` in Visual Studio 2026.
@@ -72,5 +72,6 @@ The current version does not use DxLib. On both Windows and Linux, it uses its o
 
 - SDL3 (window, input, audio, and drawing through SDL_GPU: Direct3D 12 or Vulkan on Windows, Vulkan on Linux). CMake downloads and builds it.
 - FreeType (text). On Windows, CMake downloads and builds it. On Linux, the system package is used.
+- RmlUi (look and text input of the settings screen and the chart editor). CMake downloads and builds it.
 - nlohmann::json (settings file), stb_image, stb_vorbis, dr_wav, dr_mp3, dr_flac, cgltf and ufbx (3D models for skins). These single-file libraries are included in `third_party/`.
 - math_expr (chart formulas) in `math_expr_jit_cpp/`.

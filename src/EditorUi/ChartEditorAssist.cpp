@@ -11,9 +11,7 @@
 #include "Editor/ChartHighlight.h"
 #include "Editor/CommandHelp.h"
 #include "Editor/EditorKeys.h"
-#include <imgui.h>
-#include <imgui_internal.h>
-#include <TextEditor.h>
+#include "Gui/TextEditor.h"
 
 #include <algorithm>
 #include <cctype>
@@ -106,11 +104,9 @@ const std::vector<ChartEditor::CompletionItem>& ChartEditor::DefinedNamesOf(cons
 	definedNames_.version = doc.editVersion;
 	definedNames_.items.clear();
 	const Localization& lang = ctx_.lang;
-	std::string line;
 	const int count = doc.text->GetTotalLines();
 	for (int i = 0; i < count; ++i) {
-		doc.text->GetLineTextInto(i, line);
-		const std::string trimmed = Text::Trim(line);
+		const std::string trimmed = Text::Trim(doc.text->GetLineText(i));
 		const bool variable = trimmed.starts_with("#VARIABLE(");
 		if (!variable && !trimmed.starts_with("#FUNCTION(")) { continue; }
 		const size_t open = trimmed.find('(');
@@ -148,20 +144,20 @@ const std::vector<ChartEditor::CompletionItem>& ChartEditor::DefinedNamesOf(cons
 void ChartEditor::UpdateCompletion(Document& doc) {
 	CompletionState& c = completion_;
 	const bool tmg = IsTmgDocument(doc.path);
-	const TextEditor::Coordinates cursor = doc.text->GetCursorPosition();
-	const std::string line = doc.text->GetLineText(cursor.mLine);
+	const gui::TextPos cursor = doc.text->GetCursorPosition();
+	const std::string line = doc.text->GetLineText(cursor.line);
 	const int tab = doc.text->GetTabSize();
-	const WordAt at = FindWord(line, EditorUi::IndexOfColumn(line, cursor.mColumn, tab), tmg);
+	const WordAt at = FindWord(line, EditorUi::IndexOfColumn(line, cursor.column, tab), tmg);
 	// 出さない: 命令・式の場所でない。式は、名前を書き始めるまで (Ctrl+Space なら空でも)
 	if (at.context == Context::None || doc.text->HasSelection() || (at.context == Context::Expression && at.word.empty() && !c.requested)) {
 		c.open = false;
 		return;
 	}
 	const int startColumn = EditorUi::ColumnOfIndex(line, at.start, tab);
-	if (c.open && c.doc == &doc && c.line == cursor.mLine && c.startColumn == startColumn && c.word == at.word) { return; } // (変わっていない)
+	if (c.open && c.doc == &doc && c.line == cursor.line && c.startColumn == startColumn && c.word == at.word) { return; } // (変わっていない)
 	const std::string previous = c.open && !c.items.empty() ? c.items[(size_t)std::clamp(c.selected, 0, (int)c.items.size() - 1)].label : std::string();
 	c.doc = &doc;
-	c.line = cursor.mLine;
+	c.line = cursor.line;
 	c.startColumn = startColumn;
 	c.word = at.word;
 	c.items.clear();
@@ -226,49 +222,34 @@ void ChartEditor::AcceptCompletion(Document& doc) {
 	CompletionState& c = completion_;
 	if (!c.open || c.items.empty()) { return; }
 	const CompletionItem& item = c.items[(size_t)std::clamp(c.selected, 0, (int)c.items.size() - 1)];
-	const TextEditor::Coordinates cursor = doc.text->GetCursorPosition();
-	doc.text->ReplaceRange(TextEditor::Coordinates(c.line, c.startColumn), cursor, item.insert);
+	const gui::TextPos cursor = doc.text->GetCursorPosition();
+	doc.text->ReplaceRange(gui::TextPos(c.line, c.startColumn), cursor, item.insert);
 	AfterProgrammaticEdit(doc);
 	c.open = false;
 }
 
 void ChartEditor::CompletionBeforeRender(Document& doc, bool focused) {
 	CompletionState& c = completion_;
-	if (c.refocus) {
-		// (マウスで候補を選んだ: テキストに入力を戻す。次の Begin (テキストの子のウィンドウ) に効く)
-		c.refocus = false;
-		ImGui::SetNextWindowFocus();
-	}
 	if (!focused || !ChartFormatOf(Encoding::ToPath(doc.path)).has_value()) { return; }
-	const ImGuiID owner = ImGui::GetID("##completion");
-	// キーを受け取って、テキストエディターには渡さない (このフレームだけ)
-	auto take = [owner](ImGuiKey key) {
-		if (!ImGui::IsKeyPressed(key)) { return false; }
-		ImGui::SetKeyOwner(key, owner, ImGuiInputFlags_LockThisFrame);
-		return true;
-	};
-	ImGuiIO& io = ImGui::GetIO();
-	if (keys_->Pressed(EditorKey::Complete)) {
+	if (keys_->Pressed(*ui_, EditorKey::Complete)) {
 		c.requested = true;
-		// (キーをテキストに渡さない。Ctrl+Space で入る空白も入れない)
-		for (const ImGuiKeyChord chord : keys_->Chords(EditorKey::Complete)) {
-			const auto key = (ImGuiKey)(chord & ~ImGuiMod_Mask_);
-			ImGui::SetKeyOwner(key, owner, ImGuiInputFlags_LockThisFrame);
-			if (key != ImGuiKey_Space || !ImGui::IsKeyPressed(key)) { continue; }
-			for (int i = io.InputQueueCharacters.Size; i-- > 0;) {
-				if (io.InputQueueCharacters[i] == ' ') { io.InputQueueCharacters.erase(io.InputQueueCharacters.Data + i); }
-			}
-		}
+		for (const gui::KeyChord chord : keys_->Chords(EditorKey::Complete)) { ui_->EatKey(gui::KeyOf(chord)); } // (テキストには渡さない)
 		return;
 	}
+	// キーを受け取って、テキストエディターには渡さない (このフレームだけ)
+	auto take = [this](gui::Key key) {
+		if (!ui_->IsKeyPressed(key)) { return false; }
+		ui_->EatKey(key);
+		return true;
+	};
 	if (!c.open || c.doc != &doc || c.items.empty()) { return; }
 	const int count = (int)c.items.size();
-	if (take(ImGuiKey_DownArrow)) { c.selected = (c.selected + 1) % count; c.scrollToSelected = true; }
-	else if (take(ImGuiKey_UpArrow)) { c.selected = (c.selected + count - 1) % count; c.scrollToSelected = true; }
-	else if (take(ImGuiKey_PageDown)) { c.selected = (std::min)(count - 1, c.selected + kShownRows); c.scrollToSelected = true; }
-	else if (take(ImGuiKey_PageUp)) { c.selected = (std::max)(0, c.selected - kShownRows); c.scrollToSelected = true; }
-	else if (take(ImGuiKey_Enter) || take(ImGuiKey_KeypadEnter) || take(ImGuiKey_Tab)) { AcceptCompletion(doc); }
-	else if (take(ImGuiKey_Escape)) { c.open = false; }
+	if (take(gui::Key::DownArrow)) { c.selected = (c.selected + 1) % count; c.scrollToSelected = true; }
+	else if (take(gui::Key::UpArrow)) { c.selected = (c.selected + count - 1) % count; c.scrollToSelected = true; }
+	else if (take(gui::Key::PageDown)) { c.selected = (std::min)(count - 1, c.selected + kShownRows); c.scrollToSelected = true; }
+	else if (take(gui::Key::PageUp)) { c.selected = (std::max)(0, c.selected - kShownRows); c.scrollToSelected = true; }
+	else if (take(gui::Key::Enter) || take(gui::Key::KeypadEnter) || take(gui::Key::Tab)) { AcceptCompletion(doc); }
+	else if (take(gui::Key::Escape)) { c.open = false; }
 }
 
 void ChartEditor::CompletionAfterRender(Document& doc, bool focused) {
@@ -281,14 +262,14 @@ void ChartEditor::CompletionAfterRender(Document& doc, bool focused) {
 		return;
 	}
 	// 入力したら候補を作る (消したときは、出していれば作り直すだけ)。カーソルを動かしたら、出していれば作り直す (語の外なら閉じる)
-	const bool erased = ImGui::IsKeyPressed(ImGuiKey_Backspace) || ImGui::IsKeyPressed(ImGuiKey_Delete);
-	if (doc.text->HasBoxSelection()) { c.open = false; } // (矩形に入力しているときは出さない)
+	const bool erased = ui_->IsKeyPressed(gui::Key::Backspace) || ui_->IsKeyPressed(gui::Key::Delete);
+	if (doc.text->HasManyCursors()) { c.open = false; } // (いくつものカーソルで入力しているときは出さない)
 	else if (c.requested || (doc.text->IsTextChanged() && (!erased || c.open)) || (c.open && c.doc == &doc)) {
 		if (!c.open && !c.requested) {
 			// (今入れた文字が語の文字か '#' のときだけ、新しく出す)
-			const TextEditor::Coordinates cursor = doc.text->GetCursorPosition();
-			const std::string line = doc.text->GetLineText(cursor.mLine);
-			const size_t index = EditorUi::IndexOfColumn(line, cursor.mColumn, doc.text->GetTabSize());
+			const gui::TextPos cursor = doc.text->GetCursorPosition();
+			const std::string line = doc.text->GetLineText(cursor.line);
+			const size_t index = EditorUi::IndexOfColumn(line, cursor.column, doc.text->GetTabSize());
 			const char last = index > 0 ? line[index - 1] : 0;
 			if (IsWordChar(last) || last == '#') { UpdateCompletion(doc); }
 		}
@@ -302,55 +283,50 @@ void ChartEditor::CompletionAfterRender(Document& doc, bool focused) {
 
 	// 候補の窓 (カーソルの下。下に入らなければ上)
 	const float lineHeight = doc.text->GetLineHeight();
-	const ImVec2 caret = doc.text->GetCursorScreenPosition();
-	const ImGuiStyle& style = ImGui::GetStyle();
-	const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
-	const float height = (std::min)((int)c.items.size(), kShownRows) * rowHeight + style.WindowPadding.y * 2;
-	const ImGuiViewport* viewport = ImGui::GetWindowViewport();
+	const gui::Vec2 caret = doc.text->GetCursorScreenPosition();
+	const gui::Metrics& style = ui_->Style();
+	const float rowHeight = ui_->LineStep();
+	const float height = (std::min)((int)c.items.size(), kShownRows) * rowHeight + style.windowPadding.y * 2;
 	float y = caret.y + lineHeight;
-	if (y + height > viewport->WorkPos.y + viewport->WorkSize.y) { y = caret.y - height; }
-	ImGui::SetNextWindowPos(ImVec2(caret.x, y));
-	ImGui::SetNextWindowSize(ImVec2(0, height));
-	const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-		ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
-	if (ImGui::Begin("##completion", nullptr, flags)) {
-		ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+	if (y + height > ui_->Work().max.y) { y = caret.y - height; }
+	ui_->NextWindowPos({ caret.x, y });
+	ui_->NextWindowSize({ 0, height });
+	if (ui_->Begin("##completion", nullptr, gui::WindowNoTitle | gui::WindowNoResize | gui::WindowNoMove | gui::WindowNoSave | gui::WindowNoFocus)) {
+		ui_->RaiseWindow();
 		// (名前の欄の幅をそろえる)
 		float labelWidth = 0;
-		for (const CompletionItem& item : c.items) { labelWidth = (std::max)(labelWidth, ImGui::CalcTextSize(item.label.c_str()).x); }
+		for (const CompletionItem& item : c.items) { labelWidth = (std::max)(labelWidth, ui_->TextSize(item.label).x); }
 		for (int i = 0; i < (int)c.items.size(); ++i) {
 			const CompletionItem& item = c.items[(size_t)i];
-			ImGui::PushID(i);
-			if (ImGui::Selectable("##item", i == c.selected, ImGuiSelectableFlags_AllowOverlap)) {
+			ui_->PushID(i);
+			if (ui_->Selectable("##item", i == c.selected)) {
 				c.selected = i;
 				AcceptCompletion(doc);
-				c.refocus = true;
 			}
-			if (i == c.selected && c.scrollToSelected) { ImGui::SetScrollHereY(); }
-			ImGui::SameLine(style.WindowPadding.x);
-			ImGui::TextUnformatted(item.label.c_str());
+			if (i == c.selected && c.scrollToSelected) { ui_->ScrollHere(); }
+			ui_->SameLine(style.windowPadding.x);
+			ui_->Text(item.label);
 			if (!item.detail.empty()) {
-				ImGui::SameLine(style.WindowPadding.x + labelWidth + style.ItemSpacing.x * 3);
-				ImGui::TextDisabled("%s", item.detail.c_str());
+				ui_->SameLine(style.windowPadding.x + labelWidth + style.itemSpacing.x * 3);
+				ui_->TextDisabled(item.detail);
 			}
-			ImGui::PopID();
+			ui_->PopID();
 		}
 		c.scrollToSelected = false;
 	}
-	ImGui::End();
-	ImGui::PopStyleColor();
+	ui_->End();
 }
 
 void ChartEditor::DrawCommandHelp(Document& doc) {
-	TextEditor::Coordinates at;
-	if (!doc.text->GetHoveredCoordinates(at)) {
+	const std::optional<gui::TextPos>& hovered = doc.text->GetHovered();
+	if (!hovered) {
 		hoverHelp_.key.clear();
 		return;
 	}
+	const gui::TextPos at = *hovered;
 	// 行の頭の命令の名前の上か
-	const std::string line = doc.text->GetLineText(at.mLine);
-	const size_t index = EditorUi::IndexOfColumn(line, at.mColumn, doc.text->GetTabSize());
+	const std::string line = doc.text->GetLineText(at.line);
+	const size_t index = EditorUi::IndexOfColumn(line, at.column, doc.text->GetTabSize());
 	size_t first = 0;
 	while (first < line.size() && (line[first] == ' ' || line[first] == '\t')) { ++first; }
 	size_t end = first + 1;
@@ -360,22 +336,22 @@ void ChartEditor::DrawCommandHelp(Document& doc) {
 		hoverHelp_.key.clear();
 		return;
 	}
-	const std::string key = doc.path + "#" + std::to_string(at.mLine) + help->name;
+	const std::string key = doc.path + "#" + std::to_string(at.line) + help->name;
 	if (key != hoverHelp_.key) {
 		hoverHelp_.key = key;
-		hoverHelp_.since = ImGui::GetTime();
+		hoverHelp_.since = ui_->Time();
 	}
-	if (ImGui::GetTime() - hoverHelp_.since < kHelpDelay) { return; }
+	if (ui_->Time() - hoverHelp_.since < kHelpDelay) { return; }
 	const Localization& lang = ctx_.lang;
 	const bool tmg = IsTmgDocument(doc.path);
-	ImGui::BeginTooltip();
-	ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32);
-	ImGui::TextUnformatted(lang.Tr(tmg || help->tja == nullptr ? help->tmg : help->tja).c_str());
-	ImGui::Separator();
-	ImGui::TextWrapped("%s", lang.Tr(help->text).c_str());
-	if (!tmg && help->tja == nullptr) { ImGui::TextDisabled("%s", lang.Tr("(.tmg の命令です。TJA では使えません)").c_str()); }
-	ImGui::PopTextWrapPos();
-	ImGui::EndTooltip();
+	ui_->BeginTooltip();
+	ui_->PushWrap(ui_->FontSize() * 32);
+	ui_->Text(lang.Tr(tmg || help->tja == nullptr ? help->tmg : help->tja));
+	ui_->Separator();
+	ui_->TextWrapped(lang.Tr(help->text));
+	if (!tmg && help->tja == nullptr) { ui_->TextDisabled(lang.Tr("(.tmg の命令です。TJA では使えません)")); }
+	ui_->PopWrap();
+	ui_->EndTooltip();
 }
 
 } // namespace tmg

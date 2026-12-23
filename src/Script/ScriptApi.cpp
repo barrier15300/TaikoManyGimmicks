@@ -309,6 +309,20 @@ void ReadParams(const sol::stack_object& value, std::array<float, gfx::kEffectPa
 	}
 }
 
+// images = { res.a, … }: シェーダーに渡す、ほかの画像
+void ReadImages(const sol::stack_object& value, std::array<const ScriptImage*, gfx::kEffectImages>& images) {
+	lua_State* L = value.lua_state();
+	const lua_Integer count = value.get_type() == sol::type::table ? Length(value) : -1;
+	bool valid = count >= 0 && count <= (lua_Integer)images.size();
+	for (lua_Integer i = 1; valid && i <= count; ++i) {
+		sol::stack::raw_get_field(L, i, value.stack_index());
+		images[(size_t)i - 1] = Handle<ScriptImage>::Test(sol::stack_object(L, -1));
+		lua_pop(L, 1);
+		valid = images[(size_t)i - 1] != nullptr;
+	}
+	if (!valid) { Error(L, Lang(L).Format("images には、load で読んだ画像かキャンバスを {{ res.a, res.b }} のように {0} 枚まで並べてください", (int)images.size())); }
+}
+
 // エフェクト 1 つの値 (名前は key)
 void SetEffectValue(SkinEffect& effect, std::string_view key, const sol::stack_object& value) {
 	lua_State* L = value.lua_state();
@@ -325,6 +339,7 @@ void SetEffectValue(SkinEffect& effect, std::string_view key, const sol::stack_o
 		if (effect.shader == nullptr) { Error(L, Lang(L).Tr("shader には、load に { shader = \"…\" } と書いて読んだものを渡してください")); }
 	}
 	else if (key == "params") { ReadParams(value, effect.params); }
+	else if (key == "images") { ReadImages(value, effect.images); }
 }
 
 // effects = { { "glow", strength = 2 }, { "shadow" }, … } を読む
@@ -519,7 +534,7 @@ void GfxClip(Drawing d, sol::stack_object first) {
 
 // ---- 重ね方・レイヤー ----
 
-// gfx.blend(重ね方): 以後の重ね方 ("normal"・"add"・"subtract"・"multiply"・"screen"・"lighten"・"darken")
+// gfx.blend(重ね方): 以後の重ね方 (SkinDraw::BlendNames)
 void GfxBlend(Drawing, sol::stack_object name) { SkinDraw::SetBlend(BlendOf(name)); }
 
 // レイヤーを開く (描き方の表は省いてよい)
@@ -532,23 +547,54 @@ void BeginLayer(const Drawing& d, const OptTable& options) {
 // gfx.begin_layer([{ effects = { … }, blend = "add", alpha = 128 }]) … gfx.end_layer(): 間に描いたものにエフェクトをかけてから重ねる
 void GfxBeginLayer(Drawing d, OptTable options) { BeginLayer(d, options); }
 void GfxEndLayer(Drawing d) {
-	if (!SkinDraw::EndLayer(*d.elements, false)) { Error(d.L, Lang(d.L).Tr("閉じるレイヤーがありません (gfx.begin_layer と対にしてください)")); }
+	if (!SkinDraw::EndLayer(*d.elements, SkinLayer::Kind::Layer)) { Error(d.L, Lang(d.L).Tr("閉じるレイヤーがありません (gfx.begin_layer と対にしてください)")); }
 }
 
-// gfx.layer([描き方の表,] 関数) と gfx.scene_3d([開き方の表,] 関数): 開いて関数を呼び、閉じる (begin・end で挟むのと同じ)。
-// begin: 表 (無ければ無し) で開く関数
+// gfx.layer([描き方の表,] 関数)・gfx.scene_3d([開き方の表,] 関数)・gfx.canvas(キャンバス, [開き方の表,] 関数): 開いて関数を呼び、閉じる
+// (begin・end で挟むのと同じ)。first: 表か関数の、引数の番号。begin: 表 (無ければ無し) で開く関数
 template<class Begin>
-void WithLayer(const Drawing& d, const sol::stack_object& first, Begin&& begin) {
-	const int function = first.get_type() == sol::type::function ? 1 : 2;
+void WithLayer(const Drawing& d, int first, Begin&& begin) {
+	const bool hasOptions = sol::type_of(d.L, first) != sol::type::function;
+	const int function = hasOptions ? first + 1 : first;
 	luaL_checktype(d.L, function, LUA_TFUNCTION);
 	const size_t depth = d.elements->Layers().size();
-	begin(function == 2 ? OptTable::Read(d.L, 1) : OptTable{});
+	begin(hasOptions ? OptTable::Read(d.L, first) : OptTable{});
 	sol::stack_unsafe_function(d.L, function).call<void>();
 	// (関数の中で閉じ忘れたレイヤーも閉じる。関数がエラーになったときは、要素の draw の後に閉じる)
 	while (d.elements->Layers().size() > depth && SkinDraw::EndLayer(*d.elements)) {}
 }
-void GfxLayer(Drawing d, sol::stack_object first) {
-	WithLayer(d, first, [&](const OptTable& options) { BeginLayer(d, options); });
+void GfxLayer(Drawing d) {
+	WithLayer(d, 1, [&](const OptTable& options) { BeginLayer(d, options); });
+}
+
+// ---- キャンバス ----
+
+// キャンバスに描き始める (開き方の表は省いてよい)
+void BeginCanvas(const Drawing& d, const ScriptImage& canvas, const OptTable& options) {
+	SkinCanvasMode mode;
+	Options o;
+	o.Read(options, "keep fade", [&](std::string_view key, const sol::stack_object& value) {
+		if (key == "keep") { mode.keep = Truthy(value); }
+		else { mode.fade = NumberOf(value, key); }
+		return true;
+	});
+	if (const std::optional<std::string> problem = SkinDraw::BeginCanvas(*d.elements, canvas, mode)) { Error(d.L, *problem); }
+}
+
+// gfx.begin_canvas(キャンバス [, { keep = true, fade = 秒 }]) … gfx.end_canvas(): 間に描いたものを、画面の代わりにキャンバスに描く
+void GfxBeginCanvas(Drawing d, Handle<ScriptImage> canvas, OptTable options) { BeginCanvas(d, *canvas, options); }
+void GfxEndCanvas(Drawing d) {
+	if (!SkinDraw::EndLayer(*d.elements, SkinLayer::Kind::Canvas)) { Error(d.L, Lang(d.L).Tr("閉じるキャンバスがありません (gfx.begin_canvas と対にしてください)")); }
+}
+
+// gfx.canvas(キャンバス, [開き方の表,] 関数): 関数の中で描いたものをキャンバスに描く (begin_canvas・end_canvas で挟むのと同じ)
+void GfxCanvas(Drawing d, Handle<ScriptImage> canvas) {
+	WithLayer(d, 2, [&](const OptTable& options) { BeginCanvas(d, *canvas, options); });
+}
+
+// gfx.copy_screen(キャンバス): 今までに画面に描いたものを、キャンバスに写す
+void GfxCopyScreen(Drawing d, Handle<ScriptImage> canvas) {
+	if (const std::optional<std::string> problem = SkinDraw::CopyScreen(*d.elements, *canvas)) { Error(d.L, *problem); }
 }
 
 // ---- 3D・メッシュ・モデル ----
@@ -726,12 +772,12 @@ void Begin3D(const Drawing& d, const OptTable& options) {
 // gfx.begin_3d([{ x, y, z, look_x, look_y, look_z, fov, near, far, roll, ortho, light, effects, blend, alpha }]) … gfx.end_3d(): 間に描いたものを 3D の場面にする
 void GfxBegin3D(Drawing d, OptTable options) { Begin3D(d, options); }
 void GfxEnd3D(Drawing d) {
-	if (!SkinDraw::EndLayer(*d.elements, true)) { Error(d.L, Lang(d.L).Tr("閉じる 3D の場面がありません (gfx.begin_3d と対にしてください)")); }
+	if (!SkinDraw::EndLayer(*d.elements, SkinLayer::Kind::Scene3D)) { Error(d.L, Lang(d.L).Tr("閉じる 3D の場面がありません (gfx.begin_3d と対にしてください)")); }
 }
 
 // gfx.scene_3d([開き方の表,] 関数): 関数の中で描いたものを 3D の場面にする (begin_3d・end_3d で挟むのと同じ)
-void GfxScene3D(Drawing d, sol::stack_object first) {
-	WithLayer(d, first, [&](const OptTable& options) { Begin3D(d, options); });
+void GfxScene3D(Drawing d) {
+	WithLayer(d, 1, [&](const OptTable& options) { Begin3D(d, options); });
 }
 
 // animation = 名前か番号 (1 から) を、アニメーションの番号 (0 から) にする
@@ -1028,6 +1074,13 @@ public:
 			CheckKeys("image dx dy width height");
 			PushImage(String("image"), OptNumber("width"), OptNumber("height"), (int)Number("dx", 1), (int)Number("dy", 1));
 		}
+		else if (Has("canvas")) {
+			CheckKeys("canvas width height");
+			std::string error;
+			const ScriptImage* canvas = SkinDraw::LoadCanvas(Elements(L_), String("canvas"), OptNumber("width"), OptNumber("height"), error);
+			if (canvas == nullptr) { Fail(error); }
+			sol::stack::push(L_, Handle<ScriptImage>{ canvas });
+		}
 		else if (Has("font") || Has("name")) {
 			CheckKeys("font name size thick edge space");
 			const std::string file = Has("font") ? String("font") : std::string();
@@ -1073,7 +1126,7 @@ public:
 			if (!sound->loaded) { Problem(Lang(L_).Format("音「{0}」を読めませんでした", file)); }
 			sol::stack::push(L_, Handle<ScriptSound>{ sound });
 		}
-		else { Fail(Lang(L_).Tr("image・font・name・shader・vertex_shader・model・sound のどれかが要ります")); }
+		else { Fail(Lang(L_).Tr("image・canvas・font・name・shader・vertex_shader・model・sound のどれかが要ります")); }
 	}
 
 private:
@@ -1148,6 +1201,7 @@ int ScriptApi::Open(lua_State* L) {
 		"rgb", &GfxRgb, "text", &GfxText, "rect", &GfxRect, "line", &GfxLine, "circle", &GfxCircle,
 		"bright", &GfxBright, "add_color", &GfxAddColor, "clip", &GfxClip, "notes", &GfxNotes,
 		"blend", &GfxBlend, "begin_layer", &GfxBeginLayer, "end_layer", &GfxEndLayer, "layer", &GfxLayer,
+		"canvas", &GfxCanvas, "begin_canvas", &GfxBeginCanvas, "end_canvas", &GfxEndCanvas, "copy_screen", &GfxCopyScreen,
 		"mesh", &GfxMesh, "begin_3d", &GfxBegin3D, "end_3d", &GfxEnd3D, "scene_3d", &GfxScene3D);
 
 	lua.set_function("require", &Require);

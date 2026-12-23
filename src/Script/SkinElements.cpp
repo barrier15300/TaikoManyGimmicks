@@ -63,6 +63,7 @@ void SkinElements::Load(bool quiet) {
 }
 
 void SkinElements::LoadScreen(SkinScreen id, std::vector<std::string>& problems) {
+	currentScreen_ = id;
 	const auto& names = ctx_.skin.Elems(id);
 	if (!names) {
 		// (一時停止の画面は書かなくてよい: 本体が描く)
@@ -244,6 +245,7 @@ void SkinElements::BeginFrame(SkinScreen id) {
 		overlayNow_ = source.now;
 		source_ = source;
 		if (shown) {
+			resources_->ClearCanvases(id, false);
 			for (Element& element : screen) { CallStart(element); }
 		}
 		for (Element& element : screen) { CallUpdate(element); }
@@ -274,6 +276,8 @@ void SkinElements::BeginFrame(SkinScreen id) {
 	source_ = source;
 
 	if (entered) {
+		// (録画の書き出しでは、前に何を描いていたかで絵が変わらないように、ほかの画面と共通のキャンバスも消す)
+		resources_->ClearCanvases(id, IsExporting());
 		// 乱数の並びを譜面の種から決める (同じ演奏データの書き出しで、同じ絵になるように)
 		const long long seed = id == SkinScreen::Playing ? (long long)ctx_.session.chart.ParseSeed : sys::NowNs();
 		if (state_ != nullptr) {
@@ -304,6 +308,7 @@ void SkinElements::Draw(SkinScreen id, const ScreenView& view) {
 		return;
 	}
 	view_ = &view;
+	currentScreen_ = id;
 	BeginFrame(id);
 	RefreshHidden();
 	for (Element& element : screen) {
@@ -314,7 +319,7 @@ void SkinElements::Draw(SkinScreen id, const ScreenView& view) {
 		drawing_ = true;
 		CallDraw(element);
 		drawing_ = false;
-		// (閉じていないレイヤー (end_layer を忘れた・途中でエラーになった) は、ここで閉じる)
+		// (閉じていないレイヤー・キャンバス (end_layer を忘れた・途中でエラーになった) は、ここで閉じる)
 		while (SkinDraw::EndLayer(*this)) {}
 	}
 	view_ = nullptr;
@@ -340,9 +345,11 @@ void SkinElements::DrawNotes(const NoteLook& look) {
 	view_->drawNotes(look);
 }
 
+bool SkinElements::IsExporting() const { return ctx_.skin.SeLogOf() != nullptr; }
+
 bool SkinElements::SetMouse(double x, double y) {
 	// (録画の書き出し中は、遊ぶ人のマウスを動かさない)
-	if (ctx_.skin.SeLogOf() != nullptr || !input::SetMousePosition(x, y)) { return false; }
+	if (IsExporting() || !input::SetMousePosition(x, y)) { return false; }
 	ctx_.mouse.RefreshPosition(); // (この後の game.mouse_x・mouse_y が、動かした位置になるように)
 	return true;
 }

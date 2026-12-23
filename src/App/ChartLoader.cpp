@@ -132,13 +132,15 @@ void ChartLoader::LaunchParse(const std::string& path, bool fromDrag, std::optio
 	// 演奏データを書き出すために読み直すときは、演奏したときと同じ種で読む (RandomRate などが同じ結果になる)
 	job_.seed = seed.value_or((unsigned int)sys::Random(INT32_MAX));
 	job_.progress = &progress_;
-	sys::Log("chart: load " + path + " (course " + std::to_string(job_.course) + ")");
+	// 再現環境: genre.ini のもの (無ければ設定のもの)。演奏データを書き出すために読み直すときは、演奏したときのもの (設定に入っている)
+	const GameEnvironment environment = ctx_.record.OverridesSettings() ? ctx_.config.EnvironmentMode : ChartSetup::EnvironmentFor(ctx_.config, path);
+	sys::Log("chart: load " + path + " (course " + std::to_string(job_.course) + (isTja ? std::string(", environment ") + GameConfig::EnvironmentName(environment) : std::string()) + ")");
 	// 譜面が決めたスキン (SKIN:) に切り替える (無ければ設定のスキン)。読み込みのスレッドがスキンの寸法を読むので、その前に
 	std::string skinProblem;
 	ctx_.chartSkin = SkinLoading::OfChart(ctx_, path, skinProblem);
 	if (ctx_.skin.FolderName() != SkinLoading::Wanted(ctx_)) { SkinLoading::Load(ctx_, SkinLoading::Wanted(ctx_), false); }
 	if (!skinProblem.empty()) { sys::PostNotice(skinProblem, "Skin", sys::MessageKind::Warning); }
-	job_.options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin);
+	job_.options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, environment);
 	progress_.Begin(LoadProgress::Stage::ReadingFiles);
 	work_.Reset();
 

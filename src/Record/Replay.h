@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Platform.h"
+#include "Chart/GameEnvironment.h"
 #include "Config/KeyConfig.h"
 
 namespace tmg {
@@ -75,8 +76,8 @@ public:
 	static bool IsSettingName(std::string_view name) {
 		return std::any_of(SettingNames.begin(), SettingNames.end(), [&](const char* known) { return name == known; });
 	}
-	// config から SettingNames の値を読む
-	static std::vector<std::pair<std::string, std::string>> SettingsOf(const GameConfig& config);
+	// config から SettingNames の値を読む。EnvironmentMode は、譜面を読んだときの再現環境 environment にする (genre.ini で、設定と違うことがあるため)
+	static std::vector<std::pair<std::string, std::string>> SettingsOf(const GameConfig& config, GameEnvironment environment);
 	// ファイルの指紋 (読めなければ空)
 	static std::string HashOf(const std::string& path);
 

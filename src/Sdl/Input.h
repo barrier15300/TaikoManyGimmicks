@@ -45,8 +45,6 @@ namespace input {
 
 // 今押されているキー (キーコードの位置が 1)
 void KeyboardState(std::array<char, Key::Count>& state);
-// 押されているキーの 1 つ (無ければ Key::None)
-int FirstPressedKey();
 // キーの名前 (表示用。今のキーボードの配列で、そのキーで入力される文字など)
 std::string KeyName(int key);
 
@@ -97,7 +95,7 @@ public:
 	// (x, y) に入力中の文字列・変換中の文字・カーソルを描く。font が無ければ既定のフォント (高さ 16 px)。height: 文字の高さ (カーソルと下線)
 	void Draw(int x, int y, const Font* font = nullptr, int height = 16) const;
 
-	// どれかの入力欄が有効か
+	// どれかの入力欄 (UI の文書 (UiView) のものも) が有効か
 	static bool AnyActive();
 
 private:

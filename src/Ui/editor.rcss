@@ -1,0 +1,157 @@
+/* 譜面エディターの部品の見た目。
+   部品 (<part>) はどれも src/Gui が置き、ここでは色・枠・角丸・アイコン・変わり方だけを決める (位置・大きさ・余白は効かない。余白は src/Gui/GuiTypes.h の Metrics)。
+   クラスは部品の種類。:hover マウスが上・:active 押している・:checked 選んでいる (入れている・開いている)・:focus 使っているウィンドウ (欄は入力中)・:disabled 使えない。
+   長さは px (部品の文字の大きさは、エディターの設定で決まる) */
+
+body {
+	/* 色 */
+	--back: #1e1e1e;      /* いちばん奥・枠の間 */
+	--panel: #252526;     /* パネル */
+	--chrome: #2d2d30;    /* 見出し・メニュー・タブの帯 */
+	--popup: #1f1f21;     /* メニュー・説明 */
+	--face: #333337;      /* ボタン・欄 */
+	--hover: #3e3e42;
+	--line: #3f3f46;      /* 枠・区切り */
+	--edge: #5a5a62;      /* 欄の枠 (マウスを乗せたとき) */
+	--text: #f1f1f1;
+	--soft: #c8c8cc;
+	--dim: #8c8c92;       /* 補足の文字 */
+	--accent: #007acc;
+	--accent-light: #1c97ea;
+
+	display: block;
+	width: 100%;
+	height: 100%;
+	font-family: editor;
+	color: var(--text);
+	background-color: var(--back);
+	pointer-events: none;
+}
+
+div { display: block; }
+#root { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+
+/* z-index: 重なりの順は、置いた順 (後のものが手前)。0 と書いておかないと、出たばかりの部品が、先にある部品の後ろに回る
+   (RmlUi は、マウスの下を調べるときに、スタイルが決まる前の部品も並べる。z-index が決まったときだけ、並べ直す) */
+part, canvas, .typing { position: absolute; z-index: 0; }
+part, canvas { pointer-events: none; }
+part:disabled { opacity: 0.45; }
+
+/* 中身の入れ物 (はみ出した所を切る) */
+.view { overflow: hidden; clip: always; }
+
+/* ---- ウィンドウ ---- */
+.panel { background-color: var(--panel); }
+.window, .float { background-color: var(--panel); border: 1px var(--line); border-radius: 4px; }
+.window:focus, .float:focus { border-color: var(--accent); }
+.float { background-color: var(--chrome); }
+.popup, .tooltip { background-color: var(--popup); border: 1px var(--line); border-radius: 4px; }
+.tooltip { border-color: var(--edge); }
+.child.framed { border: 1px var(--line); border-radius: 3px; }
+.backdrop { background-color: #00000073; }
+.title { background-color: var(--chrome); border-radius: 3px 3px 0 0; color: var(--soft); transition: background-color 0.1s; }
+.title:focus { background-color: var(--accent); color: #ffffff; }
+.title-close, .tab-close { border-radius: 3px; decorator: icon(close 2); color: var(--soft); }
+.title-close { border-radius: 0 3px 0 0; }
+.title-close:hover, .tab-close:hover { background-color: #ffffff30; color: #ffffff; }
+.title-close:active, .tab-close:active { background-color: #ffffff50; }
+
+.scroll { background-color: #2a2a2d; }
+.thumb { background-color: #5c5c62; border-radius: 4px; transition: background-color 0.1s; }
+.thumb:hover { background-color: #85858c; }
+.thumb:active { background-color: #b4b4ba; }
+
+/* ---- 並べ方 ---- */
+.dock { background-color: var(--back); }
+.dockbar { background-color: var(--chrome); border-bottom: 2px var(--line); }
+.dockbar:focus { border-bottom-color: var(--accent); }
+.tabbar { background-color: var(--accent); }
+.tab { border-radius: 3px 3px 0 0; color: var(--soft); transition: background-color 0.08s; }
+.tab:hover { background-color: var(--hover); color: var(--text); }
+.tab:checked { background-color: var(--line); color: var(--text); }
+.tab:checked:focus { background-color: var(--accent); color: #ffffff; }
+.tab-dot { decorator: icon(dot 9); color: var(--soft); }
+.tab-dot:checked:focus { color: #ffffff; }
+.splitter { background-color: var(--back); transition: background-color 0.12s; }
+.splitter:hover { background-color: #007acc99; }
+.splitter:active { background-color: var(--accent); }
+.dock-preview { background-color: #007acc50; border: 2px var(--accent); }
+.dock-guide { background-color: var(--chrome); border: 1px var(--edge); border-radius: 4px; }
+.dock-guide:hover { background-color: var(--accent); border-color: var(--accent-light); }
+.dock-guide-part { background-color: #f1f1f1c0; border-radius: 1px; }
+.drop { background-color: #007acc40; border: 1px var(--accent); border-radius: 2px; }
+
+/* ---- メニュー ---- */
+.menubar { background-color: var(--chrome); }
+.statusbar { background-color: var(--accent); }
+.menu-title { border-radius: 3px; }
+.menu-title:hover { background-color: var(--hover); }
+.menu-title:checked { background-color: var(--popup); }
+.menu-row { border-radius: 2px; }
+.menu-row:hover { background-color: var(--hover); }
+.menu-row:active { background-color: var(--accent); }
+.menu-check { decorator: icon(check 2.6); color: var(--accent-light); }
+.menu-arrow { decorator: icon(chevron-right 2.2); color: var(--soft); }
+
+/* ---- 部品 ---- */
+.text.dim { color: var(--dim); }
+.text.head { color: var(--soft); }
+.separator { background-color: var(--line); }
+
+.button { background-color: var(--face); border: 1px var(--line); border-radius: 3px; transition: background-color 0.08s; }
+.button:hover { background-color: var(--hover); border-color: var(--edge); }
+.button:checked { background-color: var(--accent); border-color: var(--accent-light); color: #ffffff; }
+.button:active { background-color: var(--accent); border-color: var(--accent-light); }
+.button.strong { background-color: #14783c; border-color: #2a9a58; color: #ffffff; }
+.button.strong:hover { background-color: #1a8f49; }
+.button.strong:active { background-color: #0f5f2f; }
+.button.strong:disabled { background-color: var(--face); border-color: var(--line); color: var(--text); }
+.button.minus { decorator: icon(minus 2.2); }
+.button.plus { decorator: icon(plus 2.2); }
+
+.check, .radio { background-color: var(--face); border: 1px var(--edge); border-radius: 3px; color: #ffffff; transition: background-color 0.08s; }
+.radio { border-radius: 40px; }
+.check:hover, .radio:hover { background-color: var(--hover); border-color: var(--dim); }
+.check:checked { background-color: var(--accent); border-color: var(--accent); decorator: icon(check 3.4); }
+.check:checked:hover { background-color: var(--accent-light); border-color: var(--accent-light); }
+.check.mixed:checked { decorator: icon(minus 3.4); }
+.radio:checked { border-color: var(--accent-light); color: var(--accent-light); decorator: icon(dot 11); }
+
+.row { border-radius: 2px; }
+.row:hover { background-color: var(--hover); }
+.row:checked { background-color: #007acc80; }
+.row:checked:hover { background-color: #007accb0; }
+
+.header { background-color: var(--face); border-radius: 3px; transition: background-color 0.08s; }
+.header:hover { background-color: var(--hover); }
+.arrow { decorator: icon(chevron-right 2.4); color: var(--soft); }
+.arrow:checked { decorator: icon(chevron-down 2.4); }
+
+.field, .slider, .combo { background-color: var(--face); border: 1px var(--line); border-radius: 3px; }
+.field:hover, .slider:hover, .combo:hover { border-color: var(--edge); }
+.field:focus { background-color: #1e1e20; border-color: var(--accent); }
+.combo:checked { border-color: var(--accent); }
+.combo-arrow { decorator: icon(chevron-down 2.2); color: var(--soft); }
+.fill { background-color: #007acc66; border-radius: 2px 0 0 2px; transition: background-color 0.08s; }
+.fill:hover { background-color: #007acc99; }
+.knob { background-color: var(--accent-light); border-radius: 2px; transition: background-color 0.08s; }
+.knob:active { background-color: #7cc7ff; }
+
+/* 入力している欄 (RmlUi の文字入力欄。欄の箱の上に重ねる) */
+.typing {
+	display: block;
+	box-sizing: border-box;
+	padding: 3px 7px;
+	line-height: 1;
+	pointer-events: auto;
+	caret-color: var(--text);
+}
+.typing selection { background-color: #264f78; color: var(--text); }
+.typing.area { word-break: break-all; }
+.typing.area scrollbarvertical { width: 10px; }
+.typing.area scrollbarvertical sliderbar { width: 8px; min-height: 20px; border-radius: 4px; background-color: #5c5c62; }
+
+/* ---- 表 ---- */
+.table-head { background-color: var(--chrome); }
+.table-line { background-color: #38383d; }
+.table-stripe { background-color: #ffffff08; }

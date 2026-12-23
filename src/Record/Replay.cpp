@@ -34,10 +34,11 @@ bool Replay::HasPlayerInput() const {
 	return std::any_of(events.begin(), events.end(), [](const Event& e) { return e.kind == Event::Kind::AutoOff; });
 }
 
-std::vector<std::pair<std::string, std::string>> Replay::SettingsOf(const GameConfig& config) {
+std::vector<std::pair<std::string, std::string>> Replay::SettingsOf(const GameConfig& config, GameEnvironment environment) {
 	std::vector<std::pair<std::string, std::string>> settings;
-	for (const char* name : SettingNames) {
-		if (auto value = config.ValueOf(name)) { settings.emplace_back(name, *value); }
+	for (const std::string_view name : SettingNames) {
+		if (name == "EnvironmentMode") { settings.emplace_back(name, GameConfig::EnvironmentName(environment)); }
+		else if (auto value = config.ValueOf(std::string(name))) { settings.emplace_back(name, *value); }
 	}
 	return settings;
 }

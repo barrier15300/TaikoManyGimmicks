@@ -45,10 +45,7 @@ public:
 	bool IsGenre() const { return genre != nullptr; }
 };
 
-// ジャンル (フォルダ内の genre.ini)。FreedomBarrierStyle の GenreData に相当
-//   GenreName=名前
-//   GenreCaption=説明
-//   GenreColor=#RRGGBB      (箱の色)
+// ジャンル (フォルダ内の genre.ini (GenreIni))。FreedomBarrierStyle の GenreData に相当
 class SongGenre {
 public:
 	std::string name;
@@ -101,6 +98,7 @@ private:
 		std::vector<std::filesystem::path> ancestors; // 今読んでいるフォルダと、そこまでにたどったフォルダの実体 (canonical)
 		std::vector<std::string> loops;      // シンボリックリンクの輪になっていたリンク
 		std::vector<std::string> unreadable; // 読めなかったフォルダ
+		std::vector<std::string> badEnvironments; // EnvironmentMode に使えない値の書いてある genre.ini と、その値
 	};
 	// 読めなかった譜面を知らせる (ダイアログに先頭の数件と理由、ErrorLogPath に全件)
 	void ReportFailures(const std::vector<std::string>& failures, bool quiet) const;
@@ -108,7 +106,6 @@ private:
 	void ScanDirectory(const std::filesystem::path& directory, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state);
 	void ScanContents(const std::filesystem::path& directory, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state);
 	bool AddSong(const std::filesystem::path& file, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state);
-	static std::unique_ptr<SongGenre> ReadGenre(const std::filesystem::path& iniPath);
 	static void AppendVisible(std::vector<SongBox>& boxes, std::vector<SongBox*>& out);
 	bool RevealSongIn(std::vector<SongBox>& boxes, const std::string& path);
 

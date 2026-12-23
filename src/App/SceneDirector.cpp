@@ -477,9 +477,10 @@ void SceneDirector::DrawFrame() {
 	if (ctx_.config.DebugScreen) { DrawDebugOverlay(); }
 
 	gfx::Present();
-	gfx::Clear();
-	// 譜面エディターのウィンドウ (開いていれば。ゲームの画面を出した後に、別のウィンドウへ描く)
+	// 譜面エディターのウィンドウ (開いていれば。ゲームの画面を出した後に、別のウィンドウへ描く。
+	// トランスフォームが、今出したゲームの画面を映せるように、次のフレームのために消す前に)
 	ctx_.editor.Draw();
+	gfx::Clear();
 }
 
 void SceneDirector::LogFrame(std::int64_t scheduled, std::int64_t start) {

@@ -20,6 +20,27 @@ const ScriptImage& ScriptResources::Image(const std::string& path, int dx, int d
 	return *image;
 }
 
+const ScriptImage& ScriptResources::Canvas(const std::string& name, int width, int height) {
+	std::unique_ptr<ScriptImage>& image = images_["canvas|" + name];
+	if (image == nullptr) {
+		image = std::make_unique<ScriptImage>();
+		image->canvas = std::make_unique<ScriptCanvas>();
+		image->canvas->target = gfx::Canvas::Make(width, height);
+		image->frames.push_back(image->canvas->target);
+		image->width = width;
+		image->height = height;
+	}
+	return *image;
+}
+
+void ScriptResources::ClearCanvases(SkinScreen screen, bool shared) {
+	const unsigned bit = 1u << (int)screen;
+	for (const auto& [key, image] : images_) {
+		ScriptCanvas* canvas = image->canvas.get();
+		if (canvas != nullptr && (canvas->screens == bit || (shared && (canvas->screens & bit) != 0))) { canvas->Clear(); }
+	}
+}
+
 const ScriptFont& ScriptResources::Font(const std::string& file, const std::string& name, int size, int thick, int edge, int space, bool& loaded) {
 	loaded = true;
 	if (!file.empty() && !fontFiles_.contains(file)) {

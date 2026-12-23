@@ -84,6 +84,8 @@ bool DecodeMono(const std::string& path, Pcm& out, const std::atomic<bool>* canc
 
 // 音の出力を開けているか
 bool Available();
+// 全体の音量 0..255 (鳴らす音ぜんぶに掛ける。Sound::SetVolume255 と同じ曲線。鳴っている間に変えてもよい)
+void SetMasterVolume255(int volume255);
 
 } // namespace audio
 } // namespace tmg

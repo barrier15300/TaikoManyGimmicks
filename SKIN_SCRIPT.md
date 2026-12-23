@@ -175,6 +175,7 @@ M.load = {
 	number = { image = "Image/number.png", dx = 10, dy = 1 },          -- 横 10・縦 1 のコマに分ける
 	icon   = { image = "Image/icon.png", width = 64, height = 64 },    -- 描く大きさを決める
 	title  = { font = "myfont.ttf", name = "フォントの名前", size = 40, thick = 10, edge = 3 },
+	trail  = { canvas = "trail" },                                      -- キャンバス（描いた絵をためておく画像。4 章）
 	wave   = { shader = "Shaders/wave" },                                -- カスタムシェーダー（4 章）
 	flag   = { vertex_shader = "Shaders/mesh_wave" },                    -- 頂点シェーダー（4 章）
 	robot  = { model = "Models/robot.glb" },                             -- 3D のモデル（4 章）
@@ -272,6 +273,7 @@ res.number:number(game.score, 300, 80, { align = "right", step = 20 })
 | `gfx.clip(x1, y1, x2, y2)` | この後に描く範囲。`gfx.clip()` で元に戻します |
 | `gfx.blend(重ね方)` | この後に描くものの重ね方（下の「重ね方・エフェクト・レイヤー」） |
 | `gfx.layer(…)`・`gfx.begin_layer(…)`・`gfx.end_layer()` | レイヤー（同じ） |
+| `gfx.canvas(…)`・`gfx.begin_canvas(…)`・`gfx.end_canvas()`・`gfx.copy_screen(…)` | キャンバス（下の「キャンバス」） |
 
 `gfx.rect`・`gfx.line`・`gfx.circle` の表にも、`blend`・`effects` を書けます。
 
@@ -298,8 +300,12 @@ end)
 | `"screen"` | スクリーン（明るくする） |
 | `"lighten"` | 比較（明）：明るいほう |
 | `"darken"` | 比較（暗）：暗いほう |
+| `"mask"` | 切り抜く：下の絵を、描いたものの形の中だけ残す（外は消える） |
+| `"erase"` | 消す：下の絵を、描いたものの形に消す |
 
 `"normal"` 以外は、下の色だけを変えます（レイヤーの中で、透明な所に加算で描いたものは、レイヤーを重ねるときも加算と同じに見えます）。
+
+`"mask"`・`"erase"` は、描いたものの濃さだけを使います（色は何でもかまいません。半透明なら、その分だけ残る・消えます）。レイヤーかキャンバスの中で使ってください（画面に直接描くと、消えた所は黒くなります）。`"mask"` で消えるのは、描く範囲（`gfx.clip`）の中だけです。いくつかの形をまとめて使うときは、`gfx.layer({ blend = "mask" }, 関数)` のように、レイヤーにします。
 
 **エフェクト**（`effects`）：画像・文字・図形の描き方の表に、`{ "名前", 値 = … }` を並べて書きます（16 個まで）。描いたものに書いた順にかけてから、重ねます（`alpha`・`blend` は、エフェクトをかけた後の全体に効きます）。省いた値は既定です。
 
@@ -326,6 +332,57 @@ end)
 - `end_layer` を忘れても、要素の `draw` の後に閉じます（途中でエラーになったときも）。
 - エフェクトは GPU で処理します。かけるたびに、その範囲を何回か描き直すので、画面全体のような大きな範囲に何十もかけると重くなります（小さな画像なら、200 個にそれぞれ発光と影をかけても、120fps のまま動きました）。
 
+### キャンバス
+
+描いた絵をためておく画像です。画面の代わりにキャンバスに描いて、それを画像と同じように画面に描きます。絵は次のフレームにも残るので、残像のように、前に描いたものに描き足すこともできます。
+
+```lua
+M.load = {
+	trail   = { canvas = "trail" },                                -- 大きさを書かなければ、画面と同じ大きさ
+	gauge   = { canvas = "gauge", width = 300, height = 40 },
+	note    = "Image/note.png",
+	pattern = "Image/pattern.png",
+	shape   = "Image/gauge_shape.png",
+}
+
+function M.draw(res)
+	-- 残像：前の絵を薄めてから、今の音符を描き足す
+	gfx.canvas(res.trail, { fade = 0.05 }, function()
+		for type, x, y in notes() do res.note:draw(x, y) end
+	end)
+	res.trail:draw(640, 360, { alpha = 160 })
+	-- 切り抜き：流れる模様を、ゲージの形の中だけに出す
+	gfx.canvas(res.gauge, function()
+		res.pattern:draw(150 + game.now * 50 % 40, 20)
+		res.shape:draw(150, 20, { blend = "mask" })
+	end)
+	res.gauge:draw(640, 100)
+end
+```
+
+| 関数 | 意味 |
+|---|---|
+| `gfx.canvas(キャンバス, [{ keep, fade },] 関数)` | 関数の中で描いたものを、画面の代わりにキャンバスに描く |
+| `gfx.begin_canvas(キャンバス [, { keep, fade }])` … `gfx.end_canvas()` | 上と同じ（間に描いたもの） |
+| `gfx.copy_screen(キャンバス)` | 今までに画面に描いたものを、キャンバスに写す（大きさが違えば、伸び縮みさせる）。開いているレイヤーの中身は入りません |
+
+| 値 | 意味 |
+|---|---|
+| （書かない） | 前の絵を消してから描く |
+| `keep = true` | 前の絵を残したまま、描き足す |
+| `fade = 秒` | 前の絵を、その秒数ごとに半分の濃さになるように薄めてから、描き足す |
+
+- 作るのは `load` で、`{ canvas = "名前", width = 幅, height = 高さ }` と書きます（縦・横とも 4096px まで）。初めは透明です。名前が同じなら、ほかの要素・ほかの画面で書いても、同じ 1 枚です（大きさも同じにしてください）。
+- 描くとき・`width`・`height`、`gfx.mesh` の `image`、シェーダーの `images` では、画像と同じに使えます。
+- 中では、キャンバスの左上が (0, 0) です。描く設定（`gfx.blend`・`gfx.bright`・`gfx.clip` など）は初めの状態から始まり、終わると元に戻ります。
+- 中でも、レイヤー・エフェクト・3D の場面・ほかのキャンバスを使えます。描いている途中のキャンバスを、その中で描くと、描き始める前の絵が出ます（前の絵を少しずらす・広げると、流れる絵になります）。
+- `fade` の時間は `game.now` で測るので、FPS が変わっても、録画の書き出しでも、同じ濃さになります。`game.now` が止まっている間（一時停止など）は、実際の時間で薄めます。
+- 光の残像は、キャンバスの中では `blend = "lighten"`、キャンバスを画面に描くときは `blend = "add"` にします。中でも `"add"` にすると、同じ所に毎フレーム足されて明るくなりすぎ、FPS によっても変わります。
+- その画面だけで使うキャンバスは、画面に入ったときに消えます。ほかの画面でも使うキャンバスは消えないので、前の画面で描いた絵を使えます。録画の書き出しでは、どちらも消えた状態から始まります。
+- `end_canvas` を忘れても、要素の `draw` の後に閉じます（途中でエラーになったときも）。
+- 描く要素と画面に出す要素を分けると、遊ぶ人が「隠すスキンの要素」で描くほうだけを隠したときに、前の絵が出たままになります。1 つの要素にまとめておくと安心です。
+- 画面と同じ大きさ（1280 × 720）のキャンバス 1 枚で、GPU のメモリを約 7MB 使います。
+
 ### カスタムシェーダー
 
 エフェクトを HLSL（ピクセルシェーダー）で書けます。見本は `Skins\Default\Shaders\wave.hlsl`（横に波打たせる）です。
@@ -336,7 +393,7 @@ end)
    ```
    pwsh Skins/Default/Shaders/build.ps1 -Dxc C:\dxc\bin\x64\dxc.exe
    ```
-3. `load` に `{ shader = "Shaders/wave" }`（拡張子は省く）と書いて読み、`effects` に `{ "shader", shader = res.wave, params = { … }, padding = … }` と書きます。
+3. `load` に `{ shader = "Shaders/wave" }`（拡張子は省く）と書いて読み、`effects` に `{ "shader", shader = res.wave, params = { … }, padding = … }` と書きます。ほかの画像・キャンバスも読むシェーダーには、`images = { res.a, … }`（3 枚まで）で渡します。
 
 ```lua
 M.load = { wave = { shader = "Shaders/wave" } }
@@ -352,14 +409,39 @@ end
 |---|---|
 | `Source(uv)` | 元の画像の色（画像の外は透明） |
 | `Size`・`TexelSize` | 画像の大きさ（px）と、1 px が uv でいくつか |
-| `Origin`・`ScreenPosition(uv)` | 画像の左上の、画面での位置（px）・`uv` の画面での位置 |
+| `Origin`・`ScreenPosition(uv)` | 画像の左上の、画面での位置（px）・`uv` の画面での位置（キャンバスの中では、キャンバスの中の位置） |
 | `Time` | 時刻（秒。`game.now` と同じなので、録画の書き出しでも同じ絵になります） |
+| `Image1(uv)`・`Image2(uv)`・`Image3(uv)` | `images` に書いた 1〜3 枚目の画像・キャンバスの色（画像の外・書いていないものは透明。コマに分けた画像は、初めのコマ） |
+| `ImageSize(1)`〜`ImageSize(3)` | その大きさ（px。書いていなければ 0） |
 | `Param(0)`〜`Param(63)` | `params` に書いた値（64 個まで。1 番目が `Param(0)`。書いていないものは 0。WebAssembly の要素からは 16 個まで） |
 
 - 色は、透明度を掛けた形（premultiplied。半透明の赤なら (0.5, 0, 0, 0.5)）で受け取り、同じ形で返します。
-- 画像の大きさは、描いたものの範囲だけです。絵が外へ広がるシェーダー（ずらす・ぼかすなど）は、広がる幅を `padding`（px）に書きます。
+- 画像の大きさは、描いたものの範囲だけです（使い回すために、右と下に 31px までの透明な余りが付くことがあります）。絵が外へ広がるシェーダー（ずらす・ぼかすなど）は、広がる幅を `padding`（px）に書きます。
+- `images` を書くと、余りは付かず、`uv` の 0〜1 が描いたものの範囲ちょうどになります。同じ大きさの 2 枚を切り替えるときなどは、`lerp(Source(uv), Image1(uv), Param(0))` のように、同じ `uv` で読めます。
 - 読めない（ファイルが無い・壊れている）ときは、読み込んだときに知らせて、エフェクトをかけずに描きます。`res.wave.valid` で読めたかどうかが分かります。
-- 読めるのは、エフェクトをかける画像 1 枚だけです（画面のほかの所は読めません）。
+- 読めるのは、エフェクトをかける画像と、`images` に書いたものだけです。後ろの画面を読むときは、`gfx.copy_screen` で画面をキャンバスに写して、それを渡します。画面と同じ大きさのキャンバスなら、`Image1(ScreenPosition(uv) / ImageSize(1))` が、画面の同じ位置の色です。
+
+後ろの画面を、円の中だけ揺らす例：
+
+```hlsl
+// Shaders/ripple.hlsl：images の 1 枚目（画面を写したキャンバス）を、横に揺らして読む。params：1 揺れ幅（px）
+#include "tmg_effect.hlsli"
+
+float4 effect(float2 uv) {
+	const float2 p = ScreenPosition(uv);
+	const float shift = sin(p.y / 12.0 + Time * 6.0) * Param(0);
+	return Image1((p + float2(shift, 0.0)) / ImageSize(1)) * Source(uv).a; // （描いたものの形の中だけに出す）
+}
+```
+
+```lua
+M.load = { screen = { canvas = "screen" }, ripple = { shader = "Shaders/ripple" } }
+
+function M.draw(res)
+	gfx.copy_screen(res.screen)
+	gfx.circle(640, 360, 200, 0xFFFFFF, { effects = { { "shader", shader = res.ripple, images = { res.screen }, params = { 8 } } } })
+end
+```
 
 ### 3D（メッシュ・3D の場面・モデル）
 
@@ -701,6 +783,30 @@ end
 return M
 ```
 
+### 一時停止の画面で、後ろの演奏画面をぼかす
+
+`Pause` の `elems` の最初に並べます。一時停止したときの画面を 1 回だけキャンバスに写して、ぼかして出します。
+
+```lua
+local M = {}
+
+M.load = { back = { canvas = "pause_back" } }
+
+local copied = false
+
+function M.start() copied = false end
+
+function M.draw(res)
+	if not copied then
+		gfx.copy_screen(res.back)
+		copied = true
+	end
+	res.back:draw(640, 360, { effects = { { "blur", radius = 10 } } })
+end
+
+return M
+```
+
 ### 要素どうしで値を共有する
 
 `Elements/shared.lua` に `return { count = 0 }` と書いておくと、どの要素からも同じ表を使えます。
@@ -787,6 +893,7 @@ Lua の表の関数の代わりに、次のマクロで書きます（どれも�
 | `tmg::load_image(パス, dx, dy, 幅, 高さ)` → `tmg::Image` | `load` の `{ image = …, dx = …, … }` |
 | `tmg::load_font(ファイル, 名前, 大きさ, thick, edge, space)` → `tmg::Font` | `load` の `{ font = …, name = …, … }` |
 | `tmg::load_shader(パス)` → `tmg::Shader` | `load` の `{ shader = … }` |
+| `tmg::load_canvas(名前, 幅, 高さ)` → `tmg::Canvas`（`tmg::Image` と同じに使える） | `load` の `{ canvas = …, width = …, height = … }` |
 | `image.draw(x, y, コマ)`・`image.draw(x, y, tmg::DrawParams{…})` | `画像:draw(x, y, コマか描き方の表)` |
 | `image.number(値, x, y, tmg::NumberParams{…})` | `画像:number(…)` |
 | `image.draw_notes(小節線の色, 分岐の小節線の色)` | `gfx.notes(画像, { barline = … })` |
@@ -795,7 +902,8 @@ Lua の表の関数の代わりに、次のマクロで書きます（どれも�
 | `tmg::text`・`rect`・`line`・`circle`・`bright`・`add_color`・`clip`・`clip_reset` | `gfx.text` など |
 | `tmg::blend(tmg::BlendAdd)` | `gfx.blend("add")` |
 | `{ tmg::Layer layer({ tmg::glow(1.5, 12), tmg::shadow() }, tmg::BlendAdd, 200); … }` | `gfx.layer({ effects = …, blend = "add", alpha = 200 }, 関数)` |
-| `tmg::blur(半径)`・`glow(強さ, 半径, しきい値, 色, only)`・`shadow(x, y, 半径, 色, 濃さ)`・`outline(太さ, 半径, 色, 濃さ)`・`color_adjust(明るさ, コントラスト, 彩度, 色相)`・`mono(色, 強さ)`・`shader_effect(シェーダー, { 値… }, padding)` | `effects` の `{ "blur", … }` など |
+| `{ tmg::DrawTo to(canvas, 残すか, 薄める秒数); … }`・`tmg::copy_screen(canvas)` | `gfx.canvas(キャンバス, { keep = …, fade = … }, 関数)`・`gfx.copy_screen(キャンバス)` |
+| `tmg::blur(半径)`・`glow(強さ, 半径, しきい値, 色, only)`・`shadow(x, y, 半径, 色, 濃さ)`・`outline(太さ, 半径, 色, 濃さ)`・`color_adjust(明るさ, コントラスト, 彩度, 色相)`・`mono(色, 強さ)`・`shader_effect(シェーダー, { 値… }, padding, { 画像… })` | `effects` の `{ "blur", … }` など |
 | `tmg::load_vertex_shader(パス)` → `tmg::VertexShader`・`tmg::load_model(パス)` → `tmg::Model` | `load` の `{ vertex_shader = … }`・`{ model = … }` |
 | `tmg::load_sound(パス, 同時に鳴らせる数)` → `tmg::Sound` | `load` の `{ sound = …, voices = … }` |
 | `sound.play(音量, 速さ, くり返すか)`・`stop()`・`playing()`・`length()`・`valid()` | `音:play{ volume = …, speed = …, loop = … }`・`stop`・`playing`・`length`・`valid` |

@@ -12,13 +12,17 @@ gfx::Blend CurrentBlend() {
 	return blend == gfx::Blend::Alpha ? gfx::Blend::Normal : blend;
 }
 
+// 描いても何も変わらないか (濃さ 0。ただしマスクは、濃さ 0 なら下の絵を全部消すので、描く)
+bool NothingToDraw(const SkinDrawOptions& o) { return o.alpha == 0 && o.blend.value_or(CurrentBlend()) != gfx::Blend::Mask; }
+
 // 描き方の重ね方・濃さ (0〜255)・エフェクトで描く間だけ、描く設定を変える。
-// エフェクトがあれば、描いたものをレイヤーにためて、エフェクトをかけてから重ねる (中は普通に描き、重ね方と濃さは重ねるときに使う)
+// エフェクトがあれば、描いたものをレイヤーにためて、エフェクトをかけてから重ねる (中は普通に描き、重ね方と濃さは重ねるときに使う)。
+// マスクもレイヤーにためる (描いていない所も消すのは、重ねるときなので: gfx::EndLayer)
 class DrawScope {
 public:
-	explicit DrawScope(const SkinDrawOptions& o) : options_(o), blend_(o.blend.value_or(CurrentBlend())) {
+	explicit DrawScope(const SkinDrawOptions& o) : options_(o), blend_(o.blend.value_or(CurrentBlend())), layer_(!o.effects.empty() || blend_ == gfx::Blend::Mask) {
 		previous_ = gfx::GetBlend(&previousAlpha_);
-		if (!o.effects.empty()) {
+		if (layer_) {
 			gfx::BeginLayer();
 			gfx::SetBlend(gfx::Blend::Normal);
 			return;
@@ -28,7 +32,7 @@ public:
 	}
 	~DrawScope() {
 		gfx::SetBlend(previous_, previousAlpha_);
-		if (!options_.effects.empty()) { gfx::EndLayer(options_.effects, blend_, options_.alpha); }
+		if (layer_) { gfx::EndLayer(options_.effects, blend_, options_.alpha); }
 	}
 	DrawScope(const DrawScope&) = delete;
 	DrawScope& operator=(const DrawScope&) = delete;
@@ -36,17 +40,18 @@ public:
 private:
 	const SkinDrawOptions& options_;
 	gfx::Blend blend_;
+	bool layer_; // レイヤーにためてから重ねる
 	gfx::Blend previous_ = gfx::Blend::Normal;
 	int previousAlpha_ = 255;
 };
 
-constexpr const char* kBlendNames[] = { "normal", "add", "subtract", "multiply", "screen", "lighten", "darken" };
+constexpr const char* kBlendNames[] = { "normal", "add", "subtract", "multiply", "screen", "lighten", "darken", "mask", "erase" };
 constexpr gfx::Blend kBlendValues[] = { gfx::Blend::Normal, gfx::Blend::Add, gfx::Blend::Subtract, gfx::Blend::Multiply, gfx::Blend::Screen,
-	gfx::Blend::Lighten, gfx::Blend::Darken };
+	gfx::Blend::Lighten, gfx::Blend::Darken, gfx::Blend::Mask, gfx::Blend::Erase };
 static_assert(std::size(kBlendNames) == std::size(kBlendValues));
 constexpr const char* kEffectNames[] = { "blur", "glow", "shadow", "outline", "color", "mono", "shader" };
 constexpr const char* kEffectKeys[] = { "radius", "strength radius threshold color only", "x y radius color alpha", "size radius color alpha",
-	"brightness contrast saturation hue", "color strength", "shader params padding" };
+	"brightness contrast saturation hue", "color strength", "shader params images padding" };
 static_assert(std::size(kEffectNames) == (size_t)SkinEffect::Kind::Shader + 1 && std::size(kEffectKeys) == std::size(kEffectNames));
 
 // 省いた (・数でない) 値は fallback にし、範囲に収める
@@ -188,11 +193,27 @@ const ScriptModel* SkinDraw::LoadModel(SkinElements& elements, std::string_view 
 	return &elements.Resources().Model(*path);
 }
 
+const ScriptImage* SkinDraw::LoadCanvas(SkinElements& elements, const std::string& name, std::optional<double> width, std::optional<double> height, std::string& error) {
+	const Localization& lang = elements.Context().lang;
+	const double w = std::floor(width.value_or(gfx::ScreenWidth())), h = std::floor(height.value_or(gfx::ScreenHeight()));
+	if (!(w >= 1 && w <= kMaxCanvasSize && h >= 1 && h <= kMaxCanvasSize)) {
+		error = lang.Format("キャンバスの大きさは、縦・横とも 1〜{0} px にしてください", kMaxCanvasSize);
+		return nullptr;
+	}
+	const ScriptImage& image = elements.Resources().Canvas(name, (int)w, (int)h);
+	if (image.width != w || image.height != h) {
+		error = lang.Format("キャンバス「{0}」は、もう {1}×{2} px で作ってあります (同じ名前なら、同じ大きさにしてください)", name, (int)image.width, (int)image.height);
+		return nullptr;
+	}
+	image.canvas->screens |= 1u << (int)elements.CurrentScreen();
+	return &image;
+}
+
 // ---- 描く ----
 
 void SkinDraw::Image(const ScriptImage& image, double x, double y, const SkinDrawOptions& o) {
 	const Texture* frame = image.Frame(o.frame);
-	if (frame == nullptr || o.alpha == 0) { return; }
+	if (frame == nullptr || NothingToDraw(o)) { return; }
 	Texture part;
 	double width = image.width * o.scaleX, height = image.height * o.scaleY;
 	if (o.rect) {
@@ -220,7 +241,7 @@ void SkinDraw::Image(const ScriptImage& image, double x, double y, const SkinDra
 void SkinDraw::Number(const ScriptImage& image, double value, double x, double y, const SkinDrawOptions& o) {
 	const double width = image.width * o.scaleX, height = image.height * o.scaleY;
 	const double step = o.step.value_or(image.width) * o.scaleX;
-	if (o.alpha == 0 || image.frames.size() < 10 || !std::isfinite(value) || !Finite({ x, y, step, width, height, o.stretch * height })) { return; }
+	if (NothingToDraw(o) || image.frames.size() < 10 || !std::isfinite(value) || !Finite({ x, y, step, width, height, o.stretch * height })) { return; }
 	// (符号は描かない。大きすぎる数は収める)
 	const std::string digits = std::to_string((long long)(std::min)(std::floor(std::abs(value)), 9e15));
 	// x は、左そろえなら左端の数字・右そろえなら右端の数字・中央そろえなら全体の、真ん中
@@ -239,7 +260,7 @@ void SkinDraw::Number(const ScriptImage& image, double value, double x, double y
 }
 
 void SkinDraw::Text(const ScriptFont& font, const std::string& text, double x, double y, const SkinDrawOptions& o) {
-	if (!font.font.IsValid() || o.alpha == 0 || !Finite({ x, y })) { return; }
+	if (!font.font.IsValid() || NothingToDraw(o) || !Finite({ x, y })) { return; }
 	if (o.align && *o.align != SkinDrawOptions::Align::Left) { x -= font.font.Width(text) * (*o.align == SkinDrawOptions::Align::Center ? 0.5 : 1.0); }
 	const DrawScope scope(o);
 	font.font.Draw((float)x, (float)y, text, o.color.value_or(Rgb(255, 255, 255)), o.edge.value_or(Rgb(0, 0, 0)));
@@ -248,27 +269,27 @@ void SkinDraw::Text(const ScriptFont& font, const std::string& text, double x, d
 int SkinDraw::TextWidth(const ScriptFont& font, const std::string& text) { return font.font.IsValid() ? font.font.Width(text) : 0; }
 
 void SkinDraw::DefaultText(const std::string& text, double x, double y, Color color, int alpha) {
-	if (alpha == 0 || !Finite({ x, y })) { return; }
 	SkinDrawOptions o;
 	o.alpha = alpha;
+	if (NothingToDraw(o) || !Finite({ x, y })) { return; }
 	const DrawScope scope(o);
 	gfx::DrawString((float)x, (float)y, text, color);
 }
 
 void SkinDraw::Rect(double x1, double y1, double x2, double y2, Color color, const SkinDrawOptions& o) {
-	if (o.alpha == 0 || !Finite({ x1, y1, x2, y2 })) { return; }
+	if (NothingToDraw(o) || !Finite({ x1, y1, x2, y2 })) { return; }
 	const DrawScope scope(o);
 	gfx::DrawBox((int)std::floor(x1), (int)std::floor(y1), (int)std::floor(x2), (int)std::floor(y2), color, o.fill);
 }
 
 void SkinDraw::Line(double x1, double y1, double x2, double y2, Color color, const SkinDrawOptions& o) {
-	if (o.alpha == 0 || !Finite({ x1, y1, x2, y2, o.thickness }) || o.thickness <= 0) { return; }
+	if (NothingToDraw(o) || !Finite({ x1, y1, x2, y2, o.thickness }) || o.thickness <= 0) { return; }
 	const DrawScope scope(o);
 	gfx::DrawLine((float)x1, (float)y1, (float)x2, (float)y2, color, (float)o.thickness);
 }
 
 void SkinDraw::Circle(double x, double y, double radius, Color color, const SkinDrawOptions& o) {
-	if (o.alpha == 0 || !Finite({ x, y, radius, o.thickness }) || radius <= 0) { return; }
+	if (NothingToDraw(o) || !Finite({ x, y, radius, o.thickness }) || radius <= 0) { return; }
 	const DrawScope scope(o);
 	gfx::DrawCircle((float)x, (float)y, (float)radius, color, o.fill, (float)o.thickness);
 }
@@ -296,12 +317,13 @@ bool SkinDraw::BeginLayer(SkinElements& elements, SkinDrawOptions o) {
 	return true;
 }
 
-bool SkinDraw::EndLayer(SkinElements& elements, std::optional<bool> scene3d) {
+bool SkinDraw::EndLayer(SkinElements& elements, std::optional<SkinLayer::Kind> kind) {
 	std::vector<SkinLayer>& layers = elements.Layers();
-	if (layers.empty() || (scene3d && layers.back().scene3d != *scene3d)) { return false; }
-	const SkinLayer layer = std::move(layers.back());
+	if (layers.empty() || (kind && layers.back().kind != *kind)) { return false; }
+	const SkinLayer layer = std::move(layers.back()); // (キャンバスなら、壊すときに描く設定が戻る)
 	layers.pop_back();
-	gfx::EndLayer(layer.effects, layer.blend, layer.alpha);
+	if (layer.canvas != nullptr) { layer.canvas->canvas->target.EndDraw(); }
+	else { gfx::EndLayer(layer.effects, layer.blend, layer.alpha); }
 	return true;
 }
 
@@ -316,10 +338,64 @@ bool SkinDraw::Begin3D(SkinElements& elements, gfx::Camera camera, const gfx::Li
 	layer.effects = std::move(o.effects);
 	layer.blend = o.blend.value_or(CurrentBlend());
 	layer.alpha = std::clamp(o.alpha, 0, 255);
-	layer.scene3d = true;
+	layer.kind = SkinLayer::Kind::Scene3D;
 	gfx::Begin3D(camera, light);
 	layers.push_back(std::move(layer));
 	return true;
+}
+
+namespace {
+
+// キャンバスに前に描いてからの秒数 (前の絵を薄める時間)。同じ画面の時刻が進んでいれば、その分 (FPS が変わっても・録画の書き出しでも、同じ絵になる)。
+// 進んでいないとき (一時停止・譜面エディターで止めている間・画面が変わったとき) は実時間 (描き足した絵が、たまり続けないように)
+double SecondsSinceDrawn(const SkinElements& elements, const ScriptCanvas& canvas) {
+	if (!canvas.drawn) { return 0; }
+	const double now = elements.Source().now;
+	if (canvas.drawn->screen == elements.CurrentScreen() && now > canvas.drawn->now) { return now - canvas.drawn->now; }
+	return elements.IsExporting() ? 0 : (std::max)(Clock::NowSec() - canvas.drawn->clock, 0.0);
+}
+
+// 描けるキャンバスでなければ、理由の文
+std::optional<std::string> CanvasProblem(SkinElements& elements, const ScriptImage& canvas) {
+	const Localization& lang = elements.Context().lang;
+	const std::vector<SkinLayer>& layers = elements.Layers();
+	if (canvas.canvas == nullptr) { return lang.Tr("キャンバスではない画像には描けません (load で作ったキャンバスを渡してください)"); }
+	if (std::any_of(layers.begin(), layers.end(), [&](const SkinLayer& layer) { return layer.canvas == &canvas; })) {
+		return lang.Tr("このキャンバスには、もう描いている途中です (閉じてからにしてください)");
+	}
+	return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::string> SkinDraw::BeginCanvas(SkinElements& elements, const ScriptImage& canvas, const SkinCanvasMode& mode) {
+	if (std::optional<std::string> problem = CanvasProblem(elements, canvas)) { return problem; }
+	std::vector<SkinLayer>& layers = elements.Layers();
+	if ((int)layers.size() >= kMaxLayers) { return elements.Context().lang.Format("レイヤーの入れ子は {0} までです", kMaxLayers); }
+	ScriptCanvas& target = *canvas.canvas;
+	// 前の絵を残す割合。薄めるのは 256 分の 1 以上になってから (それより少しずつ掛けると、端数の丸めで消えきらない跡が残る。FPS が高いときに、描く量も減る)
+	constexpr double kStep = 255.0 / 256;
+	double keep = mode.keep ? 1 : 0;
+	if (mode.fade) {
+		target.keep *= *mode.fade > 0 ? std::pow(0.5, SecondsSinceDrawn(elements, target) / *mode.fade) : 0;
+		keep = target.keep <= kStep ? target.keep : 1;
+	}
+	if (keep < 1) { target.keep = 1; }
+	target.drawn = ScriptCanvas::Drawn{ elements.CurrentScreen(), elements.Source().now, Clock::NowSec() };
+	SkinLayer layer;
+	layer.kind = SkinLayer::Kind::Canvas;
+	layer.canvas = &canvas;
+	layer.before = std::make_unique<gfx::StateScope>();
+	ResetState();
+	target.target.BeginDraw((float)keep);
+	layers.push_back(std::move(layer));
+	return std::nullopt;
+}
+
+std::optional<std::string> SkinDraw::CopyScreen(SkinElements& elements, const ScriptImage& canvas) {
+	if (std::optional<std::string> problem = CanvasProblem(elements, canvas)) { return problem; }
+	canvas.canvas->target.CopyScreen();
+	return std::nullopt;
 }
 
 Matrix4 SkinTransform::Matrix() const {
@@ -359,7 +435,7 @@ void SkinMesh::SetVertices(int dimensions, std::span<const double> positions, st
 }
 
 void SkinDraw::Mesh(SkinElements& elements, SkinMesh& m, const SkinDrawOptions& o) {
-	if (o.alpha == 0 || m.vertices.empty() || !m.transform.IsFinite()) { return; }
+	if (NothingToDraw(o) || m.vertices.empty() || !m.transform.IsFinite()) { return; }
 	if (!m.hasNormals && m.hasDepth) { ComputeNormals(m); }
 	gfx::Mesh mesh;
 	mesh.vertices = m.vertices;
@@ -383,7 +459,7 @@ void SkinDraw::Mesh(SkinElements& elements, SkinMesh& m, const SkinDrawOptions& 
 }
 
 void SkinDraw::DrawModel(SkinElements& elements, const ScriptModel& model, const SkinModelDraw& d, const SkinDrawOptions& o) {
-	if (!model.model || o.alpha == 0 || !d.transform.IsFinite() || !std::isfinite(d.time)) { return; }
+	if (!model.model || NothingToDraw(o) || !d.transform.IsFinite() || !std::isfinite(d.time)) { return; }
 	Model::DrawOptions options;
 	options.transform = d.transform.Matrix();
 	options.animation = d.animation;
@@ -457,6 +533,10 @@ gfx::Effect SkinDraw::ToEffect(const SkinEffect& e, double now) {
 		out.kind = gfx::Effect::Kind::Shader;
 		if (e.shader != nullptr) { out.shader = e.shader->shader; }
 		out.params = e.params;
+		for (size_t i = 0; i < e.images.size(); ++i) {
+			const Texture* image = e.images[i] != nullptr ? e.images[i]->Frame(0) : nullptr;
+			if (image != nullptr) { out.images[i] = *image; }
+		}
 		out.padding = Value(e.padding, 0, 0, 1024);
 		out.time = (float)now;
 		break;

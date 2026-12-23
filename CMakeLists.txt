@@ -106,6 +106,26 @@ else()
 endif()
 find_package(Threads REQUIRED)
 
+# RML・RCSS (HTML・CSS に近い書き方) の文書で作る UI (コンフィグ画面：src/Ui・Sdl/UiView。譜面エディター：src/Gui) の RmlUi 6.3 (MIT)。
+#   - 描画・文字・入力は Sdl/ のものにつなぐ (Sdl/RmlRender・RmlFont・UiView) ので、付属のバックエンドとフォントのエンジンは使わない
+#   - Lua・SVG・Lottie のプラグインと見本は入れない
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE) # (RmlUi は、決めておかないと共有ライブラリになる)
+set(RMLUI_FONT_ENGINE "none" CACHE STRING "" FORCE)
+set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+set(RMLUI_LUA_BINDINGS OFF CACHE BOOL "" FORCE)
+set(RMLUI_LOTTIE_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_SVG_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_INSTALL_RUNTIME_DEPENDENCIES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(rmlui
+	URL https://github.com/mikke89/RmlUi/archive/refs/tags/6.3.tar.gz
+	URL_HASH SHA256=d977298bb6147610e5984d5db85ddf284020d655a8713913f6982074f1dbdede
+	DOWNLOAD_EXTRACT_TIMESTAMP OFF)
+FetchContent_MakeAvailable(rmlui)
+set_target_properties(rmlui_debugger PROPERTIES EXCLUDE_FROM_ALL ON) # (使わない)
+if(NOT MSVC)
+	target_compile_options(rmlui_core PRIVATE -w) # (GCC 13 が、中の std::string の使い方に間違った警告を出す)
+endif()
+
 # Vulkan のヘッダー (vulkan.hpp と動画の vk_video/。録画の Vulkan Video。Record/VulkanVideoEncoder)。
 # ヘッダーだけ使い、vulkan-1.dll (libvulkan.so.1) は起動してから読む (vulkan.hpp の動的な読み込み) ので、
 # Vulkan SDK が無くてもビルドでき、Vulkan の無い環境でも起動できる (そのときは録画で Vulkan Video を選べない)
@@ -118,55 +138,9 @@ if(TMG_VULKAN_VIDEO)
 	FetchContent_MakeAvailable(VulkanHeaders)
 endif()
 
-# 譜面エディター (別のウィンドウ。Sdl/EditorWindow・EditorUi/ChartEditor) に使う Dear ImGui と ImGuiColorTextEdit。
-# OFF ならどちらも取ってこず、エディターを開こうとすると「このビルドには入っていない」と知らせる
-option(TMG_EDITOR "譜面エディター (Dear ImGui・ImGuiColorTextEdit) を入れる" ON)
-if(TMG_EDITOR)
-	# Dear ImGui 1.92.5 の docking ブランチ (MIT。ウィンドウを VS Code のようにドッキングして並べ替えるため。
-	# バックエンドは imgui_impl_sdl3 と imgui_impl_sdlgpu3 を使う。マルチビューポートは使わない)
-	FetchContent_Declare(imgui
-		URL https://github.com/ocornut/imgui/archive/refs/tags/v1.92.5-docking.tar.gz
-		URL_HASH SHA256=c816c20e8c75f3e15ae867350e79925502d1a6a85938bb1a73b8927e5f31f9cb
-		# (取り出したファイルの時刻を今にする: 版を変えたときに、前に作ったオブジェクトより新しくなって作り直される)
-		DOWNLOAD_EXTRACT_TIMESTAMP OFF)
-	# ImGuiColorTextEdit (MIT。BalazsJako の元のもの。Dear ImGui 1.92 に合わせた修正 (#166) を入れたコミット)
-	FetchContent_Declare(imguicolortextedit
-		URL https://github.com/BalazsJako/ImGuiColorTextEdit/archive/ca2f9f1462e3b60e56351bc466acda448c5ea50d.tar.gz
-		URL_HASH SHA256=ebfef53e45a6f58ab54060b056b3b3f59ff7b5c8305b5c50f79ade94d4c4efbd
-		DOWNLOAD_EXTRACT_TIMESTAMP OFF
-		# 色分けを行単位で自分で行うための入り口を足す (cmake/PatchTextEditor.cmake。何度当てても同じ)
-		PATCH_COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchTextEditor.cmake")
-	FetchContent_MakeAvailable(imgui imguicolortextedit) # (どちらも CMakeLists.txt が無いので、取ってくるだけ)
-	# パッチは取ってきたときにしか当たらないので、前に取ってきたソースにも当てる (何度当てても同じ。足した分だけ当たる)
-	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchTextEditor.cmake") # (パッチを直したら構成し直す)
-	execute_process(COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchTextEditor.cmake"
-		WORKING_DIRECTORY "${imguicolortextedit_SOURCE_DIR}" RESULT_VARIABLE TMG_PATCH_RESULT)
-	if(NOT TMG_PATCH_RESULT EQUAL 0)
-		message(FATAL_ERROR "cmake/PatchTextEditor.cmake failed")
-	endif()
-	add_library(tmg_imgui STATIC
-		"${imgui_SOURCE_DIR}/imgui.cpp"
-		"${imgui_SOURCE_DIR}/imgui_demo.cpp"
-		"${imgui_SOURCE_DIR}/imgui_draw.cpp"
-		"${imgui_SOURCE_DIR}/imgui_tables.cpp"
-		"${imgui_SOURCE_DIR}/imgui_widgets.cpp"
-		"${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
-		"${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp"
-		"${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp"
-		"${imguicolortextedit_SOURCE_DIR}/TextEditor.cpp")
-	target_include_directories(tmg_imgui PUBLIC
-		"${imgui_SOURCE_DIR}"
-		"${imgui_SOURCE_DIR}/backends"
-		"${imguicolortextedit_SOURCE_DIR}")
-	# デモのウィンドウは使わない (imgui.ini も書かない。Sdl/EditorWindow で IniFilename = nullptr。
-	# 並べ方は EditorUi/ChartEditor が editor_layout.ini に読み書きする)
-	target_compile_definitions(tmg_imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS)
-	target_include_directories(tmg_imgui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/cmake") # (TextEditor.h・.cpp に足した矩形選択: cmake/TextEditorBoxMembers.inl・TextEditorBox.inl)
-	target_link_libraries(tmg_imgui PUBLIC ${TMG_SDL3})
-	if(MSVC)
-		target_compile_options(tmg_imgui PRIVATE /utf-8)
-	endif()
-endif()
+# 譜面エディター (別のウィンドウ。Sdl/EditorWindow・Gui・EditorUi/ChartEditor)。
+# OFF なら入れず、エディターを開こうとすると「このビルドには入っていない」と知らせる
+option(TMG_EDITOR "譜面エディターを入れる" ON)
 
 # スキンの要素 (Skins/<スキン>/*.lua。Script/SkinElements) の Lua 5.4 (MIT)。
 #   - C++ としてコンパイルする: Lua のエラーが longjmp ではなく例外で飛ぶので、C++ の関数 (Lua から呼ばれるもの) のデストラクターが必ず動く
@@ -241,11 +215,12 @@ add_subdirectory("${TMG_ROOT_DIR}/math_expr_jit_cpp" "${CMAKE_CURRENT_BINARY_DIR
 # ゲームのソースは、次の静的ライブラリと exe に分ける。上のものは下のものだけを使う (下のものから上のものは呼ばない)。
 #   TaikoManyGimmicks (exe): 残り全部 (スキン・画面・演奏・録画・譜面エディターの画面 (src/EditorUi/) など)
 #   tmg_editor:     譜面エディターの、ゲームに頼らない処理 (src/Editor/。文の行と時刻の対応・音符の書き換え・トランスフォームの値・
-#                   文の色分け・キー・波形・スペクトログラム・BPM 推定)。tmg_chart を使う。
+#                   文の色分け・キー・波形・スペクトログラム・BPM 推定)。tmg_chart と tmg_gui を使う。
 #                   エディターの画面 (ChartEditor) は、ゲームの状態 (GameContext) を触るので exe に置く
 #   tmg_chart:      譜面の読み込み (src/Chart/。.tja・.tmg の解析・ヘッダ・書き方の確かめ・.tja から .tmg への変換)。tmg_core を使う。
 #                   設定とスキンは、読み方 (ChartReadOptions) として値で受け取る
 #   tmg_core:       時計・キー入力・フェード・ダイアログなど、画面の土台 (src/Core/)。tmg_util と tmg_sdl を使う
+#   tmg_gui:        譜面エディターの画面の部品 (src/Gui/。ボタン・入力欄・表・ドッキング・テキスト欄。見た目は RmlUi)。tmg_util と tmg_sdl を使う
 #   tmg_sdl:        SDL3 のラッパー (src/Sdl/。描画・文字・入力・音・ウィンドウ・3D のモデル)。ゲームのほかのところは使わない
 #   tmg_util:       文字列・数・文字コード・ファイル・zip・外部のプログラム・数式など (src/Util/)。SDL を使わない (PlatformBase.h を読む)
 #   tmg_thirdparty: 1 ファイルで完結するライブラリ (third_party/ の stb_image・stb_vorbis・dr_libs・cgltf) の実装 (src/ThirdParty/)
@@ -256,8 +231,9 @@ file(GLOB_RECURSE TMG_SDL_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}
 file(GLOB_RECURSE TMG_CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/Core/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/Core/*.h")
 file(GLOB_RECURSE TMG_CHART_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/Chart/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/Chart/*.h")
 file(GLOB_RECURSE TMG_EDITOR_LIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/Editor/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/Editor/*.h")
+file(GLOB_RECURSE TMG_GUI_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/Gui/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/Gui/*.h")
 file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
-list(REMOVE_ITEM GAME_SOURCES ${TMG_THIRDPARTY_SOURCES} ${TMG_UTIL_SOURCES} ${TMG_SDL_SOURCES} ${TMG_CORE_SOURCES} ${TMG_CHART_SOURCES} ${TMG_EDITOR_LIB_SOURCES})
+list(REMOVE_ITEM GAME_SOURCES ${TMG_THIRDPARTY_SOURCES} ${TMG_UTIL_SOURCES} ${TMG_SDL_SOURCES} ${TMG_GUI_SOURCES} ${TMG_CORE_SOURCES} ${TMG_CHART_SOURCES} ${TMG_EDITOR_LIB_SOURCES})
 
 # 共通の設定
 add_library(tmg_common INTERFACE)
@@ -286,11 +262,26 @@ endif()
 # -DTMG_PCH=OFF で使わない (ヘッダーの #include 漏れを確かめるとき)
 option(TMG_PCH "標準ライブラリのヘッダーをプリコンパイルする" ON)
 
+# コンパイラーが新しくなったら、プリコンパイルヘッダーも作り直す (Visual Studio を更新すると、前の版で作ったものは読めずに、エラー C1853 で止まるため)
+function(tmg_refresh_pch target)
+	if(MSVC)
+		get_target_property(folder ${target} BINARY_DIR)
+		set_source_files_properties("${folder}/CMakeFiles/${target}.dir/cmake_pch.c" "${folder}/CMakeFiles/${target}.dir/cmake_pch.cxx"
+			TARGET_DIRECTORY ${target} PROPERTIES OBJECT_DEPENDS "${CMAKE_CXX_COMPILER}")
+	endif()
+endfunction()
+foreach(library SDL3-static rmlui_core) # (自分のプリコンパイルヘッダーを使うライブラリ)
+	if(TARGET ${library})
+		tmg_refresh_pch(${library})
+	endif()
+endforeach()
+
 # ゲームのライブラリ・exe に共通の設定を付ける
 function(tmg_use_common target)
 	target_link_libraries(${target} PRIVATE tmg_common)
 	if(TMG_PCH)
 		target_precompile_headers(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Pch.h")
+		tmg_refresh_pch(${target})
 	endif()
 endfunction()
 
@@ -303,12 +294,15 @@ target_link_libraries(tmg_util PRIVATE tmg_thirdparty math_expr)
 
 add_library(tmg_sdl STATIC ${TMG_SDL_SOURCES})
 tmg_use_common(tmg_sdl)
-target_link_libraries(tmg_sdl PRIVATE tmg_thirdparty ${TMG_SDL3} ${TMG_FREETYPE} tmg_ufbx)
-if(TMG_EDITOR)
-	target_link_libraries(tmg_sdl PRIVATE tmg_imgui)
-endif()
+target_link_libraries(tmg_sdl PRIVATE tmg_thirdparty ${TMG_SDL3} ${TMG_FREETYPE} tmg_ufbx rmlui_core)
 if(WIN32)
 	target_link_libraries(tmg_sdl PRIVATE dwmapi)
+endif()
+
+if(TMG_EDITOR)
+	add_library(tmg_gui STATIC ${TMG_GUI_SOURCES})
+	tmg_use_common(tmg_gui)
+	target_link_libraries(tmg_gui PUBLIC tmg_util tmg_sdl PRIVATE ${TMG_SDL3} rmlui_core)
 endif()
 
 add_library(tmg_core STATIC ${TMG_CORE_SOURCES})
@@ -323,22 +317,28 @@ add_library(tmg_editor STATIC ${TMG_EDITOR_LIB_SOURCES})
 tmg_use_common(tmg_editor)
 target_link_libraries(tmg_editor PUBLIC tmg_chart)
 if(TMG_EDITOR)
-	target_link_libraries(tmg_editor PUBLIC tmg_imgui) # (文の色分け・キーは ImGuiColorTextEdit・Dear ImGui の型を使う)
+	target_link_libraries(tmg_editor PUBLIC tmg_gui) # (文の色分け・キー)
 endif()
 
-add_executable(TaikoManyGimmicks WIN32 ${GAME_SOURCES})
+# UI の文書 (src/Ui の .rml・.rcss。Sdl/UiView が読む) を C++ のソースにして、exe に埋め込む (書き換えると作り直す)
+file(GLOB TMG_UI_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/Ui/*.rml" "${CMAKE_CURRENT_SOURCE_DIR}/src/Ui/*.rcss")
+set(TMG_UI_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/UiFiles.cpp")
+add_custom_command(OUTPUT "${TMG_UI_SOURCE}"
+	COMMAND ${CMAKE_COMMAND} "-DFOLDER=${CMAKE_CURRENT_SOURCE_DIR}/src/Ui" "-DOUTPUT=${TMG_UI_SOURCE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedUiFiles.cmake"
+	DEPENDS ${TMG_UI_FILES} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedUiFiles.cmake"
+	COMMENT "UI の文書を C++ のソースにする"
+	VERBATIM)
+
+add_executable(TaikoManyGimmicks WIN32 ${GAME_SOURCES} "${TMG_UI_SOURCE}")
 tmg_use_common(TaikoManyGimmicks)
-target_link_libraries(TaikoManyGimmicks PRIVATE tmg_editor tmg_chart tmg_core tmg_sol2 tmg_wasmtime)
+target_link_libraries(TaikoManyGimmicks PRIVATE tmg_editor tmg_chart tmg_core tmg_sol2 tmg_wasmtime rmlui_core)
 if(TMG_VULKAN_VIDEO)
 	target_link_libraries(TaikoManyGimmicks PRIVATE Vulkan::Headers)
 	target_compile_definitions(TaikoManyGimmicks PRIVATE TMG_VULKAN_VIDEO=1 VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1)
 endif()
-if(TMG_EDITOR)
-	target_link_libraries(TaikoManyGimmicks PRIVATE tmg_imgui)
-endif()
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
-	${TMG_THIRDPARTY_SOURCES} ${TMG_UTIL_SOURCES} ${TMG_SDL_SOURCES} ${TMG_CORE_SOURCES} ${TMG_CHART_SOURCES} ${TMG_EDITOR_LIB_SOURCES} ${GAME_SOURCES})
+	${TMG_THIRDPARTY_SOURCES} ${TMG_UTIL_SOURCES} ${TMG_SDL_SOURCES} ${TMG_GUI_SOURCES} ${TMG_CORE_SOURCES} ${TMG_CHART_SOURCES} ${TMG_EDITOR_LIB_SOURCES} ${GAME_SOURCES})
 
 if(WIN32)
 	# マニフェストの版 (a.b.c.d) は、src/App/Application.h の Version (ver1.1 など) から作る。版を上げるときに直すのを Application.h だけにするため
@@ -455,9 +455,12 @@ if(EXISTS "${TMG_ROOT_DIR}/Skins")
 	add_dependencies(TaikoManyGimmicks tmg_skins)
 endif()
 
-# 画面に出す言葉の訳 (Languages/*.json。Util/Localization) を exe の隣に写す (ビルドのたびに。tools/UpdateLanguageKeys.py で鍵をそろえる)
+# 画面に出す言葉の訳 (Languages/*.json。Util/Localization。tools/UpdateLanguageKeys.py で鍵をそろえる) を exe の隣に写す。
+# ビルドのたびに、元のほうが新しいものを写す (訳だけを直したときも写るように、exe のリンクとは別のターゲットにする)
 if(EXISTS "${TMG_ROOT_DIR}/Languages")
-	add_custom_command(TARGET TaikoManyGimmicks POST_BUILD
-		COMMAND ${CMAKE_COMMAND} -E copy_directory "${TMG_ROOT_DIR}/Languages" "${TMG_OUTPUT_DIR}/Languages"
+	add_custom_target(tmg_languages ALL
+		COMMAND ${CMAKE_COMMAND} "-DSOURCE=${TMG_ROOT_DIR}/Languages" "-DDEST=${TMG_OUTPUT_DIR}/Languages" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyNewer.cmake"
+		COMMENT "言葉の訳を exe の隣に写す"
 		VERBATIM)
+	add_dependencies(TaikoManyGimmicks tmg_languages)
 endif()

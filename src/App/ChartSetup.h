@@ -28,8 +28,10 @@ public:
 		std::string fetchUrl;                // 空でなければ、yt-dlp で取得してから LoadSong する (WAVEURL:)
 	};
 
-	// 譜面の読み方 (設定のうち読み込みが使うものと、スキンの寸法の写し)
-	static ChartReadOptions ReadOptions(const GameConfig& config, const SkinMetrics& skin);
+	// 譜面の読み方 (設定のうち読み込みが使うものと、スキンの寸法の写し)。environment: 再現環境 (これから読む譜面なら EnvironmentFor、読んである譜面なら ChartData::Environment)
+	static ChartReadOptions ReadOptions(const GameConfig& config, const SkinMetrics& skin, GameEnvironment environment);
+	// 譜面 path を読むときの再現環境: 譜面のフォルダか上のフォルダの genre.ini に EnvironmentMode があればそれ (一番近いもの)、無ければ設定の EnvironmentMode
+	static GameEnvironment EnvironmentFor(const GameConfig& config, const std::string& path);
 
 	// 曲 (WAVE:) を読み始める。譜面制作モードで読み直すときは前回の曲をそのまま使う
 	//   WAVE: のファイルがあればそれを読む。無くて WAVEURL: があれば、キャッシュがあればそれを読み、

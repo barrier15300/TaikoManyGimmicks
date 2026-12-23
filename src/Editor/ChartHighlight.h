@@ -1,14 +1,12 @@
 ﻿#pragma once
 #if TMG_EDITOR
-#include <TextEditor.h>
+#include "Gui/TextEditor.h"
 
 namespace tmg {
 
-// 譜面エディターのテキストの色分け (ImGuiColorTextEdit の言語の定義と色)
+// 譜面エディターのテキストの色分け (gui::TextEditor に渡す、行の色を決める関数と色)
 //
-// ImGuiColorTextEdit の字句ごとの色分け (前の字句も前の行も見えない) の代わりに、行全体と前の行の様子を見て色を付ける
-// (取ってきた ImGuiColorTextEdit に足した入り口 LanguageDefinition::mColorizeRange を使う。cmake/PatchTextEditor.cmake)。
-// 行の種類:
+// 行全体と前の行の様子を見て色を付ける。行の種類:
 //   - // から行の終わり: コメント (WAVEURL: の値の中の // はコメントにしない)
 //   - #名前 で始まる行: 命令。#名前 は命令の色。後ろ (TJA の引数・TMG の括弧の中) は下の「式」の規則
 //   - 名前: で始まる行 (TITLE:… など): ヘッダー。名前と ':' はヘッダーの色。値は名前で決まる色
@@ -26,10 +24,9 @@ namespace tmg {
 class ChartHighlight {
 public:
 	ChartHighlight() = delete;
-	// 譜面の言語の定義 (tmg: .tmg なら true)
-	static TextEditor::LanguageDefinition Language(bool tmg);
-	// 色 (ImGuiColorTextEdit の暗い色を元に、上の規則の色を入れたもの)
-	static TextEditor::Palette Colors();
+	// 行の色を決める関数 (tmg: .tmg なら true)
+	static gui::TextEditor::Colorizer Colorizer(bool tmg);
+	static gui::TextColors Colors();
 	// 行が #START か #END の命令か (書き換えたら、後ろの行の色が変わる。ChartEditor が全部を色分けし直す)
 	static bool IsBlockBoundary(std::string_view line);
 	// 音符の行を読んで、入っている連打・風船の区間の頭の数字 (5・6・7・9。外なら 0) を進める (inside: #START〜#END の中。命令・ヘッダーの行なら変えない)。

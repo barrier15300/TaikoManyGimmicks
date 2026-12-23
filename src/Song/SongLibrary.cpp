@@ -1,11 +1,10 @@
-﻿#include "Util/NumberParse.h"
-#include "Song/SongLibrary.h"
+﻿#include "Song/SongLibrary.h"
+#include "Song/GenreIni.h"
 #include "Chart/ChartInfo.h"
 #include "Chart/ChartHeader.h"
+#include "Config/GameConfig.h"
 #include "Core/Dialog.h"
 #include "Util/Encoding.h"
-#include "Util/Text.h"
-#include "Util/TextFileReader.h"
 
 namespace tmg {
 
@@ -59,6 +58,11 @@ void SongLibrary::Scan(const std::vector<std::filesystem::path>& folders, bool q
 	if (!state.unreadable.empty()) {
 		Dialog::Notify(lang_.Format("Songs フォルダの中に、読めないフォルダがあります (読める分だけ読み込みました):{0}", listOf(state.unreadable)), "WARNING", quiet);
 	}
+	if (!state.badEnvironments.empty()) {
+		std::string names;
+		for (const GameEnvironment environment : GameConfig::Environments) { names += (names.empty() ? "" : " / ") + std::string(GameConfig::EnvironmentName(environment)); }
+		Dialog::Notify(lang_.Format("genre.ini の EnvironmentMode に、使えない値が書いてあります (書いていないものとして扱います。使える値: {0}):{1}", names, listOf(state.badEnvironments)), "WARNING", quiet);
+	}
 	if (songs_.empty()) {
 		Dialog::Notify(lang_.Tr("譜面が 1 つもありません。\nSongs フォルダに、譜面 (.tja・.tmg) と曲のファイルを入れてから、起動し直すか、曲の一覧を読み直してください"), "WARNING", quiet);
 	}
@@ -91,16 +95,25 @@ void SongLibrary::ReportFailures(const std::vector<std::string>& failures, bool 
 }
 
 void SongLibrary::ScanDirectory(const std::filesystem::path& directory, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state) {
-	const std::filesystem::path iniPath = directory / L"genre.ini";
-	std::error_code error;
-	if (std::filesystem::is_regular_file(iniPath, error)) {
+	if (auto ini = GenreIni::Read(directory)) {
 		SongBox box;
-		box.genre = ReadGenre(iniPath);
-		box.genre->folder = directory;
-		box.addR = box.genre->addR;
-		box.addG = box.genre->addG;
-		box.addB = box.genre->addB;
-		ScanContents(directory, box.genre->children, box, state);
+		box.genre = std::make_unique<SongGenre>();
+		SongGenre& genre = *box.genre;
+		genre.name = ini->name.empty() ? Encoding::FromPath(directory.filename()) : std::move(ini->name);
+		genre.caption = std::move(ini->caption);
+		genre.folder = directory;
+		if (ini->color) {
+			// 加算色 ((値 - 128) * 2)
+			auto add = [&](int shift) { return ((int)((*ini->color >> shift) & 0xFF) - 128) * 2; };
+			genre.addR = add(16);
+			genre.addG = add(8);
+			genre.addB = add(0);
+		}
+		if (!ini->badEnvironment.empty()) { state.badEnvironments.push_back(Encoding::FromPath(directory / GenreIni::FileName) + ": " + ini->badEnvironment); }
+		box.addR = genre.addR;
+		box.addG = genre.addG;
+		box.addB = genre.addB;
+		ScanContents(directory, genre.children, box, state);
 		out.push_back(std::move(box));
 		return;
 	}
@@ -163,40 +176,6 @@ bool SongLibrary::AddSong(const std::filesystem::path& file, std::vector<SongBox
 	out.push_back(std::move(box));
 	state.loaded++;
 	return true;
-}
-
-std::unique_ptr<SongGenre> SongLibrary::ReadGenre(const std::filesystem::path& iniPath) {
-	auto genre = std::make_unique<SongGenre>();
-	TextFileReader reader;
-	if (!reader.Read(Encoding::FromPath(iniPath))) { return genre; }
-
-	// "#RRGGBB" → 加算色 ((値 - 128) * 2)
-	auto parseColor = [](std::string text, int& r, int& g, int& b) {
-		if (!text.empty() && text[0] == '#') { text.erase(0, 1); }
-		const int value = NumberParse::Int(text, 16);
-		r = (((value >> 16) & 0xFF) - 128) * 2;
-		g = (((value >> 8) & 0xFF) - 128) * 2;
-		b = ((value & 0xFF) - 128) * 2;
-	};
-	auto valueOf = [](std::string_view line, std::string_view key) {
-		return std::string(line.substr(key.size()));
-	};
-
-	for (const std::string_view raw : reader.LineViews()) {
-		const std::string_view line = Text::TrimView(Text::RemoveCommentView(raw)); // (行のコメントと前後の空白を除く)
-		try {
-			if (line.starts_with("GenreName=")) { genre->name = valueOf(line, "GenreName="); }
-			if (line.starts_with("GenreCaption=")) { genre->caption = valueOf(line, "GenreCaption="); }
-			if (line.starts_with("GenreColor=")) { parseColor(valueOf(line, "GenreColor="), genre->addR, genre->addG, genre->addB); }
-		}
-		catch (...) {
-			// 色の書式が不正なら無視
-		}
-	}
-	if (genre->name.empty()) {
-		genre->name = Encoding::FromPath(iniPath.parent_path().filename());
-	}
-	return genre;
 }
 
 // ------------------------------------------------------------

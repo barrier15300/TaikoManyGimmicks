@@ -1,0 +1,145 @@
+/* どの画面の文書でも使う、基本の形・色・部品。
+   長さの単位は dp (画面の大きさや設定の倍率に合わせて伸びる)。使える飾りは src/Sdl/RmlInternal.h の RmlRenderer に書いた */
+
+body, div, p { display: block; }
+
+body {
+	/* 色 */
+	--back: #16181e;         /* いちばん奥 */
+	--panel: #20232c;        /* 面 */
+	--row: #262a35;          /* 一覧の行 */
+	--row-hover: #2e3340;
+	--row-selected: #3a4052;
+	--field: #181b22;        /* 値の欄 */
+	--button: #3c4254;
+	--button-hover: #4e566c;
+	--line: #3a4050;         /* 枠・区切りの線 */
+	--text: #eceff5;
+	--soft: #c8cdd8;         /* 説明の文 */
+	--sub: #969eb0;          /* 補足の文字 */
+	--off: #545a6a;
+	--accent: #f5823c;
+	--good: #5ac882;
+	--bad: #f05a5a;
+	--don: #e6503c;
+	--ka: #46aae6;
+
+	width: 100%;
+	height: 100%;
+	font-family: ui;
+	font-size: 15dp;
+	line-height: 1.3;
+	color: var(--text);
+	word-break: break-all;   /* 日本語は文字の間で折り返す */
+}
+/* 空白で区切る言葉は、空白で折り返す */
+body.latin { word-break: break-word; }
+
+/* 1 行に収めて、入らない分は … にする */
+.fit {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* 線のアイコン (色は文字の色) */
+.icon { width: 18dp; height: 18dp; }
+.icon.minus { decorator: icon(minus 2.2); }
+.icon.plus { decorator: icon(plus 2.2); }
+.icon.left { decorator: icon(chevron-left 2.2); }
+.icon.right { decorator: icon(chevron-right 2.2); }
+.icon.down { decorator: icon(chevron-down 2.2); }
+.icon.check { decorator: icon(check 2.6); }
+.icon.close { decorator: icon(close 2.2); }
+.icon.reset { decorator: icon(reset 2.2); }
+.icon.reload { decorator: icon(reload 2.2); }
+.icon.edit { decorator: icon(edit 2); }
+.icon.warning { decorator: icon(warning 2); }
+
+/* キーの名前 */
+.key {
+	display: block;
+	padding: 0 6dp;
+	height: 18dp;
+	line-height: 18dp;
+	border: 1dp var(--off);
+	border-radius: 4dp;
+	font-size: 12dp;
+	color: var(--soft);
+	white-space: nowrap;
+}
+
+/* 値の欄 (ボタンと値をつなげて 1 つに見せる) */
+.control {
+	display: flex;
+	box-sizing: border-box;
+	height: 34dp;
+	border: 1dp var(--line);
+	border-radius: 6dp;
+	background-color: var(--field);
+	transition: border-color 0.1s;
+}
+.control:hover, .control.opened { border-color: var(--off); }
+.control.editing { border-color: var(--accent); }
+.control .box {
+	flex: 1 1 0;
+	padding: 0 10dp;
+	height: 32dp;
+	line-height: 32dp;
+}
+.control .press {
+	display: flex;
+	flex: 0 0 34dp;
+	align-items: center;
+	justify-content: center;
+	margin: 2dp;
+	width: 30dp;
+	height: 28dp;
+	border-radius: 4dp;
+	color: var(--sub);
+	transition: background-color color 0.1s;
+}
+.control .press:hover { background-color: var(--button); color: var(--text); }
+
+/* 文字の入力欄 */
+input {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	height: 32dp;
+	padding: 0 10dp;
+	line-height: 32dp;
+	cursor: text;
+	caret-color: var(--accent);
+}
+input selection { background-color: #6b4630; color: var(--text); }
+
+/* 小さなボタン */
+.chip {
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	height: 28dp;
+	padding: 0 10dp;
+	border-radius: 5dp;
+	background-color: var(--button);
+	font-size: 14dp;
+	white-space: nowrap;
+	transition: background-color 0.1s;
+}
+.chip:hover { background-color: var(--button-hover); }
+
+/* 送る一覧の、右端のつまみ */
+scrollbarvertical { width: 14dp; }
+scrollbarvertical slidertrack { width: 14dp; }
+scrollbarvertical sliderbar {
+	margin-left: 7dp;
+	width: 6dp;
+	min-height: 28dp;
+	border-radius: 3dp;
+	background-color: var(--off);
+	transition: background-color 0.1s;
+}
+scrollbarvertical sliderbar:hover, scrollbarvertical sliderbar:active { background-color: var(--sub); }
+scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; height: 0; }
+.fits > scrollbarvertical { opacity: 0; pointer-events: none; } /* (全部入っている) */

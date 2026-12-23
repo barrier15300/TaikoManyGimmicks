@@ -1,0 +1,130 @@
+<rml>
+<head>
+	<title>config</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<link type="text/rcss" href="config.rcss"/>
+</head>
+<!-- 設定画面。{{ }} と data-… の名前は src/Scenes/ConfigView.h の Model。
+     part は押せる部品の名前で、押したときの動きは ConfigScene::Press (index は行、sub はその中の番号) -->
+<body data-model="config" data-class-latin="latin" data-class-listing="list_open">
+
+	<div id="side">
+		<div id="heading">{{heading}}</div>
+		<div class="tab" data-for="tab, t : tabs" part="tab" data-attr-index="t" data-class-selected="t == page" data-class-divided="tab.divided">
+			<div class="bar"/>
+			<div class="fit">{{tab.title}}</div>
+		</div>
+		<div id="paging"><div class="key">Tab</div><div>{{paging}}</div></div>
+	</div>
+
+	<div id="main">
+		<div id="head">
+			<div id="title">{{title}}</div>
+			<div id="status" data-class-error="status_error" data-class-shown="status_shown">
+				<div class="icon check" data-if="!status_error"/>
+				<div class="icon warning" data-if="status_error"/>
+				<div class="fit">{{status}}</div>
+			</div>
+		</div>
+
+		<div id="area">
+			<div id="list">
+				<div id="guide" data-if="guide != ''">{{guide}}</div>
+
+				<div id="rows">
+					<div class="row" data-for="row, r : rows" part="row" data-attr-index="r"
+						data-class-selected="r == cursor" data-class-blocked="row.blocked">
+						<div class="bar"/>
+						<div class="names">
+							<div class="label fit">{{row.label}}</div>
+							<div class="name fit">{{row.name}}</div>
+						</div>
+						<div class="chip reset" part="reset" data-if="row.modified"><div class="icon reset"/><div>{{reset_text}}</div></div>
+
+						<!-- 真偽値 -->
+						<div class="toggle value" part="toggle" data-if="row.kind == 'toggle'" data-class-on="row.on">
+							<div class="toggle-text">{{row.value}}</div>
+							<div class="track"><div class="knob"/></div>
+						</div>
+
+						<!-- 選択肢 -->
+						<div class="choice control value" data-if="row.kind == 'choice'" data-class-opened="row.opened">
+							<div class="press" part="less"><div class="icon left"/></div>
+							<div class="box" part="box"><div class="fit">{{row.value}}</div></div>
+							<div class="press" part="more"><div class="icon right"/></div>
+						</div>
+
+						<!-- 数・文字列 (入力している間は、値の代わりに入力欄) -->
+						<div class="presets" data-if="row.presets.size > 0">
+							<div class="chip" data-for="preset, p : row.presets" part="preset" data-attr-sub="p"><div>{{preset}}</div></div>
+						</div>
+						<div class="control value" data-if="row.kind == 'number' || row.kind == 'text'" data-class-number="row.kind == 'number'"
+							data-class-text="row.kind == 'text'" data-class-opened="row.opened" data-class-editing="row.edit.size > 0">
+							<div class="press" part="less" data-if="row.kind == 'number'"><div class="icon minus"/></div>
+							<div class="field" data-for="row.edit"><input type="text"/></div>
+							<div class="box" part="box" data-if="row.edit.size == 0" data-class-faint="row.faint"><div class="fit">{{row.value}}<span class="unit">{{row.unit}}</span></div></div>
+							<div class="press" part="more" data-if="row.kind == 'number'"><div class="icon plus"/></div>
+							<div class="press" part="open" data-if="row.listed"><div class="icon down"/></div>
+						</div>
+
+						<!-- キー (ショートカット) -->
+						<div class="keys control value" data-if="row.kind == 'key'" data-class-waiting="row.waiting">
+							<div class="glow"/>
+							<div class="box" part="box" data-class-faint="row.faint" data-class-conflict="row.conflict"><div class="fit">{{row.value}}</div></div>
+						</div>
+					</div>
+				</div>
+
+				<div id="note" data-if="note != ''">{{note}}</div>
+
+				<!-- 太鼓の打面ごとの、割り当てたキー -->
+				<div id="pads">
+					<div class="pad" data-for="pad, p : pads" part="pad" data-attr-index="p" data-class-selected="p == cursor" data-class-don="pad.don">
+						<div class="drum"/>
+						<div class="pad-label fit">{{pad.label}}</div>
+						<div class="cells">
+							<div class="cell" data-for="cell, c : pad.cells" part="cell" data-attr-sub="c"
+								data-class-selected="p == cursor && c == slot" data-class-waiting="cell.waiting"
+								data-class-conflict="cell.conflict" data-class-adder="cell.adder">
+								<div class="glow"/>
+								<div class="icon plus" data-if="cell.adder && !cell.waiting"/>
+								<div class="fit" data-if="!cell.adder || cell.waiting">{{cell.text}}</div>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+			<div class="fade" id="fade-top"/>
+			<div class="fade" id="fade-bottom"/>
+		</div>
+
+		<!-- 選んでいる項目の説明 -->
+		<div id="detail">
+			<div id="detail-head">
+				<div id="detail-title" class="fit">{{detail_title}}</div>
+				<div id="detail-name" class="fit">{{detail_name}}</div>
+				<div id="warning" data-if="warning != ''"><div class="icon warning"/><div class="fit">{{warning}}</div></div>
+			</div>
+			<div id="description">{{description}}</div>
+			<div id="facts">
+				<div class="fact" data-for="fact : facts"><div class="fact-name">{{fact.name}}</div><div class="fact-value fit">{{fact.value}}</div></div>
+			</div>
+			<div id="hints">
+				<div class="hint" data-for="hint : hints"><div class="key" data-if="hint.keys != ''">{{hint.keys}}</div><div>{{hint.text}}</div></div>
+			</div>
+		</div>
+	</div>
+
+	<!-- プルダウン (場所は ConfigView が決める) -->
+	<div id="popup" part="popup" data-if="list_open">
+		<div id="items">
+			<div class="item" data-for="item, i : items" part="item" data-attr-index="i" data-class-selected="i == item_cursor && item.enabled"
+				data-class-chosen="item.chosen" data-class-disabled="!item.enabled" data-class-caption="item.caption">
+				<div data-attr-class="'mark icon ' + item.mark" data-if="!item.caption"/>
+				<div class="item-label fit">{{item.label}}</div>
+				<div class="item-note fit">{{item.note}}</div>
+			</div>
+		</div>
+	</div>
+</body>
+</rml>

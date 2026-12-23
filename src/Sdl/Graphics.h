@@ -66,9 +66,8 @@ public:
 	void DrawRectExtend(float x1, float y1, float x2, float y2, int srcX, int srcY, int srcW, int srcH) const;
 	// GPU の画像と、その中のこの画像の範囲 (UV。0〜1)。無効なら false (メッシュに貼る: gfx::DrawMesh)
 	bool GpuView(std::shared_ptr<sdl::GpuImage>& image, float& u0, float& v0, float& u1, float& v1) const;
-	// 譜面エディター (Dear ImGui。同じ GPU のデバイスで描く) に渡す: GPU のテクスチャ (ImTextureID) と、その中のこの画像の範囲 (UV。0〜1)。
-	// 無効なら false。ゲームの画像をそのまま (写さずに) エディターの画面に描くのに使う
-	bool EditorView(std::uint64_t& texture, float& u0, float& v0, float& u1, float& v1) const;
+	// ゲームの画面 (最後に描いたフレーム。gfx::ScreenWidth × ScreenHeight) の画像。譜面エディターに、写さずに出すのに使う
+	static Texture Screen();
 
 protected:
 	std::shared_ptr<sdl::GpuImage> image_;
@@ -102,8 +101,6 @@ namespace gfx {
 // ゲームの画面の大きさ
 int ScreenWidth();
 int ScreenHeight();
-// 譜面エディター (同じ GPU のデバイスで描く) に渡す: ゲームの画面 (最後に描いたフレーム。ScreenWidth × ScreenHeight) の GPU のテクスチャ。無ければ false
-bool ScreenEditorView(std::uint64_t& texture);
 
 // ---------------------------------------------------------------------------
 // 描画の設定 (以後の描画に効く)
@@ -119,6 +116,9 @@ enum class Blend {
 	Screen,   // スクリーン
 	Lighten,  // 比較 (明): 明るいほう
 	Darken,   // 比較 (暗): 暗いほう
+	// 以下は、描くものの濃さ (透明度 × alpha) だけを使い、描画先を色も透明度も薄める (描くものの色は使わない)
+	Mask,  // マスク: 濃さを掛ける (濃い所だけを残す)。EndLayer で重ねるときは、何も描いていない所 (濃さ 0) も消す
+	Erase, // 消しゴム: 濃い所を消す
 };
 void SetBlend(Blend blend, int alpha = 255);
 Blend GetBlend(int* alpha = nullptr);
@@ -148,7 +148,8 @@ void ResetClip();
 // レイヤーとエフェクト
 // ---------------------------------------------------------------------------
 // カスタムシェーダー (エフェクトのピクセルシェーダー。スキンの HLSL を DXC で変換したもの。ShaderCompiler)。コピーすると同じものを指す
-//   入力: 画像 1 枚 (space2 の 0 番。色に透明度が掛かっている) と uniform (space3 の 0 番。Effect.hlsl の EffectUniforms と同じ形)。
+//   入力: エフェクトをかける画像 (space2 の 0 番。色に透明度が掛かっている)・ほかの画像 kEffectImages 枚まで (同じく 1 番から。Effect::images) と
+//   uniform (space3 の 0 番。Graphics.cpp の EffectUniforms・スキンの tmg_effect.hlsli と同じ形)。
 //   出力: 同じ大きさの画像 (色に透明度を掛けて返す)
 class EffectShader {
 public:
@@ -167,6 +168,8 @@ private:
 
 // カスタムシェーダーに渡せる値の数 (スキンの tmg_effect.hlsli の TmgParams と同じ)
 constexpr size_t kEffectParams = 64;
+// カスタムシェーダーに渡せる、ほかの画像の数 (スキンの tmg_effect.hlsli の Image1〜Image3)
+constexpr size_t kEffectImages = 3;
 
 // レイヤーにかけるエフェクト 1 つ (EndLayer)。使う値は種類ごと
 class Effect {
@@ -177,7 +180,7 @@ public:
 		Shadow,  // 影: x・y (ずれ)・radius (ぼかし)・color・alpha
 		Outline, // 縁取り: size (太さ)・radius (ぼかし)・color・alpha
 		Matrix,  // 色の行列 (色調補正・単色化): matrix
-		Shader,  // カスタムシェーダー: shader・params・padding・time
+		Shader,  // カスタムシェーダー: shader・params・images・padding・time
 	};
 	Kind kind = Kind::Blur;
 	float radius = 0;    // ぼかしの半径 (px)
@@ -193,6 +196,7 @@ public:
 	std::array<float, 12> matrix{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
 	EffectShader shader;
 	std::array<float, kEffectParams> params{}; // シェーダーに渡す値
+	std::array<Texture, kEffectImages> images; // シェーダーに渡す、ほかの画像 (無効なら無し)
 	float padding = 0;              // シェーダーの絵が、描いたものの範囲から広がる幅 (px)
 	float time = 0;                 // シェーダーに渡す時刻 (秒)
 };
@@ -206,8 +210,33 @@ std::array<float, 12> ComposeColorMatrix(const std::array<float, 12>& first, con
 // 描いている間の座標は今の描画先のまま。EndLayer を呼ばずに Present すると、エフェクトをかけずに重ねる
 void BeginLayer();
 void EndLayer(std::span<const Effect> effects, Blend blend, int alpha);
+// 縁をなめらかにする (アンチエイリアスする) レイヤー。中で描いた三角形の縁が、マルチサンプルでなめらかになる (使えない環境では、ふつうのレイヤー)。
+// 画像の大きさは、いつも描画先と同じ。EndLayer で閉じる
+void BeginSmoothLayer();
 // 開いているレイヤーの数
 int LayerDepth();
+
+// ---------------------------------------------------------------------------
+// キャンバス
+// ---------------------------------------------------------------------------
+// 描いた絵をためておく画像。前のフレームの絵を、残したまま・薄めて使える (残像など)。描く画像としては、ふつうの Texture と同じ。
+// 色は 1 色 16 ビット (8 ビットだと、薄め続けても消えきらない跡が残る) で、透明度を掛けた形。
+// 描いている間 (BeginDraw から EndDraw まで) に、そのキャンバスを描く画像として使うと、BeginDraw の前の絵になる (少しずつ広げる・ずらすなど)
+class Canvas : public Texture {
+public:
+	Canvas() = default;
+	// 透明なキャンバスを作る。画像を作れなければ、描いても何も出ないもの (描いたものがほかの描画先に出ることも無い)
+	static Canvas Make(int width, int height);
+	// ここに描き始める (入れ子にできる)。keep: 前の絵を残す割合 (0: 消す・1: そのまま)。描く範囲は全体になる
+	void BeginDraw(float keep);
+	// 描き終える: 中で開いたままのレイヤーを閉じ、描画先と描く範囲を BeginDraw の前に戻す
+	void EndDraw();
+	// 透明にする
+	void Clear();
+	// 今の画面 (開いているレイヤー・キャンバスの下の描画先) に描いてある絵を、このキャンバスの大きさに伸び縮みさせて写す
+	// (描いている途中のキャンバスには使わない)
+	void CopyScreen();
+};
 
 // ---------------------------------------------------------------------------
 // 3D とメッシュ

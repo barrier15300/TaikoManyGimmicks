@@ -1,6 +1,7 @@
 ﻿// SDL3 のラッパー: フォント (FreeType)
 // フォントファイルはメモリに読んでから FreeType に渡す (Windows でも UTF-8 のパスで読めるように)。
 #include "Sdl/Font.h"
+#include "Sdl/FontInternal.h"
 #include "Sdl/GpuInternal.h"
 
 #ifdef _WIN32
@@ -33,23 +34,6 @@ namespace {
 constexpr int kPageSize = 1024;
 constexpr int kDefaultFontSize = 16;
 
-struct GlyphImage {
-	int page = -1;
-	int x = 0, y = 0, w = 0, h = 0; // ページの中の位置
-	int left = 0, top = 0;          // ペンの位置からの左・上 (上は正)
-};
-
-struct Glyph {
-	GlyphImage fill;
-	GlyphImage edge;
-	float advance = 0;
-};
-
-struct Page {
-	std::shared_ptr<GpuImage> image;
-	int shelfX = 0, shelfY = 0, shelfH = 0;
-};
-
 // フォントファイルの中身 (FT_New_Memory_Face の面が使い終わるまで持っておく)
 using FontFile = std::shared_ptr<const std::vector<unsigned char>>;
 
@@ -72,6 +56,7 @@ struct Fonts {
 	std::unordered_map<std::string, FontFile> files; // 読んだフォントファイル (パス → 中身)
 	std::shared_ptr<FontData> defaultFont;
 	std::shared_ptr<FontData> consoleFont; // コンソール風の等幅のフォント (英数字。日本語は既定のフォントで補う)
+	std::string consolePath;               // そのファイル (既定のフォントなら空)
 };
 
 Fonts& F() {
@@ -88,8 +73,9 @@ struct FontData {
 	int edge = 0;
 	int space = 0;
 	float ascent = 0;
+	bool alignTop = true; // 代わりのフォントの文字は、行の上端を本体にそろえる (でなければベースラインをそろえる。CreateEmFont)
 	std::unordered_map<char32_t, Glyph> glyphs;
-	std::vector<Page> pages;
+	std::shared_ptr<GlyphPages> pages;
 
 	~FontData() {
 		// (FreeType の後始末 (FontShutdown) の後なら、面は FT_Done_FreeType がまとめて捨ててある。もう触らない)
@@ -340,7 +326,8 @@ std::string NormalizeName(const std::string& name) {
 	return out;
 }
 
-bool OpenFace(const std::string& spec, int size, FontFace& out) {
+// size: 1 行の高さ (px。em なら 1 em の大きさ)
+bool OpenFace(const std::string& spec, int size, bool em, FontFace& out) {
 	const auto [path, index] = SplitFaceIndex(spec);
 	FontFile file = LoadFontFile(path);
 	if (!file) { return false; }
@@ -350,7 +337,7 @@ bool OpenFace(const std::string& spec, int size, FontFace& out) {
 	// 文字の高さ (上端から下端) が size に収まるように縮める (DxLib のフォントの大きさは 1 行の高さに近い)
 	const float ascent = face->size->metrics.ascender / 64.f;
 	const float descent = -face->size->metrics.descender / 64.f;
-	if (ascent + descent > size * 1.05f) {
+	if (!em && ascent + descent > size * 1.05f) {
 		const int pixel = std::max(1, (int)std::lround(size * size / (ascent + descent)));
 		FT_Set_Pixel_Sizes(face, 0, (FT_UInt)pixel);
 	}
@@ -360,58 +347,52 @@ bool OpenFace(const std::string& spec, int size, FontFace& out) {
 	return true;
 }
 
-Page NewPage() {
-	// 白 (透明度 0) で埋めておく (補間で隣を読んでも色が混ざらない)
-	std::vector<std::uint8_t> clear((size_t)kPageSize * kPageSize * 4, 0);
-	for (size_t i = 0; i < clear.size(); i += 4) { clear[i] = clear[i + 1] = clear[i + 2] = 255; }
-	Page page;
-	page.image = CreateImage(kPageSize, kPageSize, true, false, clear);
-	return page;
-}
-
-// グレースケールのビットマップをページに詰める
+// グレースケールか白黒のビットマップを、フォントのページに詰める
 GlyphImage Pack(FontData& font, const FT_Bitmap& bitmap, int left, int top) {
-	GlyphImage image;
-	image.left = left;
-	image.top = top;
-	image.w = (int)bitmap.width;
-	image.h = (int)bitmap.rows;
-	if (image.w == 0 || image.h == 0 || image.w > kPageSize || image.h > kPageSize) {
-		image.w = image.h = 0;
-		return image;
-	}
-	const int padded = 1;
-	if (font.pages.empty()) { font.pages.push_back(NewPage()); }
-	Page* page = &font.pages.back();
-	if (page->shelfX + image.w + padded > kPageSize) {
-		page->shelfX = 0;
-		page->shelfY += page->shelfH + padded;
-		page->shelfH = 0;
-	}
-	if (page->shelfY + image.h + padded > kPageSize) {
-		font.pages.push_back(NewPage());
-		page = &font.pages.back();
-	}
-	if (!page->image) { return GlyphImage{}; }
-	image.page = (int)font.pages.size() - 1;
-	image.x = page->shelfX;
-	image.y = page->shelfY;
-	page->shelfX += image.w + padded;
-	page->shelfH = std::max(page->shelfH, image.h);
-
-	std::vector<std::uint8_t> rgba((size_t)image.w * image.h * 4);
-	for (int y = 0; y < image.h; ++y) {
+	const int w = (int)bitmap.width, h = (int)bitmap.rows;
+	std::vector<std::uint8_t> coverage((size_t)w * h);
+	for (int y = 0; y < h; ++y) {
 		const unsigned char* row = bitmap.buffer + (ptrdiff_t)y * bitmap.pitch;
-		for (int x = 0; x < image.w; ++x) {
-			unsigned char coverage = 0;
-			if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) { coverage = (row[x >> 3] & (0x80 >> (x & 7))) ? 255 : 0; }
-			else { coverage = row[x]; }
-			std::uint8_t* p = &rgba[((size_t)y * image.w + x) * 4];
-			p[0] = p[1] = p[2] = 255;
-			p[3] = coverage;
+		for (int x = 0; x < w; ++x) {
+			coverage[(size_t)y * w + x] = bitmap.pixel_mode != FT_PIXEL_MODE_MONO ? row[x] : (row[x >> 3] & (0x80 >> (x & 7))) ? 255 : 0;
 		}
 	}
-	UpdateImage(page->image, image.x, image.y, image.w, image.h, rgba);
+	GlyphImage image = font.pages->Add(w, h, coverage);
+	image.left = left;
+	image.top = top;
+	return image;
+}
+
+} // namespace
+
+GlyphImage GlyphPages::Add(int w, int h, std::span<const std::uint8_t> coverage) {
+	GlyphImage image;
+	if (w <= 0 || h <= 0 || w > size_ || h > size_ || coverage.size() < (size_t)w * h) { return image; }
+	constexpr int kGap = 1; // 文字と文字の間 (補間で隣を読まないように)
+	Page* page = pages_.empty() ? nullptr : &pages_.back();
+	if (page != nullptr && page->shelfX + w + kGap > size_) {
+		page->shelfX = 0;
+		page->shelfY += page->shelfH + kGap;
+		page->shelfH = 0;
+	}
+	if (page == nullptr || page->shelfY + h + kGap > size_) {
+		// 新しいページ。白 (透明度 0) で埋めておく (補間で隣を読んでも色が混ざらない)
+		std::vector<std::uint8_t> clear((size_t)size_ * size_ * 4, 0);
+		for (size_t i = 0; i < clear.size(); i += 4) { clear[i] = clear[i + 1] = clear[i + 2] = 255; }
+		pages_.emplace_back().image = CreateImage(size_, size_, true, false, clear);
+		page = &pages_.back();
+	}
+	if (!page->image) { return image; }
+	image.page = (int)pages_.size() - 1;
+	image.x = page->shelfX;
+	image.y = page->shelfY;
+	image.w = w;
+	image.h = h;
+	page->shelfX += w + kGap;
+	page->shelfH = std::max(page->shelfH, h);
+	std::vector<std::uint8_t> rgba((size_t)w * h * 4, 255);
+	for (size_t i = 0; i < (size_t)w * h; ++i) { rgba[i * 4 + 3] = coverage[i]; }
+	UpdateImage(page->image, image.x, image.y, w, h, rgba);
 	return image;
 }
 
@@ -432,7 +413,7 @@ const Glyph& GetGlyph(FontData& font, char32_t cp) {
 			FT_Outline_Embolden(&slot->outline, (FT_Pos)((font.thick - 6) * font.size * 64 / 60));
 		}
 		glyph.advance = slot->advance.x / 64.f;
-		const float baselineShift = font.ascent - chosen->ascent; // 代わりのフォントのベースラインを本体に揃える
+		const float baselineShift = font.alignTop ? font.ascent - chosen->ascent : 0;
 		FT_Glyph outline = nullptr;
 		if (FT_Get_Glyph(slot, &outline) == 0) {
 			if (font.edge > 0 && F().stroker != nullptr) {
@@ -457,13 +438,15 @@ const Glyph& GetGlyph(FontData& font, char32_t cp) {
 	return font.glyphs.emplace(cp, glyph).first->second;
 }
 
-void PushGlyphQuad(const GlyphImage& image, float penX, float baseline, const float color[3], std::vector<Vertex>& out) {
+namespace {
+
+void PushGlyphQuad(const GlyphImage& image, int pageSize, float penX, float baseline, const float color[3], std::vector<Vertex>& out) {
 	if (image.page < 0 || image.w == 0) { return; }
 	const float x0 = std::round(penX) + image.left;
 	const float y0 = std::round(baseline) - image.top;
 	const float x1 = x0 + image.w, y1 = y0 + image.h;
-	const float u0 = (float)image.x / kPageSize, v0 = (float)image.y / kPageSize;
-	const float u1 = (float)(image.x + image.w) / kPageSize, v1 = (float)(image.y + image.h) / kPageSize;
+	const float u0 = (float)image.x / pageSize, v0 = (float)image.y / pageSize;
+	const float u1 = (float)(image.x + image.w) / pageSize, v1 = (float)(image.y + image.h) / pageSize;
 	const float r = color[0], g = color[1], b = color[2];
 	const Vertex quad[6] = {
 		{ x0, y0, u0, v0, r, g, b, 1 }, { x1, y0, u1, v0, r, g, b, 1 }, { x1, y1, u1, v1, r, g, b, 1 },
@@ -499,19 +482,20 @@ void DrawWith(FontData& font, float x, float y, std::string_view text, Color col
 		}
 		if (cp == '\r') { continue; }
 		const Glyph& glyph = GetGlyph(font, cp);
-		if (edgeQuads.size() < font.pages.size()) {
-			edgeQuads.resize(font.pages.size());
-			fillQuads.resize(font.pages.size());
+		const GlyphPages& pages = *font.pages;
+		if (edgeQuads.size() < pages.Count()) {
+			edgeQuads.resize(pages.Count());
+			fillQuads.resize(pages.Count());
 		}
-		if (glyph.edge.page >= 0) { PushGlyphQuad(glyph.edge, penX, baseline, edgeRgb, edgeQuads[(size_t)glyph.edge.page]); }
-		if (glyph.fill.page >= 0) { PushGlyphQuad(glyph.fill, penX, baseline, fillColor, fillQuads[(size_t)glyph.fill.page]); }
+		if (glyph.edge.page >= 0) { PushGlyphQuad(glyph.edge, pages.Size(), penX, baseline, edgeRgb, edgeQuads[(size_t)glyph.edge.page]); }
+		if (glyph.fill.page >= 0) { PushGlyphQuad(glyph.fill, pages.Size(), penX, baseline, fillColor, fillQuads[(size_t)glyph.fill.page]); }
 		penX += glyph.advance + font.space;
 	}
 	for (size_t page = 0; page < edgeQuads.size(); ++page) {
-		if (!edgeQuads[page].empty()) { DrawTriangles(font.pages[page].image, edgeQuads[page]); }
+		if (!edgeQuads[page].empty()) { DrawTriangles(font.pages->Image((int)page), edgeQuads[page]); }
 	}
 	for (size_t page = 0; page < fillQuads.size(); ++page) {
-		if (!fillQuads[page].empty()) { DrawTriangles(font.pages[page].image, fillQuads[page]); }
+		if (!fillQuads[page].empty()) { DrawTriangles(font.pages->Image((int)page), fillQuads[page]); }
 	}
 }
 
@@ -530,18 +514,24 @@ int WidthWith(FontData& font, std::string_view text) {
 	return (int)std::lround(std::max(width, line));
 }
 
+// フォントを開く (paths の順。em: CreateEmFont の大きさの決め方)。どれも開けなければ false
+bool OpenFaces(FontData& font, const std::vector<std::string>& paths, bool em) {
+	for (const auto& path : paths) {
+		FontFace face;
+		if (OpenFace(path, font.size, em, face)) { font.faces.push_back(face); }
+	}
+	if (font.faces.empty()) { return false; }
+	font.ascent = font.faces.front().ascent;
+	return true;
+}
+
 std::shared_ptr<FontData> CreateWithPaths(const std::vector<std::string>& paths, int size, int thick, int edge) {
 	auto font = std::make_shared<FontData>();
 	font->size = size > 0 ? size : kDefaultFontSize;
 	font->thick = thick >= 0 ? thick : 6;
 	font->edge = std::max(0, edge);
-	for (const auto& path : paths) {
-		FontFace face;
-		if (OpenFace(path, font->size, face)) { font->faces.push_back(face); }
-	}
-	if (font->faces.empty()) { return nullptr; }
-	font->ascent = font->faces.front().ascent;
-	return font;
+	font->pages = std::make_shared<GlyphPages>(kPageSize);
+	return OpenFaces(*font, paths, false) ? font : nullptr;
 }
 
 bool EnsureLibrary() {
@@ -552,6 +542,27 @@ bool EnsureLibrary() {
 }
 
 } // namespace
+
+std::shared_ptr<FontData> CreateEmFont(const std::vector<std::string>& paths, int size, bool bold, std::shared_ptr<GlyphPages> pages) {
+	constexpr int kBoldThick = 9; // (標準は 6)
+	if (!EnsureLibrary()) { return nullptr; }
+	auto font = std::make_shared<FontData>();
+	font->size = std::max(size, 1);
+	font->thick = bold ? kBoldThick : 6;
+	font->alignTop = false;
+	font->pages = std::move(pages);
+	return OpenFaces(*font, paths, true) ? font : nullptr;
+}
+
+FontShape MeasureFont(const FontData& font) {
+	FontShape shape;
+	FT_Face face = font.faces.front().face;
+	const FT_UInt x = FT_Get_Char_Index(face, U'x');
+	shape.xHeight = x != 0 && FT_Load_Glyph(face, x, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_NORMAL) == 0 ? face->glyph->metrics.horiBearingY / 64.f : (float)font.size / 2;
+	shape.underlinePosition = -FT_MulFix(face->underline_position, face->size->metrics.y_scale) / 64.f;
+	shape.underlineThickness = std::max(FT_MulFix(face->underline_thickness, face->size->metrics.y_scale) / 64.f, 1.f);
+	return shape;
+}
 
 bool FontInit() {
 	Fonts& f = F();
@@ -566,6 +577,15 @@ bool FontInit() {
 }
 
 const std::vector<std::string>& DefaultFontPaths() { return F().defaultPaths; }
+const std::string& ConsoleFontPath() { return F().consolePath; }
+const std::string& FixedFontPath() {
+#ifdef _WIN32
+	static const std::string path;
+#else
+	static const std::string path = std::getenv("TMG_FONT") != nullptr ? "" : RunAndReadFirstLine("fc-match -f '%{file}|%{index}' 'monospace:lang=ja' 2>/dev/null");
+#endif
+	return path;
+}
 
 std::string ResolveFontSpec(const std::string& spec) {
 	const size_t first = spec.find_first_not_of(" 	");
@@ -684,7 +704,7 @@ bool SetConsoleFont(const std::string& spec, std::string& result) {
 	std::shared_ptr<FontData> font = paths.size() > f.defaultPaths.size() ? CreateWithPaths(paths, kDefaultFontSize, 6, 0) : nullptr;
 	if (!font && !chosen.empty() && ok && !trimmed.empty()) { ok = false; } // (ファイルはあったが開けなかった)
 	f.consoleFont = font ? font : f.defaultFont;
-	result = font ? chosen : std::string();
+	result = f.consolePath = font ? chosen : std::string();
 	Log("console font: " + (result.empty() ? std::string("(default font)") : result));
 	return ok;
 }

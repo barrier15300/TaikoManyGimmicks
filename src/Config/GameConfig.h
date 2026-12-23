@@ -27,8 +27,11 @@ public:
 	double SongPlaySpeed = 1;
 	double SongBlankTime = 0;
 	double SongOffset = 0;
+	int MasterVolume = 100; // 鳴らす音ぜんぶに掛ける音量 (曲・効果音の音量に、さらに掛ける。録画した動画の音には掛けない)
 	int SongVolume = 100;
 	int SEVolume = 100;
+	// 全体の音量 (0..255。audio::SetMasterVolume255 に渡す値)
+	int MasterVolume255() const { return (int)(255 * (MasterVolume / 100.)); }
 	// 効果音の音量 (0..255。Skin::SetSeVolume に渡す値)
 	int SeVolume255() const { return (int)(255 * (SEVolume / 100.)); }
 	// SongFolders を ; で区切ったフォルダ (前後の空白と空の項目は除く。書いた順、同じものは 1 つに)
@@ -40,6 +43,7 @@ public:
 	bool SEFollowPlaySpeed = true; // 効果音 (ドン・カッ・風船) も SongPlaySpeed の速さ (音の高さ) で鳴らす
 	// 再現する演奏環境 (旧 TaikojiroEnvironmentFlag。true は Taikojiro、false は Default (再現しない) にあたる)
 	//   Taikojiro: .tja で BPMCHANGE による判定位置のズレ・秒数 (OFFSET・DELAY・時刻) は小数点以下 3 桁 (1ms) まで (TjaChartParser)
+	// 譜面のフォルダ (か上のフォルダ) の genre.ini に EnvironmentMode があれば、そちらを使う (ChartSetup::EnvironmentFor。読んだ譜面のものは ChartData::Environment)
 	GameEnvironment EnvironmentMode = GameEnvironment::None;
 	double DrawRangeWidth = 800;   // 動くものを描く範囲 (画面の中心から左右 ±px。スキンのエミュレート解像度の px (Skin::ChartScale 倍して使う)。旧 DrawingOperationRangeWidth)
 	double DrawRangeHeight = 800;  // 同じく上下 (旧 DrawingOperationRangeHeight)
@@ -153,8 +157,6 @@ public:
 	void SkinSettingsFromJson(const nlohmann::ordered_json& object, const Localization& lang, std::vector<std::string>* problems = nullptr);
 	nlohmann::ordered_json SkinSettingsToJson() const;
 
-	// 再現する演奏環境が environment か
-	bool Reproduces(GameEnvironment environment) const { return EnvironmentMode == environment; }
 	// 演奏環境の名前 (設定に書く形) と、名前からの変換 (大文字小文字は区別しない。再現しない環境は旧名の None も読む)
 	static const char* EnvironmentName(GameEnvironment environment);
 	static std::optional<GameEnvironment> ParseEnvironment(std::string_view name);
@@ -240,6 +242,7 @@ enum class SettingEffect {
 	VSync,       // VSync 待ちの設定をし直す
 	WindowSize,  // ウィンドウの大きさを変える
 	Fullscreen,  // フルスクリーンにする・やめる
+	MasterVolume, // 全体の音量を合わせる
 	SePlaySpeed, // 効果音の再生速度を合わせる
 	SeVolume,    // 効果音の音量を合わせる
 	DrawRange,   // 描画範囲を作り直す

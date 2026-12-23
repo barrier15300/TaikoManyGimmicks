@@ -2,13 +2,14 @@
 #include "Config/GameConfig.h"
 #include "Skin/Skin.h"
 #include "Song/AudioFetcher.h"
+#include "Song/GenreIni.h"
 #include "Util/Encoding.h"
 
 namespace tmg {
 
-ChartReadOptions ChartSetup::ReadOptions(const GameConfig& config, const SkinMetrics& skin) {
+ChartReadOptions ChartSetup::ReadOptions(const GameConfig& config, const SkinMetrics& skin, GameEnvironment environment) {
 	ChartReadOptions options;
-	options.EnvironmentMode = config.EnvironmentMode;
+	options.EnvironmentMode = environment;
 	options.ConstantSCROLL = config.ConstantSCROLL;
 	options.ConstantBPM = config.ConstantBPM;
 	options.AddSCROLL = config.AddSCROLL;
@@ -17,6 +18,12 @@ ChartReadOptions ChartSetup::ReadOptions(const GameConfig& config, const SkinMet
 	options.SongBlankTimeSec = config.SongBlankTimeSec();
 	options.Metrics = skin;
 	return options;
+}
+
+GameEnvironment ChartSetup::EnvironmentFor(const GameConfig& config, const std::string& path) {
+	const std::filesystem::path chart = Encoding::ToPath(path);
+	if (ChartFormatOf(chart) != ChartFormat::Tja) { return config.EnvironmentMode; } // (再現環境は .tja だけに効く。フォルダは見なくてよい)
+	return GenreIni::EnvironmentOf(chart, config.SongFolderPaths()).value_or(config.EnvironmentMode);
 }
 
 ChartSetup::SongRequest ChartSetup::BeginSong(const GameConfig& config, ChartData& chart, const ChartInfo& info, const std::string& chartPath) {

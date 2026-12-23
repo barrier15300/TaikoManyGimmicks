@@ -9,18 +9,16 @@
 #if TMG_EDITOR
 #include "EditorUi/ChartEditorDraw.h"
 #include "Editor/EditorKeys.h"
-#include <imgui.h>
-#include <imgui_internal.h>
 
 namespace tmg {
 
 namespace {
 
 // 色
-constexpr ImU32 kWaveColor = IM_COL32(90, 150, 210, 255);
-constexpr ImU32 kRmsColor = IM_COL32(170, 220, 255, 110);
-constexpr ImU32 kOnsetColor = IM_COL32(255, 150, 40, 200);
-constexpr ImU32 kGogoColor = IM_COL32(255, 120, 0, 40);
+constexpr ColorA kWaveColor = Rgba(90, 150, 210);
+constexpr ColorA kRmsColor = Rgba(170, 220, 255, 110);
+constexpr ColorA kOnsetColor = Rgba(255, 150, 40, 200);
+constexpr ColorA kGogoColor = Rgba(255, 120, 0, 40);
 
 constexpr int MarkerRowCount = 5; // 命令の文字を並べる段の数
 
@@ -28,22 +26,23 @@ constexpr int MarkerRowCount = 5; // 命令の文字を並べる段の数
 class MarkerRows {
 public:
 	// firstRowY: 1 段目の高さ・rowHeight: 段の間
-	MarkerRows(const TimeAxisView& view, float firstRowY, float rowHeight) : view_(view) {
+	MarkerRows(const gui::Gui& ui, const TimeAxisView& view, float firstRowY, float rowHeight) : ui_(ui), view_(view) {
 		for (int row = 0; row < MarkerRowCount; ++row) { rowY_[row] = firstRowY + row * rowHeight; }
 	}
 
-	void Put(float x, ImU32 color, const std::string& text) {
-		view_.draw->AddLine(ImVec2(x, rowY_[0] - 2), ImVec2(x, view_.bottom), (color & 0x00FFFFFF) | 0x50000000);
-		const float width = ImGui::CalcTextSize(text.c_str()).x;
+	void Put(float x, ColorA color, const std::string& text) {
+		view_.draw->Line(Vec2(x, rowY_[0] - 2), Vec2(x, view_.bottom), (color & 0x00FFFFFF) | 0x50000000);
+		const float width = ui_.TextWidth(text);
 		for (int row = 0; row < MarkerRowCount; ++row) {
 			if (x < rowEnd_[row] + 4) { continue; }
-			view_.draw->AddText(ImVec2(x + 2, rowY_[row]), color, text.c_str());
+			view_.draw->Text(Vec2(x + 2, rowY_[row]), color, text);
 			rowEnd_[row] = x + 2 + width;
 			return;
 		}
 	}
 
 private:
+	const gui::Gui& ui_;
 	const TimeAxisView& view_;
 	float rowY_[MarkerRowCount]{};
 	float rowEnd_[MarkerRowCount] = { -1e9f, -1e9f, -1e9f, -1e9f, -1e9f };
@@ -53,14 +52,14 @@ std::string Short(double value) { return EditorUi::Short(value); }
 
 // 1 つの譜面 (TJA か TMG) の命令 (値が変わったところ) とゴーゴーの区間を描く
 template<class Note>
-void DrawCommands(const ChartData& chart, const std::vector<Note>& notes, const TimeAxisView& view, float firstRowY, float rowHeight) {
-	MarkerRows markers(view, firstRowY, rowHeight);
+void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<Note>& notes, const TimeAxisView& view, float firstRowY, float rowHeight) {
+	MarkerRows markers(ui, view, firstRowY, rowHeight);
 	double bpm = std::numeric_limits<double>::quiet_NaN();
 	double scroll = bpm, scrolli = bpm, suddenSpawn = bpm, suddenMotion = bpm;
 	std::optional<double> gogoStart;
-	auto band = [&view](double from, double to, ImU32 color) {
+	auto band = [&view](double from, double to, ColorA color) {
 		const float x1 = (std::max)(view.X(from), view.left), x2 = (std::min)(view.X(to), view.right);
-		if (x2 > x1) { view.draw->AddRectFilled(ImVec2(x1, view.top), ImVec2(x2, view.bottom), color); }
+		if (x2 > x1) { view.draw->Fill(Vec2(x1, view.top), Vec2(x2, view.bottom), color); }
 	};
 	for (size_t i = 0; i < notes.size(); ++i) {
 		const Note& note = notes[i];
@@ -79,37 +78,37 @@ void DrawCommands(const ChartData& chart, const std::vector<Note>& notes, const 
 		// 命令 (今の分岐のものだけ。値が変わったところ)
 		if (onBranch) {
 			if (note.BPM != bpm) {
-				if (visible) { markers.Put(x, IM_COL32(255, 120, 120, 255), "BPM " + Short(note.BPM)); }
+				if (visible) { markers.Put(x, Rgba(255, 120, 120), "BPM " + Short(note.BPM)); }
 				bpm = note.BPM;
 			}
 			if (note.Scroll != scroll || note.Scrolli != scrolli) {
 				if (visible && i > 0) {
 					const std::string text = note.Scrolli != 0 ? Short(note.Scroll) + (note.Scrolli < 0 ? "+" : "-") + Short(std::abs(note.Scrolli)) + "i" : Short(note.Scroll);
-					markers.Put(x, IM_COL32(120, 220, 120, 255), "SC " + text);
+					markers.Put(x, Rgba(120, 220, 120), "SC " + text);
 				}
 				scroll = note.Scroll;
 				scrolli = note.Scrolli;
 			}
 			// SUDDEN (SuddenFlag は演奏中に変わるので、秒数が変わったところ)
 			if (note.SuddenSpawnSec != suddenSpawn || note.SuddenMotionSec != suddenMotion) {
-				if (visible && i > 0) { markers.Put(x, IM_COL32(160, 200, 255, 255), "SUDDEN " + Short(note.SuddenSpawnSec) + " " + Short(note.SuddenMotionSec)); }
+				if (visible && i > 0) { markers.Put(x, Rgba(160, 200, 255), "SUDDEN " + Short(note.SuddenSpawnSec) + " " + Short(note.SuddenMotionSec)); }
 				suddenSpawn = note.SuddenSpawnSec;
 				suddenMotion = note.SuddenMotionSec;
 			}
 			if (visible) {
-				if (note.DelayTime != 0) { markers.Put(x, IM_COL32(220, 220, 120, 255), "DELAY " + Short(note.DelayTime)); }
-				if (gogoStartHere) { markers.Put(x, IM_COL32(255, 160, 60, 255), "GOGO"); }
-				if (gogoEndHere) { markers.Put(x, IM_COL32(255, 160, 60, 255), "GOGO END"); }
-				if (note.Section) { markers.Put(x, IM_COL32(200, 160, 255, 255), "SECTION"); }
-				if (note.LevelHold) { markers.Put(x, IM_COL32(200, 160, 255, 255), "LEVELHOLD"); }
-				if ((note.WrittenEvents & WrittenEvent::Jpos) != 0) { markers.Put(x, IM_COL32(160, 200, 255, 255), "JPOS"); }
+				if (note.DelayTime != 0) { markers.Put(x, Rgba(220, 220, 120), "DELAY " + Short(note.DelayTime)); }
+				if (gogoStartHere) { markers.Put(x, Rgba(255, 160, 60), "GOGO"); }
+				if (gogoEndHere) { markers.Put(x, Rgba(255, 160, 60), "GOGO END"); }
+				if (note.Section) { markers.Put(x, Rgba(200, 160, 255), "SECTION"); }
+				if (note.LevelHold) { markers.Put(x, Rgba(200, 160, 255), "LEVELHOLD"); }
+				if ((note.WrittenEvents & WrittenEvent::Jpos) != 0) { markers.Put(x, Rgba(160, 200, 255), "JPOS"); }
 				if constexpr (std::is_same_v<Note, TMGNoteData>) {
-					if (chart.GradationFlagOf(note) == GradationType::Start) { markers.Put(x, IM_COL32(120, 220, 220, 255), "GRAD"); }
-					if (note.HiSpeedChangeFlag) { markers.Put(x, IM_COL32(120, 220, 220, 255), "HS " + Short(note.HiSpeed)); }
+					if (chart.GradationFlagOf(note) == GradationType::Start) { markers.Put(x, Rgba(120, 220, 220), "GRAD"); }
+					if (note.HiSpeedChangeFlag) { markers.Put(x, Rgba(120, 220, 220), "HS " + Short(note.HiSpeed)); }
 				}
 			}
 		}
-		if (note.BranchStart && visible) { markers.Put(x, IM_COL32(255, 255, 255, 255), "BRANCH"); }
+		if (note.BranchStart && visible) { markers.Put(x, Rgba(255, 255, 255), "BRANCH"); }
 	}
 	if (gogoStart) { band(*gogoStart, *gogoStart + 1e6, kGogoColor); } // 終わりの無いゴーゴータイム
 }
@@ -121,23 +120,23 @@ double Tone(int value, double floor, double gamma) {
 }
 
 // スペクトログラムの色 (value: 0〜255)。強いほど明るい (黒 → 紫 → 赤 → 橙 → 薄い黄)
-ImU32 LevelColor(int value, double floor, double gamma) {
+ColorA LevelColor(int value, double floor, double gamma) {
 	constexpr int stops[][3] = { { 0, 0, 4 }, { 40, 11, 84 }, { 140, 41, 129 }, { 229, 80, 57 }, { 252, 175, 62 }, { 252, 253, 191 } };
 	const double t = Tone(value, floor, gamma) * (std::size(stops) - 1);
 	const auto i = (std::min)((size_t)t, std::size(stops) - 2);
 	const double f = t - (double)i;
 	auto mix = [&](int c) { return (int)std::lround(stops[i][c] + (stops[i + 1][c] - stops[i][c]) * f); };
-	return IM_COL32(mix(0), mix(1), mix(2), 255);
+	return Rgba(mix(0), mix(1), mix(2));
 }
 
 // 立ち上がり (流束) の色 (黒 → 青 → 水色 → 白)
-ImU32 FluxColor(int value, double floor, double gamma) {
+ColorA FluxColor(int value, double floor, double gamma) {
 	constexpr int stops[][3] = { { 0, 0, 0 }, { 16, 40, 120 }, { 30, 160, 210 }, { 230, 250, 255 } };
 	const double t = Tone(value, floor, gamma) * (std::size(stops) - 1);
 	const auto i = (std::min)((size_t)t, std::size(stops) - 2);
 	const double f = t - (double)i;
 	auto mix = [&](int c) { return (int)std::lround(stops[i][c] + (stops[i + 1][c] - stops[i][c]) * f); };
-	return IM_COL32(mix(0), mix(1), mix(2), 255);
+	return Rgba(mix(0), mix(1), mix(2));
 }
 
 } // namespace
@@ -155,7 +154,7 @@ void ChartEditor::SetFollow(bool follow) {
 // 今の時刻を追いかける: 今の時刻をいつも決めた位置 (followAt_。既定は真ん中) に置く (再生中は時刻と一緒に滑らかに流れる)。
 // 時刻が跳んだとき (小節を移った・再生を始めた・追いかけ始めた) は、その差を followOffset_ に入れて、少しずつ 0 に戻す (ぱっと飛ばない)
 void ChartEditor::FollowPlayhead() {
-	const double clock = ImGui::GetTime();
+	const double clock = ui_->Time();
 	const double dt = std::clamp(clock - followClock_, 0.0, 0.1);
 	followClock_ = clock;
 	constexpr float kMinAxisWidth = 32; // (並べ方を作っている途中の、幅の無いパネルの値は使わない)
@@ -190,22 +189,22 @@ void ChartEditor::FollowPlayhead() {
 
 bool ChartEditor::HandleTimeAxisInput(float x0, float width, double& clickTime, bool drag) {
 	axisWidth_ = (std::max)(axisWidth_, width);
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) { axisFocused_ = true; } // (F5 は今の小節から)
-	const ImGuiIO& io = ImGui::GetIO();
-	const double mouseTime = viewStart_ + (io.MousePos.x - x0) / pxPerSec_;
+	if (ui_->IsWindowFocused()) { axisFocused_ = true; } // (F5 は今の小節から)
+	const gui::Io& io = ui_->Io();
+	const double mouseTime = viewStart_ + (io.mouse.x - x0) / pxPerSec_;
 	clickTime = mouseTime;
 	// ホイール (と横のホイール): 時間軸を送る (追いかけるのはやめる)。Ctrl + ホイール: 拡大・縮小
 	// (Alt + ホイールは、パネルの側で使う。ノーツエディターの段を縦に送る)
-	if (ImGui::IsItemHovered() && !io.KeyAlt && (io.MouseWheel != 0 || io.MouseWheelH != 0)) {
-		if (!io.KeyCtrl) {
-			const float wheel = io.MouseWheel != 0 ? io.MouseWheel : -io.MouseWheelH;
-			viewStart_ -= wheel * width * wheelStep_ * (io.KeyShift ? WheelShiftRate : 1) / pxPerSec_; // (Shift で多く)
+	if (ui_->IsItemHovered() && !io.alt && (io.wheel != 0 || io.wheelX != 0)) {
+		if (!io.ctrl) {
+			const float wheel = io.wheel != 0 ? io.wheel : -io.wheelX;
+			viewStart_ -= wheel * width * wheelStep_ * (io.shift ? WheelShiftRate : 1) / pxPerSec_; // (Shift で多く)
 			follow_ = false;
 		}
-		else if (io.MouseWheel != 0) {
+		else if (io.wheel != 0) {
 			// Ctrl + ホイール: マウスの位置を中心に拡大・縮小 (追いかけているときは、今の時刻を決めた位置にしたまま)
-			pxPerSec_ = std::clamp(pxPerSec_ * std::pow(1.25, (double)io.MouseWheel), MinPxPerSec, MaxPxPerSec);
-			viewStart_ = mouseTime - (io.MousePos.x - x0) / pxPerSec_;
+			pxPerSec_ = std::clamp(pxPerSec_ * std::pow(1.25, (double)io.wheel), MinPxPerSec, MaxPxPerSec);
+			viewStart_ = mouseTime - (io.mouse.x - x0) / pxPerSec_;
 			if (follow_) {
 				followOffset_ = 0;
 				followTarget_ = std::numeric_limits<double>::quiet_NaN();
@@ -214,17 +213,17 @@ bool ChartEditor::HandleTimeAxisInput(float x0, float width, double& clickTime, 
 			}
 		}
 	}
-	if (drag && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3)) {
-		viewStart_ -= io.MouseDelta.x / pxPerSec_;
+	if (drag && ui_->IsItemActive() && ui_->IsMouseDragging(gui::MouseLeft, 3)) {
+		viewStart_ -= io.mouseDelta.x / pxPerSec_;
 		follow_ = false;
 	}
-	// 左ボタンを、ほとんど動かさずに放した: クリック (右ボタンを放したときは数えない)
-	return ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < 9;
+	// 左ボタンを、ほとんど動かさずに放した: クリック (右ボタンを放したときと、ダブルクリックの 2 回目は数えない)
+	return ui_->IsItemDeactivated() && ui_->IsMouseReleased(gui::MouseLeft) && ui_->IsMouseStill(gui::MouseLeft) && !ui_->IsMouseSecond(gui::MouseLeft);
 }
 
 void ChartEditor::FillAxisView(TimeAxisView& view, float left, float top, float right, float bottom) const {
 	const ChartData& cd = ctx_.session.chart;
-	view.draw = ImGui::GetWindowDrawList();
+	view.draw = &ui_->Draw();
 	view.left = left;
 	view.top = top;
 	view.right = right;
@@ -241,12 +240,12 @@ double ChartEditor::AxisNow() const {
 }
 
 void ChartEditor::TimeAxisContextMenu(double songTime) {
-	const ImGuiIO& io = ImGui::GetIO();
-	if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 9) {
+	const gui::Io& io = ui_->Io();
+	if (ui_->IsItemHovered() && ui_->IsMouseReleased(gui::MouseRight) && ui_->IsMouseStill(gui::MouseRight)) {
 		menuTime_ = songTime;
-		ImGui::OpenPopup("##axisMenu");
+		ui_->OpenPopup("##axisMenu");
 	}
-	if (!ImGui::BeginPopup("##axisMenu")) { return; }
+	if (!ui_->BeginPopup("##axisMenu")) { return; }
 	const Localization& lang = ctx_.lang;
 	const ChartData& cd = ctx_.session.chart;
 	// その時刻の小節 (一番近い小節線と、その時刻を含む小節)
@@ -255,15 +254,15 @@ void ChartEditor::TimeAxisContextMenu(double songTime) {
 	for (int i = 0; i < (int)cd.BarlineDatas.size(); ++i) {
 		if (cd.BarlineDatas[(size_t)i].AbsTime <= chartTime + 1e-9) { containing = i; }
 	}
-	ImGui::TextDisabled("%s", lang.Format("{0} 秒 (小節 {1})", EditorUi::Seconds(menuTime_), containing).c_str());
-	ImGui::Separator();
-	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("一番近い小節へ移る"), "moveBar").c_str())) { MoveToNearestBarline(menuTime_); }
-	if (ImGui::MenuItem(EditorUi::Label(lang.Format("{0} 秒から再生", EditorUi::Seconds(menuTime_)), "playTime").c_str())) { PlayFromTime(menuTime_); }
-	if (ImGui::MenuItem(EditorUi::Label(lang.Format("小節 {0} から再生", containing), "playBar").c_str())) { PlayFromBarline(containing); }
-	if (ImGui::MenuItem(EditorUi::Label(lang.Format("テキストの小節 {0} へ", containing), "textBar").c_str())) { JumpTextToBarline(containing); }
-	ImGui::Separator();
+	ui_->TextDisabled(lang.Format("{0} 秒 (小節 {1})", EditorUi::Seconds(menuTime_), containing));
+	ui_->Separator();
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("一番近い小節へ移る"), "moveBar"))) { MoveToNearestBarline(menuTime_); }
+	if (ui_->MenuItem(EditorUi::Label(lang.Format("{0} 秒から再生", EditorUi::Seconds(menuTime_)), "playTime"))) { PlayFromTime(menuTime_); }
+	if (ui_->MenuItem(EditorUi::Label(lang.Format("小節 {0} から再生", containing), "playBar"))) { PlayFromBarline(containing); }
+	if (ui_->MenuItem(EditorUi::Label(lang.Format("テキストの小節 {0} へ", containing), "textBar"))) { JumpTextToBarline(containing); }
+	ui_->Separator();
 	// OFFSET: 小節 1 の頭をここに・指定した小節の頭をここに (書き換えて保存し、読み直す)
-	if (ImGui::IsWindowAppearing()) {
+	if (ui_->IsWindowAppearing()) {
 		// (初めは、一番近い小節)
 		int nearest = 1;
 		for (int i = 1; i < (int)cd.BarlineDatas.size(); ++i) {
@@ -271,24 +270,24 @@ void ChartEditor::TimeAxisContextMenu(double songTime) {
 		}
 		alignBarline_ = nearest;
 	}
-	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("ここを OFFSET にする (小節 1 の頭をここに)"), "offsetHere").c_str(), nullptr, false, cd.BarlineDatas.size() > 1)) { AlignBarlineTo(1, menuTime_); }
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
-	ImGui::InputInt("##alignBar", &alignBarline_);
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("ここを OFFSET にする (小節 1 の頭をここに)"), "offsetHere"), "", false, cd.BarlineDatas.size() > 1)) { AlignBarlineTo(1, menuTime_); }
+	ui_->NextItemWidth(ui_->FontSize() * 6);
+	ui_->InputInt("##alignBar", &alignBarline_);
 	alignBarline_ = std::clamp(alignBarline_, 1, (std::max)(1, (int)cd.BarlineDatas.size() - 1));
-	ImGui::SameLine();
-	if (ImGui::Button(EditorUi::Label(lang.Format("小節 {0} の頭をここに合わせる", alignBarline_), "alignBar").c_str())) {
+	ui_->SameLine();
+	if (ui_->Button(EditorUi::Label(lang.Format("小節 {0} の頭をここに合わせる", alignBarline_), "alignBar"))) {
 		AlignBarlineTo(alignBarline_, menuTime_);
-		ImGui::CloseCurrentPopup();
+		ui_->ClosePopup();
 	}
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("OFFSET を書き換えて、その小節の頭がこの時刻に来るようにします (譜面全体が同じだけずれます)").c_str()); }
-	ImGui::Separator();
+	ui_->ItemTooltip(lang.Tr("OFFSET を書き換えて、その小節の頭がこの時刻に来るようにします (譜面全体が同じだけずれます)"));
+	ui_->Separator();
 	bool follow = follow_;
-	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("今の時刻を追いかける"), "followMenu").c_str(), keys_->Name(EditorKey::Follow).c_str(), &follow)) { SetFollow(follow); }
-	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("今の時刻へ戻る"), "toNow").c_str())) {
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("今の時刻を追いかける"), "followMenu"), keys_->Name(EditorKey::Follow), &follow)) { SetFollow(follow); }
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("今の時刻へ戻る"), "toNow"))) {
 		followTarget_ = std::numeric_limits<double>::quiet_NaN();
 		SetFollow(true);
 	}
-	ImGui::EndPopup();
+	ui_->EndPopup();
 }
 
 void ChartEditor::MoveToNearestBarline(double songTime) {
@@ -309,14 +308,14 @@ void ChartEditor::MoveToNearestBarline(double songTime) {
 }
 
 void ChartEditor::DrawBarlinesAndPlayhead(float x0, float y0, float x1, float y1) {
-	ImDrawList* draw = ImGui::GetWindowDrawList();
+	gui::DrawList* draw = &ui_->Draw();
 	const ChartData& cd = ctx_.session.chart;
 	for (const BarlineData& bar : cd.BarlineDatas) {
 		const float x = x0 + (float)((bar.AbsTime - cd.BlankTime - viewStart_) * pxPerSec_);
-		if (x >= x0 && x <= x1) { draw->AddLine(ImVec2(x, y0), ImVec2(x, y1), IM_COL32(255, 255, 255, 30)); }
+		if (x >= x0 && x <= x1) { draw->Line(Vec2(x, y0), Vec2(x, y1), Rgba(255, 255, 255, 30)); }
 	}
 	const float now = x0 + (float)((SongNow() - viewStart_) * pxPerSec_);
-	draw->AddLine(ImVec2(now, y0), ImVec2(now, y1), EditorDraw::PlayheadColor, 2);
+	draw->Line(Vec2(now, y0), Vec2(now, y1), EditorDraw::PlayheadColor, 2);
 }
 
 // ------------------------------------------------------------
@@ -324,29 +323,29 @@ void ChartEditor::DrawBarlinesAndPlayhead(float x0, float y0, float x1, float y1
 // ------------------------------------------------------------
 
 void ChartEditor::DrawWaveformPanel() {
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Waveform).c_str(), &panelOpen_[(size_t)Panel::Waveform], EditorDraw::TimePanelFlags)) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Waveform), &panelOpen_[(size_t)Panel::Waveform], EditorDraw::TimePanelFlags)) {
+		ui_->End();
 		return;
 	}
-	const ImVec2 size = ImGui::GetContentRegionAvail();
+	const Vec2 size = ui_->Avail();
 	const float width = (std::max)(size.x, 1.0f), height = (std::max)(size.y, 1.0f);
-	const ImVec2 p0 = ImGui::GetCursorScreenPos();
-	const ImVec2 p1(p0.x + width, p0.y + height);
-	ImGui::InvisibleButton("##wave", ImVec2(width, height));
+	const Vec2 p0 = ui_->CursorPos();
+	const Vec2 p1(p0.x + width, p0.y + height);
+	ui_->InvisibleButton("##wave", Vec2(width, height));
 	double click = 0;
 	if (HandleTimeAxisInput(p0.x, width, click)) { MoveToNearestBarline(click); }
-	if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { PlayFromTime(click); } // (ダブルクリック: ここから再生)
+	if (ui_->IsItemHovered() && ui_->IsMouseDoubleClicked(gui::MouseLeft)) { PlayFromTime(click); } // (ダブルクリック: ここから再生)
 	TimeAxisContextMenu(click);
-	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", ctx_.lang.Format("{0} 秒 (クリックで一番近い小節へ・ダブルクリックでここから再生・右クリックで OFFSET など)", EditorUi::Seconds(click)).c_str()); }
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(p0, p1, EditorDraw::Background);
-	draw->PushClipRect(p0, p1, true);
+	if (ui_->IsItemHovered()) { ui_->SetTooltip(ctx_.lang.Format("{0} 秒 (クリックで一番近い小節へ・ダブルクリックでここから再生・右クリックで OFFSET など)", EditorUi::Seconds(click))); }
+	gui::DrawList* draw = &ui_->Draw();
+	draw->Fill(p0, p1, EditorDraw::Background);
+	draw->PushClip(p0, p1);
 	const float mid = (p0.y + p1.y) / 2, half = height / 2 - 2;
 	const double secPerPx = 1 / pxPerSec_;
 
 	switch (wave_.GetState()) {
 	case Waveform::State::Ready: {
-		draw->AddLine(ImVec2(p0.x, mid), ImVec2(p1.x, mid), IM_COL32(255, 255, 255, 30));
+		draw->Line(Vec2(p0.x, mid), Vec2(p1.x, mid), Rgba(255, 255, 255, 30));
 		// 1 画素の区間を、画面の左端ではなく曲の時刻 0 から数えた格子に固定する (送っても、同じ時刻の区間は同じ最小・最大になり、ちらつかない)。
 		// 画素の途中から始まる分は、ずらして描く (端は少し薄くなり、なめらかに動く)
 		const double firstColumn = std::floor(viewStart_ * pxPerSec_);
@@ -356,69 +355,58 @@ void ChartEditor::DrawWaveformPanel() {
 			float low = 0, high = 0;
 			if (!wave_.MinMax(t0, t0 + secPerPx, low, high)) { continue; }
 			const float px = p0.x + (float)x + shift;
-			draw->AddRectFilled(ImVec2(px, mid - high * half), ImVec2(px + 1, mid - low * half + 1), kWaveColor);
+			draw->Fill(Vec2(px, mid - high * half), Vec2(px + 1, mid - low * half + 1), kWaveColor);
 			// RMS の包絡線 (真ん中から上下に。前後の値の間を直線で補う)
 			const float rms = wave_.Rms(t0 + secPerPx / 2);
-			draw->AddRectFilled(ImVec2(px, mid - rms * half), ImVec2(px + 1, mid + rms * half + 1), kRmsColor);
+			draw->Fill(Vec2(px, mid - rms * half), Vec2(px + 1, mid + rms * half + 1), kRmsColor);
 		}
 		// 立ち上がり (上の 1/4 に短い線)
 		const std::vector<double>& onsets = wave_.Onsets();
 		for (auto it = std::lower_bound(onsets.begin(), onsets.end(), viewStart_); it != onsets.end(); ++it) {
 			const float x = p0.x + (float)((*it - viewStart_) * pxPerSec_);
 			if (x > p1.x) { break; }
-			draw->AddLine(ImVec2(x, p0.y), ImVec2(x, p0.y + height * 0.25f), kOnsetColor, 1.5f);
+			draw->Line(Vec2(x, p0.y), Vec2(x, p0.y + height * 0.25f), kOnsetColor, 1.5f);
 		}
 		break;
 	}
 	case Waveform::State::Loading:
-		draw->AddText(ImVec2(p0.x + 8, mid - 8), EditorDraw::TextColor, ctx_.lang.Tr("曲を読み込み中...").c_str());
+		draw->Text(Vec2(p0.x + 8, mid - 8), EditorDraw::TextColor, ctx_.lang.Tr("曲を読み込み中..."));
 		break;
 	case Waveform::State::Failed:
-		draw->AddText(ImVec2(p0.x + 8, mid - 8), EditorDraw::DimTextColor, ctx_.lang.Tr("曲を読めませんでした").c_str());
+		draw->Text(Vec2(p0.x + 8, mid - 8), EditorDraw::DimTextColor, ctx_.lang.Tr("曲を読めませんでした"));
 		break;
 	case Waveform::State::Empty:
 	default:
-		draw->AddText(ImVec2(p0.x + 8, mid - 8), EditorDraw::DimTextColor, ctx_.lang.Tr("曲がありません").c_str());
+		draw->Text(Vec2(p0.x + 8, mid - 8), EditorDraw::DimTextColor, ctx_.lang.Tr("曲がありません"));
 		break;
 	}
 	DrawBarlinesAndPlayhead(p0.x, p0.y, p1.x, p1.y);
-	draw->PopClipRect();
-	ImGui::End();
+	draw->PopClip();
+	ui_->End();
 }
 
 // ------------------------------------------------------------
 // スペクトログラム・立ち上がり
 // ------------------------------------------------------------
 
-void ChartEditor::ReleaseSpectrumTiles() {
-	if (tiles_.generation == ui::EditorWindowGeneration()) {
-		for (std::uint64_t id : tiles_.level) { ui::DestroyEditorTexture(id); }
-		for (std::uint64_t id : tiles_.flux) { ui::DestroyEditorTexture(id); }
-	}
-	tiles_ = SpectrumTiles{};
-}
-
 void ChartEditor::EnsureSpectrumTiles(int first, int last, bool onset) {
 	const std::shared_ptr<const Spectrogram> spectrum = wave_.Spectrum();
 	if (!spectrum || spectrum->Empty()) { return; }
 	tilesFloor_ = toneFloor_;
 	tilesGamma_ = toneGamma_;
-	const int generation = ui::EditorWindowGeneration();
 	const int count = (spectrum->columns + TileColumns - 1) / TileColumns;
-	if (tiles_.source != spectrum || tiles_.generation != generation) {
-		ReleaseSpectrumTiles();
+	if (tiles_.source != spectrum) {
 		tiles_.source = spectrum;
-		tiles_.generation = generation;
-		tiles_.level.assign((size_t)count, 0);
-		tiles_.flux.assign((size_t)count, 0);
+		tiles_.level.assign((size_t)count, Texture());
+		tiles_.flux.assign((size_t)count, Texture());
 	}
 	// 1 フレームに作るのは 2 枚まで (画像を作る間、画面が止まらないように)
 	int budget = 2;
-	std::vector<std::uint64_t>& ids = onset ? tiles_.flux : tiles_.level;
+	std::vector<Texture>& images = onset ? tiles_.flux : tiles_.level;
 	const std::vector<std::uint8_t>& values = onset ? spectrum->flux : spectrum->level;
 	std::vector<std::uint32_t> pixels;
 	for (int t = (std::max)(0, first); t <= (std::min)(last, count - 1) && budget > 0; ++t) {
-		if (ids[(size_t)t] != 0) { continue; }
+		if (images[(size_t)t]) { continue; }
 		const int column0 = t * TileColumns;
 		const int columns = (std::min)(TileColumns, spectrum->columns - column0);
 		pixels.assign((size_t)columns * Spectrogram::Rows, 0);
@@ -429,7 +417,7 @@ void ChartEditor::EnsureSpectrumTiles(int first, int last, bool onset) {
 				pixels[(size_t)(Spectrogram::Rows - 1 - r) * columns + c] = onset ? FluxColor(cell[r], toneFloor_, toneGamma_) : LevelColor(cell[r], toneFloor_, toneGamma_);
 			}
 		}
-		ids[(size_t)t] = ui::CreateEditorTexture(columns, Spectrogram::Rows, pixels);
+		images[(size_t)t] = Texture::FromPixels(columns, Spectrogram::Rows, std::span((const std::uint8_t*)pixels.data(), pixels.size() * 4), false);
 		--budget;
 	}
 }
@@ -439,146 +427,120 @@ void ChartEditor::DrawSpectrumToolbar(bool onset) {
 	const std::shared_ptr<const Spectrogram> spectrum = wave_.Spectrum();
 	const int rate = spectrum && spectrum->secPerColumn > 0 ? (int)std::lround(spectrum->settings.hop / spectrum->secPerColumn) : 0;
 	// ずらす幅 (時間方向の細かさ)。つまみを放したら (値が決まったら) 作り直す
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("時間の細かさ").c_str());
-	ImGui::SameLine();
 	// (つまみには ms だけを出す。数の欄はサンプル)
 	const std::string ms = rate > 0 ? NumberParse::ToTrimmed(spectrumInput_.hop * 1000.0 / rate, 2) + " ms" : std::to_string(spectrumInput_.hop);
-	const bool hopDone = EditorDraw::SliderWithInput("hop", spectrumInput_.hop, Spectrogram::Settings::MinHop, Spectrogram::Settings::MaxHop, ms.c_str(), 200, 56, ImGuiSliderFlags_Logarithmic).done;
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("列を何サンプルずつずらすか (右の欄。小さいほど時間方向に細かい)。つまみを放すか、欄で Enter で作り直す").c_str()); }
+	const bool hopDone = EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("時間の細かさ"), "hop"), spectrumInput_.hop, Spectrogram::Settings::MinHop, Spectrogram::Settings::MaxHop, ms, 200, 56, gui::SliderLog).done;
+	ui_->ItemTooltip(lang.Tr("列を何サンプルずつずらすか (右の欄。小さいほど時間方向に細かい)。つまみを放すか、欄で Enter で作り直す"));
 	// 窓の大きさ (小さいほど時間の分解能が高く、低い音の周波数の分解能が低い)
-	ImGui::SameLine(0, 16);
-	ImGui::TextUnformatted(lang.Tr("窓").c_str());
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(90);
+	ui_->SameLine(0, 16);
+	ui_->Text(lang.Tr("窓"));
+	ui_->SameLine();
+	ui_->NextItemWidth(ui_->TextSize("0000").x + ui_->FrameHeight() * 2);
 	bool fftDone = false;
-	if (ImGui::BeginCombo("##fft", std::to_string(spectrumInput_.fftSize).c_str())) {
+	if (ui_->BeginCombo("##fft", std::to_string(spectrumInput_.fftSize))) {
 		for (int size : Spectrogram::Settings::FftSizes) {
-			if (ImGui::Selectable(std::to_string(size).c_str(), size == spectrumInput_.fftSize)) {
+			if (ui_->Selectable(std::to_string(size), size == spectrumInput_.fftSize)) {
 				spectrumInput_.fftSize = size;
 				fftDone = true;
 			}
 		}
-		ImGui::EndCombo();
+		ui_->EndCombo();
 	}
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("フーリエ変換の窓の大きさ (サンプル)。小さいほど音の頭がくっきりし、大きいほど低い音の高さが細かく分かれる").c_str()); }
-	ImGui::SameLine();
-	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("既定に戻す"), "spectrumDefault").c_str())) {
+	ui_->ItemTooltip(lang.Tr("フーリエ変換の窓の大きさ (サンプル)。小さいほど音の頭がくっきりし、大きいほど低い音の高さが細かく分かれる"));
+	ui_->SameLine();
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("既定に戻す"), "spectrumDefault"))) {
 		spectrumInput_ = Spectrogram::Settings{};
 		fftDone = true;
 	}
 	// くっきりさせる (時間方向の逆畳み込み。作り直す)
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("くっきり").c_str()).x + 150, 16);
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("くっきり").c_str());
-	ImGui::SameLine();
-	if (EditorDraw::SliderWithInput("sharpen", spectrumInput_.sharpen, 0, Spectrogram::Settings::MaxSharpen, spectrumInput_.sharpen == 0 ? lang.Tr("しない").c_str() : "%d", 80, 40).done) { fftDone = true; }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-		ImGui::SetTooltip("%s", lang.Tr("窓の長さで時間方向にぼやけた分を、逆畳み込み (Richardson-Lucy 法。数は繰り返す回数) で戻して、音の立ち上がりをくっきり見せる。大きいほど強く、作るのに時間がかかる").c_str());
-	}
+	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("くっきり"), "sharpen"), spectrumInput_.sharpen, 0, Spectrogram::Settings::MaxSharpen, spectrumInput_.sharpen == 0 ? lang.Tr("しない") : "{}", 80, 40).done) { fftDone = true; }
+	ui_->ItemTooltip(lang.Tr("窓の長さで時間方向にぼやけた分を、逆畳み込み (Richardson-Lucy 法。数は繰り返す回数) で戻して、音の立ち上がりをくっきり見せる。大きいほど強く、作るのに時間がかかる"));
 	// 濃淡 (作り直さずに、画像だけ作り直す)
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("暗いところを切る").c_str()).x + ImGui::CalcTextSize(lang.Tr("濃淡").c_str()).x + 300, 16);
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("暗いところを切る").c_str());
-	ImGui::SameLine();
 	float floor = (float)toneFloor_;
-	const EditorDraw::SliderResult floorResult = EditorDraw::SliderWithInput("toneFloor", floor, 0.0f, 0.9f, "%.2f", 90, 48);
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("これより弱いところを黒にする (0〜0.9。80dB の範囲のうち、下から何割か)").c_str()); }
-	ImGui::SameLine(0, 12);
-	ImGui::TextUnformatted(lang.Tr("濃淡").c_str());
-	ImGui::SameLine();
+	const EditorDraw::SliderResult floorResult = EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("暗いところを切る"), "toneFloor"), floor, 0.0f, 0.9f, "{:.2f}", 90, 48);
+	ui_->ItemTooltip(lang.Tr("これより弱いところを黒にする (0〜0.9。80dB の範囲のうち、下から何割か)"));
 	float gamma = (float)toneGamma_;
-	const EditorDraw::SliderResult gammaResult = EditorDraw::SliderWithInput("toneGamma", gamma, 0.3f, 3.0f, "%.2f", 90, 48, ImGuiSliderFlags_Logarithmic);
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("1 より小さいと弱い音も明るく、大きいと強い音だけが明るくなる (濃淡がはっきりする)").c_str()); }
+	const EditorDraw::SliderResult gammaResult = EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("濃淡"), "toneGamma"), gamma, 0.3f, 3.0f, "{:.2f}", 90, 48, gui::SliderLog);
+	ui_->ItemTooltip(lang.Tr("1 より小さいと弱い音も明るく、大きいと強い音だけが明るくなる (濃淡がはっきりする)"));
 	if (floorResult.changed || gammaResult.changed) {
 		toneFloor_ = floor;
 		toneGamma_ = gamma;
 	}
 	if ((floorResult.done || gammaResult.done) && (tilesFloor_ != toneFloor_ || tilesGamma_ != toneGamma_)) {
-		ReleaseSpectrumTiles(); // (画像は、見えるところから作り直す)
-		ImGui::MarkIniSettingsDirty();
+		tiles_ = SpectrumTiles(); // (画像は、見えるところから作り直す)
+		ui_->MarkDirty();
 	}
 	// 立ち上がりを聴こえ方に合わせる (作り直す)
-	ImGui::SameLine(0, 16);
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("聴こえ方に合わせる"), "perceptual").c_str(), &spectrumInput_.perceptual)) { fftDone = true; }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-		ImGui::SetTooltip("%s", lang.Tr("立ち上がりを、人が音の頭として聞き分けられるものに寄せる: 耳の感度 (A 特性) で重み付けし、20ms 前と比べ (ゆっくり大きくなる音を頭と見ない)、大きい音に隠れる音は数えない").c_str());
-	}
+	auto checkFits = [&](const char* label) { ui_->SameLineIfFits(EditorDraw::CheckWidth(*ui_, lang.Tr(label)), 16); };
+	checkFits("聴こえ方に合わせる");
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("聴こえ方に合わせる"), "perceptual"), &spectrumInput_.perceptual)) { fftDone = true; }
+	ui_->ItemTooltip(lang.Tr("立ち上がりを、人が音の頭として聞き分けられるものに寄せる: 耳の感度 (A 特性) で重み付けし、20ms 前と比べ (ゆっくり大きくなる音を頭と見ない)、大きい音に隠れる音は数えない"));
 	// GPU で計算する (使えなければ CPU で)
-	ImGui::SameLine(0, 16);
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("GPU で計算する"), "spectrumGpu").c_str(), &spectrumInput_.gpu)) { fftDone = true; }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+	checkFits("GPU で計算する");
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("GPU で計算する"), "spectrumGpu"), &spectrumInput_.gpu)) { fftDone = true; }
+	if (ui_->IsItemHovered(gui::HoverDelay)) {
 		std::string tip = lang.Tr("FFT を GPU (計算シェーダー) で行う。使えないときは CPU で行う (結果は同じ)");
 		if (const std::shared_ptr<const Spectrogram> built = wave_.Spectrum(); built != nullptr && !built->Empty()) {
 			tip += "\n" + lang.Format("今のもの: {0} で {1} 秒", built->computedOnGpu ? "GPU" : "CPU", NumberParse::ToTrimmed(built->fftSeconds, 3));
 		}
-		ImGui::SetTooltip("%s", tip.c_str());
+		ui_->SetTooltip(tip);
 	}
 	if ((hopDone || fftDone) && !(spectrumInput_ == spectrum_)) {
 		spectrum_ = spectrumInput_.Clamped();
 		spectrumInput_ = spectrum_;
 		wave_.Load(wave_.Path(), spectrum_);
-		ImGui::MarkIniSettingsDirty();
+		ui_->MarkDirty();
 	}
 	if (wave_.Rebuilding()) {
-		ImGui::SameLine(0, 16);
-		ImGui::TextDisabled("%s", lang.Tr("作り直しています...").c_str());
+		ui_->SameLine(0, 16);
+		ui_->TextDisabled(lang.Tr("作り直しています..."));
 	}
 	if (!onset) { return; }
 	// 立ち上がりの目印の見つけ方 (作り直さずに、すぐ見つけ直す)
 	bool peaksChanged = false;
-	auto label = [&](const char* text, float width) {
-		EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr(text).c_str()).x + width, 16);
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(lang.Tr(text).c_str());
-		ImGui::SameLine();
-	};
-	ImGui::NewLine();
-	ImGui::SameLine(0, 0);
-	label(TrKey("目印の感度"), 160);
+	ui_->NewLine();
+	ui_->SameLine(0, 0);
 	float ratio = (float)peakSettings_.ratio;
-	if (EditorDraw::SliderWithInput("peakRatio", ratio, 1.0f, 3.0f, "x%.2f", 100, 52).changed) { peakSettings_.ratio = ratio; peaksChanged = true; }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("立ち上がりの強さが、前後 0.25 秒の平均の何倍を超えたら目印にするか (小さいほど多く見つける)").c_str()); }
-	label(TrKey("下限"), 160);
+	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("目印の感度"), "peakRatio"), ratio, 1.0f, 3.0f, "x{:.2f}", 100, 52).changed) { peakSettings_.ratio = ratio; peaksChanged = true; }
+	ui_->ItemTooltip(lang.Tr("立ち上がりの強さが、前後 0.25 秒の平均の何倍を超えたら目印にするか (小さいほど多く見つける)"));
 	float peakFloor = (float)peakSettings_.floor;
-	if (EditorDraw::SliderWithInput("peakFloor", peakFloor, 0.0f, 0.5f, "%.3f", 100, 52, 0, "%.3f").changed) { peakSettings_.floor = peakFloor; peaksChanged = true; }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("それに足す下限 (強さの最大を 1 として。大きいほど小さい音を目印にしない)").c_str()); }
-	label(TrKey("まとめる間隔"), 160);
+	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("下限"), "peakFloor"), peakFloor, 0.0f, 0.5f, "{:.3f}", 100, 52, 0, "{:.3f}").changed) { peakSettings_.floor = peakFloor; peaksChanged = true; }
+	ui_->ItemTooltip(lang.Tr("それに足す下限 (強さの最大を 1 として。大きいほど小さい音を目印にしない)"));
 	float gap = (float)peakSettings_.minGapMs;
-	if (EditorDraw::SliderWithInput("peakGap", gap, 5.0f, 300.0f, "%.0f ms", 100, 52, 0, "%.0f").changed) { peakSettings_.minGapMs = gap; peaksChanged = true; }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("これより近い目印は、大きい方だけにする (ms)").c_str()); }
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("既定に戻す").c_str()).x + 16, 16);
-	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("既定に戻す"), "peakDefault").c_str())) {
+	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("まとめる間隔"), "peakGap"), gap, 5.0f, 300.0f, "{:.0f} ms", 100, 52, 0, "{:.0f}").changed) { peakSettings_.minGapMs = gap; peaksChanged = true; }
+	ui_->ItemTooltip(lang.Tr("これより近い目印は、大きい方だけにする (ms)"));
+	ui_->SameLineIfFits(ui_->TextSize(lang.Tr("既定に戻す")).x + 16, 16);
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("既定に戻す"), "peakDefault"))) {
 		peakSettings_ = Spectrogram::PeakSettings{};
 		peaksChanged = true;
 	}
-	if (peaksChanged) { ImGui::MarkIniSettingsDirty(); }
+	if (peaksChanged) { ui_->MarkDirty(); }
 }
 
 void ChartEditor::DrawSpectrogramPanel(bool onset) {
 	const Panel panel = onset ? Panel::Onset : Panel::Spectrogram;
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, panel).c_str(), &panelOpen_[(size_t)panel], EditorDraw::TimePanelFlags)) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, panel), &panelOpen_[(size_t)panel], EditorDraw::TimePanelFlags)) {
+		ui_->End();
 		return;
 	}
 	DrawSpectrumToolbar(onset);
-	const ImVec2 size = ImGui::GetContentRegionAvail();
+	const Vec2 size = ui_->Avail();
 	const float width = (std::max)(size.x, 1.0f), height = (std::max)(size.y, 1.0f);
-	const ImVec2 p0 = ImGui::GetCursorScreenPos();
-	const ImVec2 p1(p0.x + width, p0.y + height);
-	ImGui::InvisibleButton(onset ? "##onset" : "##spectrum", ImVec2(width, height));
+	const Vec2 p0 = ui_->CursorPos();
+	const Vec2 p1(p0.x + width, p0.y + height);
+	ui_->InvisibleButton(onset ? "##onset" : "##spectrum", Vec2(width, height));
 	double click = 0;
 	if (HandleTimeAxisInput(p0.x, width, click)) { MoveToNearestBarline(click); }
 	TimeAxisContextMenu(click);
-	const bool hovered = ImGui::IsItemHovered();
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(p0, p1, EditorDraw::Background);
-	draw->PushClipRect(p0, p1, true);
+	const bool hovered = ui_->IsItemHovered();
+	gui::DrawList* draw = &ui_->Draw();
+	draw->Fill(p0, p1, EditorDraw::Background);
+	draw->PushClip(p0, p1);
 
 	const std::shared_ptr<const Spectrogram> spectrum = wave_.Spectrum();
 	if (wave_.GetState() != Waveform::State::Ready || !spectrum || spectrum->Empty()) {
 		const char* text = wave_.GetState() == Waveform::State::Loading ? TrKey("曲を読み込み中...") : TrKey("スペクトログラムがありません");
-		draw->AddText(ImVec2(p0.x + 8, p0.y + 8), EditorDraw::DimTextColor, ctx_.lang.Tr(text).c_str());
+		draw->Text(Vec2(p0.x + 8, p0.y + 8), EditorDraw::DimTextColor, ctx_.lang.Tr(text));
 	}
 	else {
 		const Spectrogram& s = *spectrum;
@@ -587,26 +549,30 @@ void ChartEditor::DrawSpectrogramPanel(bool onset) {
 		const double c1 = (viewStart_ + width / pxPerSec_ - s.firstColumnSec) / s.secPerColumn;
 		const int t0 = (int)std::floor(c0 / TileColumns), t1 = (int)std::floor(c1 / TileColumns);
 		EnsureSpectrumTiles(t0, t1, onset);
-		const std::vector<std::uint64_t>& ids = onset ? tiles_.flux : tiles_.level;
-		for (int t = (std::max)(0, t0); t <= (std::min)(t1, (int)ids.size() - 1); ++t) {
-			if (ids[(size_t)t] == 0) { continue; }
+		const std::vector<Texture>& images = onset ? tiles_.flux : tiles_.level;
+		for (int t = (std::max)(0, t0); t <= (std::min)(t1, (int)images.size() - 1); ++t) {
+			if (!images[(size_t)t]) { continue; }
 			const int column0 = t * TileColumns;
 			const int columns = (std::min)(TileColumns, s.columns - column0);
 			const double from = s.ColumnSec(column0) - s.secPerColumn / 2, to = from + columns * s.secPerColumn;
 			const float x0 = p0.x + (float)((from - viewStart_) * pxPerSec_), x1 = p0.x + (float)((to - viewStart_) * pxPerSec_);
-			draw->AddImage((ImTextureID)ids[(size_t)t], ImVec2(x0, p0.y), ImVec2(x1, p1.y));
+			draw->Picture(images[(size_t)t], Vec2(x0, p0.y), Vec2(x1, p1.y));
 		}
-		// 周波数の目盛り
+		// 周波数の目盛り (低いパネルでは、下の文字と重なる文字を省く)
+		const float half = ui_->LineHeight() / 2;
+		float free = p1.y;
 		for (double hz : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 }) {
 			if (hz >= s.topHz) { continue; }
 			const float y = p1.y - (float)(s.RowOf(hz) / Spectrogram::Rows) * height;
-			draw->AddLine(ImVec2(p0.x, y), ImVec2(p0.x + 6, y), IM_COL32(255, 255, 255, 140));
-			const std::string label = hz >= 1000 ? Short(hz / 1000) + "k" : Short(hz);
-			draw->AddText(ImVec2(p0.x + 8, y - ImGui::GetTextLineHeight() / 2), IM_COL32(255, 255, 255, 150), label.c_str());
+			draw->Line(Vec2(p0.x, y), Vec2(p0.x + 6, y), Rgba(255, 255, 255, 140));
+			const float middle = std::clamp(y, p0.y + half, (std::max)(p1.y - half, p0.y + half));
+			if (middle + half * 0.8f > free) { continue; }
+			free = middle - half * 0.8f;
+			draw->Text(Vec2(p0.x + 8, middle - half), Rgba(255, 255, 255, 150), hz >= 1000 ? Short(hz / 1000) + "k" : Short(hz));
 		}
 		if (onset) {
 			// 立ち上がりの強さ (線) と目印 (上の短い線)
-			std::vector<ImVec2> points;
+			std::vector<Vec2> points;
 			points.reserve((size_t)width + 1);
 			for (int x = 0; x <= (int)width; ++x) {
 				const double ta = viewStart_ + x / pxPerSec_, tb = ta + 1 / pxPerSec_;
@@ -616,7 +582,7 @@ void ChartEditor::DrawSpectrogramPanel(bool onset) {
 				for (std::ptrdiff_t c = (std::max)((std::ptrdiff_t)0, ca); c <= cb && c < (std::ptrdiff_t)s.strength.size(); ++c) { value = (std::max)(value, s.strength[(size_t)c]); }
 				points.emplace_back(p0.x + (float)x, p1.y - 2 - value * (height - 4) * 0.9f);
 			}
-			draw->AddPolyline(points.data(), (int)points.size(), IM_COL32(255, 255, 255, 200), 0, 1.2f);
+			draw->Polyline(points, Rgba(255, 255, 255, 200), 1.2f);
 			// (目印は、見つけ方を変えたら見つけ直す)
 			if (peaksFor_ != spectrum || !(peaksSettings_ == peakSettings_)) {
 				peaks_ = s.FindPeaks(peakSettings_);
@@ -626,17 +592,17 @@ void ChartEditor::DrawSpectrogramPanel(bool onset) {
 			for (auto it = std::lower_bound(peaks_.begin(), peaks_.end(), viewStart_); it != peaks_.end(); ++it) {
 				const float x = p0.x + (float)((*it - viewStart_) * pxPerSec_);
 				if (x > p1.x) { break; }
-				draw->AddLine(ImVec2(x, p0.y), ImVec2(x, p0.y + height * 0.2f), kOnsetColor, 1.5f);
+				draw->Line(Vec2(x, p0.y), Vec2(x, p0.y + height * 0.2f), kOnsetColor, 1.5f);
 			}
 		}
 		if (hovered) {
-			const double hz = s.RowHz((p1.y - ImGui::GetIO().MousePos.y) / height * Spectrogram::Rows);
-			ImGui::SetTooltip("%s", ctx_.lang.Format("{0} 秒・{1} Hz (クリックで一番近い小節へ)", EditorUi::Seconds(click), (int)std::lround(hz)).c_str());
+			const double hz = s.RowHz((p1.y - ui_->Io().mouse.y) / height * Spectrogram::Rows);
+			ui_->SetTooltip(ctx_.lang.Format("{0} 秒・{1} Hz (クリックで一番近い小節へ)", EditorUi::Seconds(click), (int)std::lround(hz)));
 		}
 	}
 	DrawBarlinesAndPlayhead(p0.x, p0.y, p1.x, p1.y);
-	draw->PopClipRect();
-	ImGui::End();
+	draw->PopClip();
+	ui_->End();
 }
 
 // ------------------------------------------------------------
@@ -646,71 +612,60 @@ void ChartEditor::DrawSpectrogramPanel(bool onset) {
 void ChartEditor::DrawFollowControls() {
 	const Localization& lang = ctx_.lang;
 	bool follow = follow_;
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("今の時刻を追いかける"), "followCheck").c_str(), &follow)) { SetFollow(follow); }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("Ctrl+L で切り替え。ホイール・ドラッグで送るとやめる").c_str()); }
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("追いかける位置").c_str()).x + 180, 12);
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("追いかける位置").c_str());
-	ImGui::SameLine();
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("今の時刻を追いかける"), "followCheck"), &follow)) { SetFollow(follow); }
+	ui_->ItemTooltip(lang.Tr("Ctrl+L で切り替え。ホイール・ドラッグで送るとやめる"));
 	float at = (float)(followAt_ * 100);
-	if (EditorDraw::SliderWithInput("followAt", at, 0, 100, "%.0f %%", 120, 48, 0, "%.0f").changed) {
+	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("追いかける位置"), "followAt"), at, 0, 100, "{:.0f} %", 120, 48, 0, "{:.0f}").changed) {
 		followAt_ = at / 100.0;
-		ImGui::MarkIniSettingsDirty();
+		ui_->MarkDirty();
 	}
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("追いかけるとき、今の時刻の線をパネルのどこに置くか (左端 0%・真ん中 50%・右端 100%)").c_str()); }
+	ui_->ItemTooltip(lang.Tr("追いかけるとき、今の時刻の線をパネルのどこに置くか (左端 0%・真ん中 50%・右端 100%)"));
 }
 
 void ChartEditor::DrawTempoPanel() {
-	DockBesideOnFirstUse(Panel::Onset);
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Tempo).c_str(), &panelOpen_[(size_t)Panel::Tempo], EditorDraw::TimePanelFlags)) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Tempo), &panelOpen_[(size_t)Panel::Tempo], EditorDraw::TimePanelFlags)) {
+		ui_->End();
 		return;
 	}
 	const Localization& lang = ctx_.lang;
 	// 目安の BPM (数か、譜面の BPM。あれば、その前後だけを探して細かく詰める)
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("目安の BPM").c_str());
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
-	ImGui::BeginDisabled(tempoGuideChart_);
-	if (ImGui::InputDouble("##tempoGuide", &tempoGuide_, 0, 0, tempoGuide_ > 0 ? "%.2f" : lang.Tr("使わない").c_str())) {
+	ui_->AlignText();
+	ui_->Text(lang.Tr("目安の BPM"));
+	ui_->SameLine();
+	ui_->NextItemWidth(ui_->FontSize() * 6);
+	ui_->BeginDisabled(tempoGuideChart_);
+	if (ui_->InputDouble("##tempoGuide", &tempoGuide_, 0, 0, tempoGuide_ > 0 ? "{:.2f}" : lang.Tr("使わない"))) {
 		tempoGuide_ = std::clamp(tempoGuide_, 0.0, 2000.0);
-		ImGui::MarkIniSettingsDirty();
+		ui_->MarkDirty();
 	}
-	ImGui::EndDisabled();
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled)) {
-		ImGui::SetTooltip("%s", lang.Tr("おおよその BPM を入れると、その前後 (±15%) だけを探して、細かく決めます (倍・半分を取り違えない。0 なら使わない)").c_str());
-	}
-	ImGui::SameLine();
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("譜面の BPM を目安にする"), "tempoGuideChart").c_str(), &tempoGuideChart_)) { ImGui::MarkIniSettingsDirty(); }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("譜面の BPM (時刻ごと。#BPMCHANGE も) を目安にします。譜面の BPM が合っているかを確かめるのに").c_str()); }
-	ImGui::SameLine();
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("変化をくっきり (逆畳み込み)"), "tempoSharp").c_str(), &tempoSharp_)) { ImGui::MarkIniSettingsDirty(); }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-		ImGui::SetTooltip("%s", lang.Tr("BPM は前後 3 秒の窓の中で均して推し量るので、変わるところは窓の長さだけなだらかになります。逆畳み込みで均す前に戻して、変わる時刻をくっきり出します (窓の中に変化があるところだけ)").c_str());
-	}
+	ui_->EndDisabled();
+	ui_->ItemTooltip(lang.Tr("おおよその BPM を入れると、その前後 (±15%) だけを探して、細かく決めます (倍・半分を取り違えない。0 なら使わない)"));
+	ui_->SameLine();
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("譜面の BPM を目安にする"), "tempoGuideChart"), &tempoGuideChart_)) { ui_->MarkDirty(); }
+	ui_->ItemTooltip(lang.Tr("譜面の BPM (時刻ごと。#BPMCHANGE も) を目安にします。譜面の BPM が合っているかを確かめるのに"));
+	ui_->SameLine();
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("変化をくっきり (逆畳み込み)"), "tempoSharp"), &tempoSharp_)) { ui_->MarkDirty(); }
+	ui_->ItemTooltip(lang.Tr("BPM は前後 3 秒の窓の中で均して推し量るので、変わるところは窓の長さだけなだらかになります。逆畳み込みで均す前に戻して、変わる時刻をくっきり出します (窓の中に変化があるところだけ)"));
 	{
 		const std::string label = EditorUi::Label(lang.Tr("ノーツに合わせる"), "tempoNotes");
-		EditorDraw::SameLineIfFits(ImGui::CalcTextSize(label.c_str()).x + ImGui::GetFrameHeight() + 8);
-		if (ImGui::Checkbox(label.c_str(), &tempoNotes_)) { ImGui::MarkIniSettingsDirty(); }
-		if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-			ImGui::SetTooltip("%s", lang.Tr("譜面のノーツが何拍目にあるかを手がかりに、ノーツのところの音の頭の時刻から BPM を測ります (倍・半分を取り違えず、細かく決まります。時刻は音から測るので、譜面の BPM がずれていれば、音の BPM が出ます)。ノーツに合わせて測ったところは緑で描きます。ノーツの少ない窓・音の頭と合わない窓は、音だけで推し量ります (青)").c_str());
-		}
+		ui_->SameLineIfFits(EditorDraw::CheckWidth(*ui_, label));
+		if (ui_->Checkbox(label, &tempoNotes_)) { ui_->MarkDirty(); }
+		ui_->ItemTooltip(lang.Tr("譜面のノーツが何拍目にあるかを手がかりに、ノーツのところの音の頭の時刻から BPM を測ります (倍・半分を取り違えず、細かく決まります。時刻は音から測るので、譜面の BPM がずれていれば、音の BPM が出ます)。ノーツに合わせて測ったところは緑で描きます。ノーツの少ない窓・音の頭と合わない窓は、音だけで推し量ります (青)"));
 	}
-	const ImVec2 size = ImGui::GetContentRegionAvail();
+	const Vec2 size = ui_->Avail();
 	const float width = (std::max)(size.x, 1.0f), height = (std::max)(size.y, 1.0f);
-	const ImVec2 p0 = ImGui::GetCursorScreenPos();
-	const ImVec2 p1(p0.x + width, p0.y + height);
-	ImGui::InvisibleButton("##tempo", ImVec2(width, height));
+	const Vec2 p0 = ui_->CursorPos();
+	const Vec2 p1(p0.x + width, p0.y + height);
+	ui_->InvisibleButton("##tempo", Vec2(width, height));
 	double mouseTime = 0;
 	if (HandleTimeAxisInput(p0.x, width, mouseTime)) { MoveToNearestBarline(mouseTime); }
-	if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { PlayFromTime(mouseTime); }
+	if (ui_->IsItemHovered() && ui_->IsMouseDoubleClicked(gui::MouseLeft)) { PlayFromTime(mouseTime); }
 	TimeAxisContextMenu(mouseTime);
-	const bool hovered = ImGui::IsItemHovered();
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(p0, p1, EditorDraw::Background);
-	draw->PushClipRect(p0, p1, true);
-	const float lineHeight = ImGui::GetTextLineHeight();
+	const bool hovered = ui_->IsItemHovered();
+	gui::DrawList* draw = &ui_->Draw();
+	draw->Fill(p0, p1, EditorDraw::Background);
+	draw->PushClip(p0, p1);
+	const float lineHeight = ui_->LineHeight();
 
 	// 見当 (スペクトログラム・目安が変わったら、裏のスレッドで作り直す。作っている間は前のものを出す)
 	UpdateNotesSnapshot(); // (譜面の BPM の変わるところ: snapBpm_)
@@ -841,71 +796,71 @@ void ChartEditor::DrawTempoPanel() {
 	for (int step = 0; step < 60 && !(pixelsPerBpm * grid >= 30); ++step) { grid *= step % 3 == 1 ? 2.5 : 2; }
 	for (double bpm = std::ceil(low / grid) * grid; bpm <= high; bpm += grid) {
 		const float y = yOf(bpm);
-		draw->AddLine(ImVec2(p0.x, y), ImVec2(p1.x, y), IM_COL32(255, 255, 255, 22));
-		draw->AddText(ImVec2(p0.x + 4, y - lineHeight), EditorDraw::DimTextColor, std::format("{:.0f}", bpm).c_str());
+		draw->Line(Vec2(p0.x, y), Vec2(p1.x, y), Rgba(255, 255, 255, 22));
+		draw->Text(Vec2(p0.x + 4, y - lineHeight < plotTop - 2 ? y + 2 : y - lineHeight), EditorDraw::DimTextColor, std::format("{:.0f}", bpm)); // (上の行に掛かるなら、線の下に)
 	}
 	DrawBarlinesAndPlayhead(p0.x, p0.y, p1.x, p1.y);
 
 	// 譜面の BPM (段々の線)
-	const ImU32 chartColor = IM_COL32(255, 120, 120, 220);
+	const ColorA chartColor = Rgba(255, 120, 120, 220);
 	for (size_t i = 0; i < snapBpm_.size(); ++i) {
 		const double from = snapBpm_[i].first, to = i + 1 < snapBpm_.size() ? snapBpm_[i + 1].first : viewStart_ + width / pxPerSec_ + 1;
 		const float x0 = p0.x + (float)((from - viewStart_) * pxPerSec_), x1 = p0.x + (float)((to - viewStart_) * pxPerSec_);
 		if (x1 < p0.x || x0 > p1.x) { continue; }
 		const float y = yOf(snapBpm_[i].second);
-		draw->AddLine(ImVec2(x0, y), ImVec2(x1, y), chartColor, 2);
-		if (i + 1 < snapBpm_.size()) { draw->AddLine(ImVec2(x1, y), ImVec2(x1, yOf(snapBpm_[i + 1].second)), chartColor, 1); }
+		draw->Line(Vec2(x0, y), Vec2(x1, y), chartColor, 2);
+		if (i + 1 < snapBpm_.size()) { draw->Line(Vec2(x1, y), Vec2(x1, yOf(snapBpm_[i + 1].second)), chartColor, 1); }
 	}
 	// 見当 (確からしいほど濃く): 点 (StepSec ごと) を直線でつなぐ。時刻の飛んだところ (見当を出さなかった窓) は切る。
 	// 点の間が 6px 以上あれば、点も小さな丸で出す (前後とつながらない点も)
 	const TempoEstimate::Point* nearest = nullptr;
 	const std::vector<TempoEstimate::Point>& points = estimate.points;
-	auto screenOf = [&](size_t i) { return ImVec2(p0.x + (float)((points[i].time - viewStart_) * pxPerSec_), yOf(valueOf(points[i]))); };
+	auto screenOf = [&](size_t i) { return Vec2(p0.x + (float)((points[i].time - viewStart_) * pxPerSec_), yOf(valueOf(points[i]))); };
 	auto joined = [&](size_t i) { return i + 1 < points.size() && points[i + 1].time - points[i].time <= TempoEstimate::StepSec * 1.5; }; // (i と i + 1 をつなぐ)
 	auto colorOf = [](const TempoEstimate::Point& p) {
-		const ImU32 alpha = (ImU32)(60 + 195 * std::clamp(p.confidence, 0.0f, 1.0f));
-		return p.fromNotes ? IM_COL32(130, 230, 140, alpha) : IM_COL32(120, 200, 255, alpha);
+		const ColorA alpha = (ColorA)(60 + 195 * std::clamp(p.confidence, 0.0f, 1.0f));
+		return p.fromNotes ? Rgba(130, 230, 140, alpha) : Rgba(120, 200, 255, alpha);
 	};
 	const bool dots = TempoEstimate::StepSec * pxPerSec_ >= 6;
 	for (size_t i = 0; i < points.size(); ++i) {
-		const ImVec2 from = screenOf(i);
+		const Vec2 from = screenOf(i);
 		const bool visible = from.x >= p0.x - 2 && from.x <= p1.x + 2;
 		if (joined(i)) {
-			const ImVec2 to = screenOf(i + 1);
-			if (to.x >= p0.x - 2 && from.x <= p1.x + 2) { draw->AddLine(from, to, colorOf(points[i]), 1.5f); }
+			const Vec2 to = screenOf(i + 1);
+			if (to.x >= p0.x - 2 && from.x <= p1.x + 2) { draw->Line(from, to, colorOf(points[i]), 1.5f); }
 		}
-		if (visible && (dots || !(joined(i) || (i > 0 && joined(i - 1))))) { draw->AddCircleFilled(from, 2.0f, colorOf(points[i])); }
+		if (visible && (dots || !(joined(i) || (i > 0 && joined(i - 1))))) { draw->Disc(from, 2.0f, colorOf(points[i])); }
 		if (hovered && from.x >= p0.x && from.x <= p1.x && (nearest == nullptr || std::abs(points[i].time - mouseTime) < std::abs(nearest->time - mouseTime))) { nearest = &points[i]; }
 	}
 	// 上の行: 全体の見当と、色の説明
 	std::string header = estimate.Empty() ? std::string(lang.Tr(wave_.GetState() == Waveform::State::Loading ? "曲を読み込み中..." : tempo_.worker.joinable() ? "BPM を推し量っています..." : "スペクトログラムがありません"))
 		: lang.Format("曲全体の見当: 約 {0} BPM", NumberParse::ToFixed(estimate.overall, 1));
-	draw->AddText(ImVec2(p0.x + 4, p0.y + 2), EditorDraw::TextColor, header.c_str());
+	draw->Text(Vec2(p0.x + 4, p0.y + 2), EditorDraw::TextColor, header);
 	// (色の説明は右に寄せる。全体の見当と重なるほど狭ければ出さない)
 	const std::string legend = lang.Tr("━ 音から推し量った BPM (濃いほど確か。緑はノーツに合わせて測ったところ)   ─ 譜面の BPM");
-	const float legendX = p1.x - ImGui::CalcTextSize(legend.c_str()).x - 6;
-	if (legendX >= p0.x + 4 + ImGui::CalcTextSize(header.c_str()).x + 16) { draw->AddText(ImVec2(legendX, p0.y + 2), EditorDraw::DimTextColor, legend.c_str()); }
-	draw->PopClipRect();
+	const float legendX = p1.x - ui_->TextSize(legend).x - 6;
+	if (legendX >= p0.x + 4 + ui_->TextSize(header).x + 16) { draw->Text(Vec2(legendX, p0.y + 2), EditorDraw::DimTextColor, legend); }
+	draw->PopClip();
 	if (nearest != nullptr) {
 		std::string chartBpm;
 		for (const auto& [time, bpm] : snapBpm_) {
 			if (time <= mouseTime + 1e-9) { chartBpm = NumberParse::ToString(bpm); }
 		}
-		ImGui::BeginTooltip();
-		ImGui::TextUnformatted(lang.Format("{0} 秒: 約 {1} BPM (確からしさ {2}%)", EditorUi::Seconds(nearest->time), NumberParse::ToFixed(valueOf(*nearest), 1), (int)std::lround(nearest->confidence * 100)).c_str());
+		ui_->BeginTooltip();
+		ui_->Text(lang.Format("{0} 秒: 約 {1} BPM (確からしさ {2}%)", EditorUi::Seconds(nearest->time), NumberParse::ToFixed(valueOf(*nearest), 1), (int)std::lround(nearest->confidence * 100)));
 		if (tempoSharp_ && std::abs(nearest->sharp - nearest->bpm) >= 0.05) {
-			ImGui::TextDisabled("%s", lang.Format("逆畳み込みの前 (窓で均した値): 約 {0} BPM", NumberParse::ToFixed(nearest->bpm, 1)).c_str());
+			ui_->TextDisabled(lang.Format("逆畳み込みの前 (窓で均した値): 約 {0} BPM", NumberParse::ToFixed(nearest->bpm, 1)));
 		}
-		if (!chartBpm.empty()) { ImGui::TextDisabled("%s", lang.Format("譜面の BPM: {0}", chartBpm).c_str()); }
+		if (!chartBpm.empty()) { ui_->TextDisabled(lang.Format("譜面の BPM: {0}", chartBpm)); }
 		const std::string hit = std::to_string((int)std::lround(nearest->noteHit * 100));
 		if (nearest->fromNotes) {
 			const double ms = nearest->noteOffset * 1000.0;
-			ImGui::TextUnformatted(lang.Format("ノーツ {0} 個に合わせて測った値 (音の頭が見つかったもの {1}%。ノーツと音の頭のずれ {2} ms)", nearest->noteCount, hit, (ms >= 0 ? "+" : "") + NumberParse::ToFixed(ms, 0)).c_str());
-			if (nearest->audioBpm > 0) { ImGui::TextDisabled("%s", lang.Format("音だけで推し量った値: 約 {0} BPM", NumberParse::ToFixed(nearest->audioBpm, 1)).c_str()); }
+			ui_->Text(lang.Format("ノーツ {0} 個に合わせて測った値 (音の頭が見つかったもの {1}%。ノーツと音の頭のずれ {2} ms)", nearest->noteCount, hit, (ms >= 0 ? "+" : "") + NumberParse::ToFixed(ms, 0)));
+			if (nearest->audioBpm > 0) { ui_->TextDisabled(lang.Format("音だけで推し量った値: 約 {0} BPM", NumberParse::ToFixed(nearest->audioBpm, 1))); }
 		}
 		else {
-			if (nearest->noteCount >= TempoEstimate::MinAnchorNotes) { ImGui::TextDisabled("%s", lang.Format("ノーツ {0} 個に合わなかったので、音だけで推し量った値です (音の頭が見つかったもの {1}%)", nearest->noteCount, hit).c_str()); }
-			if (nearest->runnerUp > 0) { ImGui::TextDisabled("%s", lang.Format("2 番目の候補: 約 {0} BPM", NumberParse::ToFixed(nearest->runnerUp, 1)).c_str()); }
+			if (nearest->noteCount >= TempoEstimate::MinAnchorNotes) { ui_->TextDisabled(lang.Format("ノーツ {0} 個に合わなかったので、音だけで推し量った値です (音の頭が見つかったもの {1}%)", nearest->noteCount, hit)); }
+			if (nearest->runnerUp > 0) { ui_->TextDisabled(lang.Format("2 番目の候補: 約 {0} BPM", NumberParse::ToFixed(nearest->runnerUp, 1))); }
 		}
 		// (聞き分けた音符の長さの割合。多い順に。説明のつかなかった間隔は「そのほか」)
 		std::vector<std::pair<float, int>> shares;
@@ -921,17 +876,17 @@ void ChartEditor::DrawTempoPanel() {
 				text += (text.empty() ? "" : "・") + lang.Tr(TempoEstimate::NoteValues()[(size_t)v].name) + " " + std::to_string((int)std::lround(share * 100)) + "%";
 			}
 			if (explained < 0.99f) { text += "・" + lang.Format("そのほか {0}%", (int)std::lround((1 - explained) * 100)); }
-			ImGui::TextUnformatted(lang.Format("聞き分けた音符の間隔: {0}", text).c_str());
+			ui_->Text(lang.Format("聞き分けた音符の間隔: {0}", text));
 		}
-		if (!nearest->fromNotes) { ImGui::TextDisabled("%s", lang.Tr("(音の頭の間隔から推し量った目安です。倍・半分の値になることがあります)").c_str()); }
-		ImGui::EndTooltip();
+		if (!nearest->fromNotes) { ui_->TextDisabled(lang.Tr("(音の頭の間隔から推し量った目安です。倍・半分の値になることがあります)")); }
+		ui_->EndTooltip();
 	}
-	ImGui::End();
+	ui_->End();
 }
 
 void ChartEditor::DrawTimelinePanel() {
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Timeline).c_str(), &panelOpen_[(size_t)Panel::Timeline], EditorDraw::TimePanelFlags)) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Timeline), &panelOpen_[(size_t)Panel::Timeline], EditorDraw::TimePanelFlags)) {
+		ui_->End();
 		return;
 	}
 	DrawFollowControls();
@@ -939,41 +894,37 @@ void ChartEditor::DrawTimelinePanel() {
 	{
 		const ChartData& chart = ctx_.session.chart;
 		const std::string label = ctx_.lang.Format("テキストの小節 {0} へ", chart.BarlineIndex);
-		EditorDraw::SameLineIfFits(ImGui::CalcTextSize(label.c_str()).x + 16, 16);
-		if (ImGui::SmallButton((label + "###textAtCursor").c_str())) { JumpTextToBarline(chart.BarlineIndex); }
-		if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-			ImGui::SetTooltip("%s", ctx_.lang.Tr("今の小節 (譜面制作モードのカーソル) の行へ、テキストを移す。タイムラインをダブルクリックしても、その小節へ移ってテキストも移る。F5 は、時間軸のパネルを選んでいるときは今の小節から再生する").c_str());
-		}
+		ui_->SameLineIfFits(ui_->TextSize(label).x + 16, 16);
+		if (ui_->SmallButton(label + "###textAtCursor")) { JumpTextToBarline(chart.BarlineIndex); }
+		ui_->ItemTooltip(ctx_.lang.Tr("今の小節 (譜面制作モードのカーソル) の行へ、テキストを移す。タイムラインをダブルクリックしても、その小節へ移ってテキストも移る。F5 は、時間軸のパネルを選んでいるときは今の小節から再生する"));
 	}
 	// テキストのカーソルの位置へ
 	{
 		const std::string label = ctx_.lang.Tr("テキストのカーソルへ");
-		EditorDraw::SameLineIfFits(ImGui::CalcTextSize(label.c_str()).x + 16, 4);
-		if (ImGui::SmallButton(EditorUi::Label(label, "seekToText").c_str())) { SeekToTextCursor(); }
-		if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-			ImGui::SetTooltip("%s", ctx_.lang.Tr("今の時刻を、テキストのカーソルの位置 (カーソルの後ろの音符。命令の行なら、次の音符) へ動かす (Shift+F5)").c_str());
-		}
+		ui_->SameLineIfFits(ui_->TextSize(label).x + 16, 4);
+		if (ui_->SmallButton(EditorUi::Label(label, "seekToText"))) { SeekToTextCursor(); }
+		ui_->ItemTooltip(ctx_.lang.Tr("今の時刻を、テキストのカーソルの位置 (カーソルの後ろの音符。命令の行なら、次の音符) へ動かす (Shift+F5)"));
 	}
-	const ImVec2 size = ImGui::GetContentRegionAvail();
+	const Vec2 size = ui_->Avail();
 	const float width = (std::max)(size.x, 1.0f), height = (std::max)(size.y, 1.0f);
-	const ImVec2 p0 = ImGui::GetCursorScreenPos();
-	const ImVec2 p1(p0.x + width, p0.y + height);
+	const Vec2 p0 = ui_->CursorPos();
+	const Vec2 p1(p0.x + width, p0.y + height);
 	const ChartData& cd = ctx_.session.chart;
-	const float lineHeight = ImGui::GetTextLineHeight();
+	const float lineHeight = ui_->LineHeight();
 	// 上: 目盛り (ドラッグで時刻を送る) / 真ん中: 音符と命令 / 下: トランスフォームで選んだ音符の帯
 	const float rulerBottom = p0.y + lineHeight + 4;
 	const float bandsTop = (std::max)(p1.y - TransformBandsHeight(), rulerBottom + 1);
-	ImGui::SetCursorScreenPos(ImVec2(p0.x, rulerBottom));
-	ImGui::InvisibleButton("##timeline", ImVec2(width, (std::max)(bandsTop - rulerBottom, 1.0f)));
-	const bool hovered = ImGui::IsItemHovered(), activated = ImGui::IsItemActivated(), released = ImGui::IsItemDeactivated();
-	if (activated && ImGui::GetIO().KeyShift) { timelineSelecting_ = true; }
+	ui_->SetCursorPos(Vec2(p0.x, rulerBottom));
+	ui_->InvisibleButton("##timeline", Vec2(width, (std::max)(bandsTop - rulerBottom, 1.0f)));
+	const bool hovered = ui_->IsItemHovered(), activated = ui_->IsItemActivated(), released = ui_->IsItemDeactivated();
+	if (activated && ui_->Io().shift) { timelineSelecting_ = true; }
 	double mouseTime = 0;
 	const bool clicked = HandleTimeAxisInput(p0.x, width, mouseTime, !timelineSelecting_);
 	if (activated) { timelineFrom_ = mouseTime; }
 	TimeAxisContextMenu(mouseTime);
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(p0, p1, EditorDraw::Background);
-	draw->PushClipRect(p0, p1, true);
+	gui::DrawList* draw = &ui_->Draw();
+	draw->Fill(p0, p1, EditorDraw::Background);
+	draw->PushClip(p0, p1);
 
 	TimeAxisView view;
 	FillAxisView(view, p0.x, rulerBottom, p1.x, bandsTop);
@@ -985,36 +936,36 @@ void ChartEditor::DrawTimelinePanel() {
 		const float x = view.X(bar.AbsTime);
 		if (!view.Visible(x, 0)) { continue; }
 		const bool cursor = i == cd.BarlineIndex && cd.ChartCreateMode;
-		draw->AddLine(ImVec2(x, rulerBottom), ImVec2(x, bandsTop), cursor ? EditorDraw::CursorBarColor : bar.DisplayFlag ? EditorDraw::BarlineColor : EditorDraw::HiddenBarlineColor, cursor ? 2.0f : 1.0f);
+		draw->Line(Vec2(x, rulerBottom), Vec2(x, bandsTop), cursor ? EditorDraw::CursorBarColor : bar.DisplayFlag ? EditorDraw::BarlineColor : EditorDraw::HiddenBarlineColor, cursor ? 2.0f : 1.0f);
 	}
-	draw->AddLine(ImVec2(p0.x, view.laneY), ImVec2(p1.x, view.laneY), IM_COL32(255, 255, 255, 30));
+	draw->Line(Vec2(p0.x, view.laneY), Vec2(p1.x, view.laneY), Rgba(255, 255, 255, 30));
 
 	// 命令 (音符の下の段) と音符
-	draw->PushClipRect(ImVec2(p0.x, rulerBottom), ImVec2(p1.x, bandsTop), true);
+	draw->PushClip(Vec2(p0.x, rulerBottom), Vec2(p1.x, bandsTop));
 	cd.ForEachNoteList([&](const auto& notes) {
-		DrawCommands(cd, notes, view, view.laneY + 14, lineHeight + 1);
+		DrawCommands(*ui_, cd, notes, view, view.laneY + 14, lineHeight + 1);
 		EditorDraw::Notes(notes, view);
 		// トランスフォームで選んでいる音符には輪
 		for (const TransformEntry* entry : PickedEntries()) {
 			const float x = view.X(entry->liveTime);
-			if (view.Visible(x, 0)) { draw->AddCircle(ImVec2(x, view.laneY), 10, EditorDraw::CursorBarColor, 0, 2); }
+			if (view.Visible(x, 0)) { draw->Circle(Vec2(x, view.laneY), 10, EditorDraw::CursorBarColor, 2); }
 		}
 	});
-	draw->PopClipRect();
+	draw->PopClip();
 	if (cd.BarlineDatas.empty()) {
-		draw->AddText(ImVec2(p0.x + 8, view.laneY - 8), EditorDraw::DimTextColor, ctx_.lang.Tr("譜面を読み込んでいません").c_str());
+		draw->Text(Vec2(p0.x + 8, view.laneY - 8), EditorDraw::DimTextColor, ctx_.lang.Tr("譜面を読み込んでいません"));
 	}
 	// Shift + ドラッグ: 時間の範囲
 	if (timelineSelecting_) {
-		const float from = view.X(timelineFrom_ + view.blankTime), to = ImGui::GetIO().MousePos.x;
-		draw->AddRectFilled(ImVec2((std::min)(from, to), rulerBottom), ImVec2((std::max)(from, to), bandsTop), IM_COL32(120, 200, 255, 50));
+		const float from = view.X(timelineFrom_ + view.blankTime), to = ui_->Io().mouse.x;
+		draw->Fill(Vec2((std::min)(from, to), rulerBottom), Vec2((std::max)(from, to), bandsTop), Rgba(120, 200, 255, 50));
 	}
 
 	const float now = view.X(cd.NowTime);
-	draw->AddLine(ImVec2(now, rulerBottom), ImVec2(now, bandsTop), EditorDraw::PlayheadColor, 2);
+	draw->Line(Vec2(now, rulerBottom), Vec2(now, bandsTop), EditorDraw::PlayheadColor, 2);
 	DrawTimeRuler(view, p0.y, rulerBottom);
 	if (bandsTop < p1.y) { DrawTransformBands(view, bandsTop, p1.y); }
-	draw->PopClipRect();
+	draw->PopClip();
 
 	// 見るだけ (クリックで一番近い小節へ。ダブルクリックならテキストもその小節へ)。音符を置くのは音符のエディター。
 	// Shift + クリック・ドラッグ: トランスフォームで選ぶ (一番近い音符・時間の範囲)
@@ -1025,20 +976,20 @@ void ChartEditor::DrawTimelinePanel() {
 		}
 	}
 	else if (clicked) { MoveToNearestBarline(mouseTime); }
-	if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !ImGui::GetIO().KeyShift) {
+	if (hovered && ui_->IsMouseDoubleClicked(gui::MouseLeft) && !ui_->Io().shift) {
 		MoveToNearestBarline(mouseTime);
 		JumpTextToBarline(cd.BarlineIndex);
 	}
-	if (hovered) { ImGui::SetTooltip("%s", ctx_.lang.Format("{0} 秒 (クリックで一番近い小節へ・Shift + クリックかドラッグで、トランスフォームで選ぶ)", EditorUi::Seconds(mouseTime)).c_str()); }
+	if (hovered) { ui_->SetTooltip(ctx_.lang.Format("{0} 秒 (クリックで一番近い小節へ・Shift + クリックかドラッグで、トランスフォームで選ぶ)", EditorUi::Seconds(mouseTime))); }
 	// (コマ送り: , と . で 1 コマ、Shift で 10 コマ)
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput) {
-		if (keys_->Pressed(EditorKey::StepBack, true)) { StepFrames(-1); }
-		if (keys_->Pressed(EditorKey::StepForward, true)) { StepFrames(1); }
-		if (keys_->Pressed(EditorKey::StepBackMore, true)) { StepFrames(-10); }
-		if (keys_->Pressed(EditorKey::StepForwardMore, true)) { StepFrames(10); }
+	if (ui_->IsWindowFocused() && !ui_->Io().wantText) {
+		if (keys_->Pressed(*ui_, EditorKey::StepBack, true)) { StepFrames(-1); }
+		if (keys_->Pressed(*ui_, EditorKey::StepForward, true)) { StepFrames(1); }
+		if (keys_->Pressed(*ui_, EditorKey::StepBackMore, true)) { StepFrames(-10); }
+		if (keys_->Pressed(*ui_, EditorKey::StepForwardMore, true)) { StepFrames(10); }
 		transform_.focusedNow = true; // (Ctrl+S で適用・Ctrl+Z で値を戻す)
 	}
-	ImGui::End();
+	ui_->End();
 }
 
 void ChartEditor::SelectTimelineRange(double from, double to, bool click) {
@@ -1067,7 +1018,7 @@ void ChartEditor::SelectTimelineRange(double from, double to, bool click) {
 		}
 		if (nearest >= 0) { lives.push_back(nearest); }
 	});
-	PickTransformNotes(lives, ImGui::GetIO().KeyCtrl);
+	PickTransformNotes(lives, ui_->Io().ctrl);
 }
 
 } // namespace tmg
@@ -1075,7 +1026,6 @@ void ChartEditor::SelectTimelineRange(double from, double to, bool click) {
 #else
 
 namespace tmg {
-void ChartEditor::ReleaseSpectrumTiles() { tiles_ = SpectrumTiles{}; }
 } // namespace tmg
 
 #endif

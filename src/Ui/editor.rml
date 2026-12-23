@@ -1,0 +1,10 @@
+<rml>
+<head>
+	<title>editor</title>
+	<link type="text/rcss" href="editor.rcss"/>
+</head>
+<!-- 譜面エディターの画面。中の部品は、毎フレーム src/Gui が #root に置く (場所と大きさも src/Gui が決める) -->
+<body>
+	<div id="root"/>
+</body>
+</rml>

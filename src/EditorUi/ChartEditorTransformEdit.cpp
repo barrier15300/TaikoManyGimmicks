@@ -1054,7 +1054,7 @@ TransformWriter ChartEditor::TransformFormat(double noteBpm) const {
 	writer.tmg = ctx_.session.chart.TMGChartFlag;
 	writer.polar = s.polar;
 	writer.polarDiv = s.polarDiv;
-	writer.imagDown = ctx_.config.Reproduces(GameEnvironment::TJAPlayer);
+	writer.imagDown = ctx_.session.chart.Environment == GameEnvironment::TJAPlayer;
 	writer.addScroll = ctx_.config.AddSCROLL;
 	writer.secBpm = s.timeBpm > 0 ? s.timeBpm : std::abs(noteBpm);
 	writer.secDivision = s.timeByMeasure ? s.timeDivision : 0;
@@ -1502,7 +1502,7 @@ void ChartEditor::UpdateTransformPreview() {
 	preview.jobOk = false;
 	preview.jobError.clear();
 	preview.done = false;
-	preview.worker = std::thread([this, &preview, path = doc->path, text = std::move(text), texts = std::move(texts), options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin), course = cd.SourceCourse, seed = cd.ParseSeed]() mutable {
+	preview.worker = std::thread([this, &preview, path = doc->path, text = std::move(text), texts = std::move(texts), options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, cd.Environment), course = cd.SourceCourse, seed = cd.ParseSeed]() mutable {
 		preview.jobChart = ChartData();
 		preview.jobSource = ChartLines::Expand(path, text, texts);
 		const ChartResult<void> result = ChartLint::ParseCourse(path, std::move(text), options, ctx_.lang, course, preview.jobChart, seed, &texts);

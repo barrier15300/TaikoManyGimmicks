@@ -14,7 +14,7 @@ namespace tmg::sdl {
 // GPU のデバイス (GraphicsInit で作る。無ければ nullptr)。譜面エディターのウィンドウ (EditorWindow.cpp) も同じデバイスで描く
 SDL_GPUDevice* GpuDevice();
 
-// GPU の画像 1 枚 (RGBA8)。破棄すると GPU の画像も解放する (使い終わるのを SDL が待ってから解放する)
+// GPU の画像 1 枚 (RGBA8。wide なら 1 色 16 ビット)。破棄すると GPU の画像も解放する (使い終わるのを SDL が待ってから解放する)
 struct GpuImage {
 	SDL_GPUTexture* texture = nullptr;
 	// 3D の場面の画像 (gfx::Begin3D) だけ: 描くときのマルチサンプルの画像 (texture に解決する。マルチサンプルを使えなければ無い) と奥行き
@@ -24,7 +24,8 @@ struct GpuImage {
 	int height = 0;
 	bool alpha = true;          // 透明度を持つ (false なら描くときに不透明として扱う)
 	bool renderTarget = false;  // 描画先にできる
-	bool premultiplied = false; // 色に透明度が掛かっている (レイヤー・エフェクトの画像)
+	bool premultiplied = false; // 色に透明度が掛かっている (レイヤー・エフェクト・キャンバスの画像)
+	bool wide = false;          // 1 色 16 ビット (キャンバス: gfx::Canvas)
 
 	GpuImage() = default;
 	GpuImage(const GpuImage&) = delete;
@@ -66,8 +67,20 @@ struct Vertex {
 	float x, y, u, v;
 	float r, g, b, a;
 };
-// 今の描画の設定 (ブレンド・明るさ・加える色・描く範囲など) で三角形を描く。頂点の色に明るさと濃さはまだ掛かっていないものとする
-void DrawTriangles(const std::shared_ptr<GpuImage>& image, std::span<const Vertex> vertices);
+// 今の描画の設定 (ブレンド・明るさ・加える色・描く範囲など) で三角形を、(dx, dy) だけずらして描く。
+// 頂点の色に明るさと濃さはまだ掛かっていないものとする
+void DrawTriangles(const std::shared_ptr<GpuImage>& image, std::span<const Vertex> vertices, float dx = 0, float dy = 0);
+
+// ゲームの画面の外 (譜面エディターのウィンドウ) に描くためのもの:
+// 三角形の縁がなめらかになる (マルチサンプルの) 描画先を作る。マルチサンプルを使えなければ、ふつうの描画先。作れなければ nullptr
+std::shared_ptr<GpuImage> CreateSmoothTarget(int width, int height);
+// image を不透明な色 (各 0〜1) で塗って、描画先にする / 元の描画先に戻す (描く範囲は全体になる)
+void BeginTarget(const std::shared_ptr<GpuImage>& image, float r, float g, float b);
+void EndTarget();
+// 今の描画先は、三角形の縁がなめらかになるものか
+bool TargetIsSmooth();
+// ためた描画を GPU に送り、image をウィンドウ window に出す (画面の裏の画像が空いていなければ、待たずに、出すのをやめる)
+void PresentTo(SDL_Window* window, GpuImage& image);
 
 // 転送用の記憶域 (SDL_GPUTransferBuffer) を CPU から読み書きする窓。作ると開き (SDL_MapGPUTransferBuffer)、壊すか Close で閉じる。
 // 読み書きできるのは、作ったときに渡した大きさ (size。記憶域の大きさ以下) の中だけ

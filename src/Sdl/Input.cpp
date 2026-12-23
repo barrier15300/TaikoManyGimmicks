@@ -202,10 +202,8 @@ void HandleKeyForBox(TextBox& box, const SDL_KeyboardEvent& key) {
 	case SDLK_HOME: box.cursor = 0; break;
 	case SDLK_END: box.cursor = box.text.size(); break;
 	case SDLK_V:
-		if ((key.mod & SDL_KMOD_CTRL) != 0 && SDL_HasClipboardText()) {
-			char* clip = SDL_GetClipboardText();
-			std::string pasted = clip != nullptr ? clip : "";
-			SDL_free(clip);
+		if ((key.mod & SDL_KMOD_CTRL) != 0) {
+			std::string pasted = ClipboardText();
 			pasted.erase(std::remove_if(pasted.begin(), pasted.end(), [](char c) { return c == '\r' || c == '\n'; }), pasted.end());
 			InsertText(box, pasted);
 		}
@@ -227,6 +225,7 @@ void InputHandleEvent(const SDL_Event& event) {
 			std::to_string(Mapped().keyOf[(size_t)event.key.scancode]) + " repeat=" + (event.key.repeat ? "1" : "0"));
 	}
 	if (debugInput && event.type == SDL_EVENT_TEXT_INPUT) { Log(std::string("text '") + event.text.text + "'"); }
+	if (UiHandleEvent(event)) { return; } // (UI の文書の文字入力欄に入力している)
 
 	switch (event.type) {
 	case SDL_EVENT_KEYMAP_CHANGED:
@@ -296,20 +295,10 @@ void KeyboardState(std::array<char, Key::Count>& state) {
 	int count = 0;
 	const bool* pressed = SDL_GetKeyboardState(&count);
 	const InputState& in = Mapped();
+	const auto& test = TestInputState().keys;
 	for (int scancode = 0; scancode < count && scancode < (int)in.keyOf.size(); ++scancode) {
-		if (pressed[scancode] && in.keyOf[(size_t)scancode] != Key::None) { state[(size_t)in.keyOf[(size_t)scancode]] = 1; }
+		if ((pressed[scancode] || test[(size_t)scancode]) && in.keyOf[(size_t)scancode] != Key::None) { state[(size_t)in.keyOf[(size_t)scancode]] = 1; }
 	}
-}
-
-int FirstPressedKey() {
-	if (OtherWindowHasKeyboard()) { return Key::None; }
-	int count = 0;
-	const bool* pressed = SDL_GetKeyboardState(&count);
-	const InputState& in = Mapped();
-	for (int scancode = 0; scancode < count && scancode < (int)in.keyOf.size(); ++scancode) {
-		if (pressed[scancode] && in.keyOf[(size_t)scancode] != Key::None) { return in.keyOf[(size_t)scancode]; }
-	}
-	return Key::None;
 }
 
 std::string KeyName(int key) {
@@ -329,6 +318,7 @@ std::string KeyName(int key) {
 }
 
 int MouseButtons() {
+	if (const TestInput& test = TestInputState(); test.pointer) { return test.buttons; }
 	if (OtherWindowHasMouse()) { return 0; } // 譜面エディターのウィンドウの上のマウスはゲームに渡さない
 	const SDL_MouseButtonFlags buttons = SDL_GetMouseState(nullptr, nullptr);
 	int result = 0;
@@ -367,6 +357,11 @@ private:
 } // namespace
 
 void MousePosition(int& x, int& y) {
+	if (const TestInput& test = TestInputState(); test.pointer) {
+		x = test.x;
+		y = test.y;
+		return;
+	}
 	if (OtherWindowHasMouse()) {
 		// 譜面エディターのウィンドウの上 (SDL の座標はそのウィンドウのもの): ゲームの画面の外にいることにする
 		x = y = -1;
@@ -399,6 +394,15 @@ int MouseWheel(bool reset) {
 }
 
 } // namespace input
+
+void sdl::SetImeArea(double x, double y, double height, double cursor) {
+	SDL_Window* window = Window();
+	if (window == nullptr) { return; }
+	const input::ScreenMapping mapping(window);
+	const double left = mapping.ToWindowX(x), top = mapping.ToWindowY(y);
+	const SDL_Rect area{ (int)left, (int)top, 1, (int)(mapping.ToWindowY(y + height) - top) };
+	SDL_SetTextInputArea(window, &area, (int)(mapping.ToWindowX(x + cursor) - left));
+}
 
 // ============================================================================
 // TextInput
@@ -460,19 +464,9 @@ void TextInput::Draw(int x, int y, const Font* font, int height) const {
 	}
 	// カーソルは 0.5 秒ごとに点滅
 	if ((NowNs() / 500000000LL) % 2 == 0) { gfx::DrawBox(cursorX, y, cursorX + 2 * line, y + height, white); }
-	// IME の候補の窓をカーソルの近くに出す (ウィンドウの座標)
-	if (SDL_Window* window = Window()) {
-		int windowW = 1, windowH = 1, pixelW = 1, pixelH = 1;
-		SDL_GetWindowSize(window, &windowW, &windowH);
-		SDL_GetWindowSizeInPixels(window, &pixelW, &pixelH);
-		const Viewport vp = PresentViewport(pixelW, pixelH);
-		const double density = windowW > 0 ? (double)pixelW / windowW : 1.0;
-		const double scale = (double)vp.w / ScreenWidth();
-		const SDL_Rect area{ (int)((vp.x + x * scale) / density), (int)((vp.y + y * scale) / density), 1, (int)(height * scale / density) };
-		SDL_SetTextInputArea(window, &area, (int)((cursorX - x) * scale / density));
-	}
+	SetImeArea(x, y, height, cursorX - x); // (IME の候補の窓をカーソルの近くに出す)
 }
 
-bool TextInput::AnyActive() { return !I().active.expired(); }
+bool TextInput::AnyActive() { return !I().active.expired() || UiTextActive(); }
 
 } // namespace tmg

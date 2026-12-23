@@ -2,8 +2,31 @@
 #include "Platform.h"
 #include "Sdl/Audio.h"
 #include "Sdl/Model.h"
+#include "Skin/SkinTypes.h"
 
 namespace tmg {
+
+// スキンの要素が描いた絵をためておく画像 (キャンバス。描くのは SkinDraw::BeginCanvas)
+class ScriptCanvas {
+public:
+	gfx::Canvas target;
+	unsigned screens = 0; // load に書いた画面 (SkinScreen の番号のビット)
+	// 前に描いたとき (前の絵を薄める時間を測る)
+	class Drawn {
+	public:
+		SkinScreen screen = SkinScreen::Title;
+		double now = 0;   // 画面の時刻 (game.now)
+		double clock = 0; // 実時間 (Clock::NowSec)
+	};
+	std::optional<Drawn> drawn;
+	double keep = 1;      // 前の絵に、まだ掛けていない割合 (ごくわずかなうちは、ためておく)
+
+	void Clear() {
+		target.Clear();
+		drawn.reset();
+		keep = 1;
+	}
+};
 
 // スキンの要素 (Lua) が使う画像
 class ScriptImage {
@@ -11,6 +34,7 @@ public:
 	Texture atlas;
 	std::vector<Texture> frames;
 	double width = 0, height = 0; // 1 コマを描く大きさ (px)
+	std::unique_ptr<ScriptCanvas> canvas; // キャンバスなら、描き込む先 (frames の 0 番が、その絵)。ファイルの画像なら nullptr
 
 	// コマ (0 から。無い・読めていないコマなら nullptr)
 	const Texture* Frame(int index) const {
@@ -63,6 +87,10 @@ class ScriptResources {
 public:
 	// 読めなければ空の画像 (描いても何も出ない) になる。loaded に読めたかどうか
 	const ScriptImage& Image(const std::string& path, int dx, int dy, std::optional<double> width, std::optional<double> height, bool& loaded);
+	// 名前が name のキャンバス。無ければ、大きさ width × height (px) の透明なものを作る (あれば、大きさが違ってもそれを返す)
+	const ScriptImage& Canvas(const std::string& name, int width, int height);
+	// 画面 screen に入ったとき: その画面だけが使うキャンバスを消す。ほかの画面でも使うものは、前の画面の絵を引き継げるように残す (shared なら、それも消す)
+	void ClearCanvases(SkinScreen screen, bool shared);
 	// file: フォントのファイル (空なら、もう登録したもの)。name が見つからなければ既定のフォントになる
 	const ScriptFont& Font(const std::string& file, const std::string& name, int size, int thick, int edge, int space, bool& loaded);
 	// path: 拡張子を除いたパス (GPU のドライバに合わせて .spv か .dxil を読む。.hlsl のほうが新しければ変換して読む: ShaderCompiler)。

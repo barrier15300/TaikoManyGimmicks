@@ -76,6 +76,9 @@ std::string SettingActions::Apply(GameContext& ctx, const SettingInfo& info) {
 	case SettingEffect::Fullscreen:
 		sys::SetFullscreen(config.Fullscreen);
 		break;
+	case SettingEffect::MasterVolume:
+		audio::SetMasterVolume255(config.MasterVolume255());
+		break;
 	case SettingEffect::SePlaySpeed:
 		ctx.skin.ApplySePlaySpeed(config.SePlaySpeed());
 		break;

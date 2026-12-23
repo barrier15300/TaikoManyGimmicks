@@ -1,0 +1,308 @@
+/* 設定画面 (config.rml)。後ろの模様 (視差効果) は ConfigScene が描くので、面は少し透かす */
+
+body { display: flex; }
+
+/* ---- 左: ページ ---- */
+#side {
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	flex: 0 0 200dp;
+	height: 100%;
+	padding: 0 12dp 16dp 12dp;
+	background-color: #20232cdc;
+}
+#heading {
+	height: 64dp;
+	line-height: 64dp;
+	padding-left: 12dp;
+	font-size: 24dp;
+	font-weight: bold;
+}
+.tab {
+	position: relative;
+	box-sizing: border-box;
+	height: 40dp;
+	line-height: 40dp;
+	margin-bottom: 4dp;
+	padding: 0 8dp 0 18dp;
+	border-radius: 6dp;
+	font-size: 16dp;
+	color: var(--sub);
+	transition: background-color color 0.1s;
+}
+.tab:hover { background-color: var(--row-hover); color: var(--text); }
+.tab.selected { background-color: var(--row-selected); color: var(--text); }
+.tab.divided { margin-top: 13dp; }
+
+/* 選んでいる行の、左の印 */
+.bar {
+	display: none;
+	position: absolute;
+	left: 0;
+	top: 9dp;
+	bottom: 9dp;
+	width: 4dp;
+	border-radius: 2dp;
+	background-color: var(--accent);
+}
+.selected > .bar { display: block; }
+
+#paging {
+	display: flex;
+	align-items: center;
+	gap: 8dp;
+	margin-top: auto;
+	padding-left: 6dp;
+	font-size: 13dp;
+	color: var(--sub);
+}
+
+/* ---- 右 ---- */
+#main {
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	flex: 1 1 0;
+	height: 100%;
+	padding: 0 6dp 16dp 20dp;
+}
+#head {
+	display: flex;
+	align-items: center;
+	flex: 0 0 64dp;
+	gap: 28dp;
+	padding-right: 160dp; /* (デバッグ表示が出る所) */
+}
+#title { font-size: 20dp; white-space: nowrap; }
+#status {
+	display: flex;
+	align-items: center;
+	flex: 1 1 0;
+	gap: 8dp;
+	font-size: 14dp;
+	color: var(--good);
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+#status.shown { opacity: 1; }
+#status.error { color: var(--bad); }
+#status .icon { flex: 0 0 16dp; width: 16dp; height: 16dp; }
+#status .fit { flex: 1 1 0; }
+
+/* ---- 一覧 ---- */
+#area {
+	position: relative;
+	flex: 1 1 0;
+}
+#list {
+	position: absolute;
+	left: 0; top: 0; right: 0; bottom: 0;
+	overflow-y: scroll;
+	overflow-x: hidden;
+}
+/* まだ上・下に続きがあるとき、その端をぼかす (濃さは ConfigView が決める) */
+.fade {
+	position: absolute;
+	left: 0; right: 14dp;
+	height: 40dp;
+	opacity: 0;
+	pointer-events: none;
+}
+#fade-top { top: 0; decorator: vertical-gradient(#16181eff #16181e00); }
+#fade-bottom { bottom: 0; decorator: vertical-gradient(#16181e00 #16181eff); }
+
+.row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 12dp;
+	box-sizing: border-box;
+	height: 48dp;
+	margin-bottom: 4dp;
+	padding: 0 12dp 0 18dp;
+	border-radius: 6dp;
+	background-color: #262a35d0;
+	transition: background-color 0.1s;
+}
+.row:hover { background-color: var(--row-hover); }
+.row.selected { background-color: var(--row-selected); }
+.names { flex: 1 1 0; }
+.label { font-size: 16dp; line-height: 22dp; }
+.name { font-family: mono; font-size: 11dp; line-height: 14dp; color: var(--sub); }
+.row.blocked .label { color: var(--sub); }
+.row.selected .box { color: var(--accent); }
+.row .faint, .row.selected .faint { color: var(--sub); }
+.row .conflict, .row.selected .conflict { color: var(--bad); }
+
+.chip.reset { gap: 4dp; padding: 0 9dp 0 6dp; background-color: transparent; color: var(--sub); font-size: 13dp; }
+.chip.reset:hover { background-color: var(--button); color: var(--text); }
+.chip.reset .icon { width: 16dp; height: 16dp; }
+
+.presets { display: flex; gap: 4dp; }
+.presets .chip { background-color: transparent; border: 1dp var(--line); color: var(--soft); }
+.presets .chip:hover { background-color: var(--button); }
+
+.choice { width: 280dp; }
+.choice .box, .number .box, .keys .box { text-align: center; }
+.control.number { width: 250dp; }
+.control.text { width: 420dp; } /* (.text だけだと input にも当たる: RmlUi が type の名前をクラスに付けるので) */
+.keys { position: relative; width: 250dp; }
+.unit { margin-left: 5dp; font-size: 13dp; color: var(--sub); }
+.field { flex: 1 1 0; }
+.number input { text-align: center; }
+
+/* 真偽値 */
+.toggle { display: flex; align-items: center; gap: 12dp; height: 34dp; }
+.toggle-text { color: var(--sub); }
+.toggle.on .toggle-text { color: var(--text); }
+.track {
+	position: relative;
+	width: 46dp;
+	height: 24dp;
+	border-radius: 12dp;
+	background-color: var(--off);
+	transition: background-color 0.15s;
+}
+.toggle.on .track { background-color: var(--good); }
+.knob {
+	position: absolute;
+	left: 3dp;
+	top: 3dp;
+	width: 18dp;
+	height: 18dp;
+	border-radius: 9dp;
+	background-color: var(--text);
+	transition: left 0.15s cubic-in-out;
+}
+.toggle.on .knob { left: 25dp; }
+
+/* 割り当てるキーを待っている (点滅は、枠の色とは別の部品で: マウスを乗せたときの色の変化と重なると、片方しか動かないので) */
+@keyframes glow {
+	from { opacity: 0.05; }
+	to { opacity: 0.3; }
+}
+.glow {
+	display: none;
+	position: absolute;
+	left: 0; top: 0; right: 0; bottom: 0;
+	border-radius: 4dp;
+	background-color: var(--accent);
+}
+.waiting > .glow { display: block; animation: 0.7s cubic-in-out infinite alternate glow; }
+.control.waiting { border-color: var(--accent); }
+.waiting .fit, .row .waiting .box { color: var(--accent); }
+
+#guide, #note {
+	padding: 4dp 20dp 12dp 4dp;
+	font-size: 14dp;
+	line-height: 20dp;
+	color: var(--sub);
+}
+#note { padding: 10dp 20dp 10dp 18dp; }
+
+/* ---- キーのページ ---- */
+.pad {
+	position: relative;
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	min-height: 72dp;
+	margin-bottom: 6dp;
+	padding: 12dp 12dp 12dp 0;
+	border-radius: 6dp;
+	background-color: #262a35d0;
+}
+.drum {
+	flex: 0 0 14dp;
+	margin: 0 14dp 0 18dp;
+	width: 14dp;
+	height: 14dp;
+	border-radius: 7dp;
+	background-color: var(--ka);
+}
+.pad.don .drum { background-color: var(--don); }
+.pad-label { flex: 0 0 104dp; font-size: 16dp; }
+.cells { display: flex; flex-wrap: wrap; flex: 1 1 0; gap: 8dp; }
+.cell {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	min-width: 64dp;
+	max-width: 160dp;
+	height: 44dp;
+	padding: 0 12dp;
+	border: 2dp var(--button);
+	border-radius: 6dp;
+	background-color: var(--button);
+	transition: background-color border-color 0.1s;
+}
+.cell:hover { background-color: var(--button-hover); border-color: var(--button-hover); }
+.cell.selected { border-color: var(--accent); }
+.cell.conflict { color: var(--bad); }
+.cell.adder { background-color: transparent; border-color: var(--line); color: var(--sub); }
+.cell.adder:hover { background-color: var(--row-hover); border-color: var(--off); }
+.cell.adder.selected { border-color: var(--accent); }
+.cell.waiting, .cell.waiting:hover { background-color: var(--field); border-color: var(--accent); }
+
+/* ---- 選んでいる項目の説明 ---- */
+#detail {
+	box-sizing: border-box;
+	flex: 0 0 156dp;
+	height: 156dp;
+	margin: 8dp 14dp 0 0;
+	padding: 12dp 18dp 0 18dp;
+	border-radius: 8dp;
+	background-color: #20232ce6;
+	overflow: hidden;
+}
+#detail-head { display: flex; align-items: center; gap: 12dp; height: 24dp; }
+#detail-title { font-size: 17dp; }
+#detail-name { flex: 1 1 0; padding-top: 3dp; font-family: mono; font-size: 12dp; color: var(--sub); }
+#warning { display: flex; align-items: center; gap: 6dp; max-width: 60%; font-size: 14dp; color: var(--bad); }
+#warning .icon { flex: 0 0 16dp; width: 16dp; height: 16dp; }
+#description {
+	margin-top: 4dp;
+	height: 60dp;
+	font-size: 14dp;
+	line-height: 20dp;
+	color: var(--soft);
+	overflow: hidden;
+}
+#facts { display: flex; gap: 22dp; height: 20dp; font-size: 13dp; line-height: 20dp; overflow: hidden; }
+.fact { display: flex; gap: 7dp; }
+.fact-name { color: var(--sub); white-space: nowrap; }
+.fact-value { max-width: 420dp; }
+#hints { display: flex; align-items: center; gap: 16dp; margin-top: 6dp; height: 22dp; font-size: 13dp; color: var(--sub); overflow: hidden; }
+.hint { display: flex; align-items: center; gap: 6dp; white-space: nowrap; }
+
+/* ---- プルダウン ---- */
+.listing #side, .listing #main { pointer-events: none; }
+#popup {
+	position: absolute;
+	left: 0; top: 0;
+	box-sizing: border-box;
+	padding: 5dp;
+	border: 1dp var(--accent);
+	border-radius: 8dp;
+	background-color: var(--panel);
+}
+#items { max-height: 288dp; overflow-y: auto; overflow-x: hidden; }
+.item {
+	display: flex;
+	align-items: center;
+	gap: 8dp;
+	box-sizing: border-box;
+	height: 32dp;
+	padding: 0 12dp 0 8dp;
+	border-radius: 5dp;
+	white-space: nowrap;
+}
+.item.selected { background-color: var(--row-selected); }
+.item.chosen { color: var(--accent); }
+.item.disabled { color: var(--sub); }
+.item.caption { height: 28dp; padding-left: 10dp; font-size: 13dp; }
+.mark { flex: 0 0 18dp; }
+.item-note { flex: 1 1 0; font-size: 13dp; color: var(--sub); text-align: right; }

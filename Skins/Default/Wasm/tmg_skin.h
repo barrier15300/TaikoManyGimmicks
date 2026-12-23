@@ -28,6 +28,7 @@
 extern "C" {
 // ---- 読むもの (TMG_EXPORT_LOAD の中だけ) ----
 TMG_IMPORT(tmg_load_image) int32_t tmg_load_image(const char* path, int32_t path_size, int32_t dx, int32_t dy, double width, double height);
+TMG_IMPORT(tmg_load_canvas) int32_t tmg_load_canvas(const char* name, int32_t name_size, int32_t width, int32_t height);
 TMG_IMPORT(tmg_load_font) int32_t tmg_load_font(const char* file, int32_t file_size, const char* name, int32_t name_size,
 	double size, double thick, double edge, double space);
 TMG_IMPORT(tmg_image_width) double tmg_image_width(int32_t image);
@@ -68,6 +69,9 @@ TMG_IMPORT(tmg_clickable) void tmg_clickable(double x1, double y1, double x2, do
 TMG_IMPORT(tmg_blend) void tmg_blend(int32_t blend);
 TMG_IMPORT(tmg_layer_begin) void tmg_layer_begin(const void* effects, int32_t count, int32_t effect_size, int32_t blend, int32_t alpha);
 TMG_IMPORT(tmg_layer_end) void tmg_layer_end();
+TMG_IMPORT(tmg_canvas_begin) void tmg_canvas_begin(int32_t canvas, int32_t keep, double fade);
+TMG_IMPORT(tmg_canvas_end) void tmg_canvas_end();
+TMG_IMPORT(tmg_copy_screen) void tmg_copy_screen(int32_t canvas);
 TMG_IMPORT(tmg_mesh) void tmg_mesh(const void* mesh, int32_t size);
 TMG_IMPORT(tmg_model_draw) void tmg_model_draw(int32_t model, const void* params, int32_t size);
 TMG_IMPORT(tmg_begin_3d) void tmg_begin_3d(const void* camera, int32_t camera_size, const void* effects, int32_t count, int32_t effect_size, int32_t blend, int32_t alpha);
@@ -179,13 +183,13 @@ struct BoxInfo {
 static_assert(sizeof(BoxInfo) == 56 && offsetof(BoxInfo, levels) == 36);
 
 // 重ね方 (blend・Layer。Lua の "normal"・"add"・… と同じ)
-enum Blend : int32_t { BlendDefault = -1, BlendNormal = 0, BlendAdd, BlendSubtract, BlendMultiply, BlendScreen, BlendLighten, BlendDarken };
+enum Blend : int32_t { BlendDefault = -1, BlendNormal = 0, BlendAdd, BlendSubtract, BlendMultiply, BlendScreen, BlendLighten, BlendDarken, BlendMask, BlendErase };
 // エフェクトの種類 (Lua の "blur"・"glow"・… と同じ)
 enum EffectKind : int32_t { EffectBlur = 0, EffectGlow, EffectShadow, EffectOutline, EffectColor, EffectMono, EffectShader };
 
 // エフェクト 1 つ (Layer)。下の blur・glow などで作る。v の意味は種類ごと (kNone は既定。SKIN_SCRIPT.md の「エフェクト」の値と同じ):
 //   EffectBlur: radius / EffectGlow: strength radius threshold / EffectShadow: x y radius alpha / EffectOutline: size radius alpha
-//   EffectColor: brightness contrast saturation hue / EffectMono: strength / EffectShader: (shader・padding・params を使う)
+//   EffectColor: brightness contrast saturation hue / EffectMono: strength / EffectShader: (shader・padding・params・images を使う)
 struct Effect {
 	int32_t kind = EffectBlur;
 	int32_t color = -1;   // 色 (0xRRGGBB。-1 は既定)。glow の光の色・shadow・outline・mono の色
@@ -194,8 +198,10 @@ struct Effect {
 	double v[4] = { kNone, kNone, kNone, kNone };
 	double padding = kNone; // EffectShader: 絵が広がる幅 (px)
 	float params[16] = {};  // EffectShader: シェーダーに渡す値 (Params[0].x から順に)
+	int32_t images[3] = { -1, -1, -1 }; // EffectShader: シェーダーに渡す、ほかの画像 (Image::handle()。-1 は無し。シェーダーの Image1〜Image3)
+	int32_t reserved = 0;
 };
-static_assert(sizeof(Effect) == 120 && offsetof(Effect, v) == 16 && offsetof(Effect, padding) == 48 && offsetof(Effect, params) == 56);
+static_assert(sizeof(Effect) == 136 && offsetof(Effect, v) == 16 && offsetof(Effect, padding) == 48 && offsetof(Effect, params) == 56 && offsetof(Effect, images) == 120);
 
 // ---- 3D (SKIN_SCRIPT.md の「3D」。座標は画面と同じく x が右・y が下 (px) で、z は奥 (画面の向こうが正)) ----
 
@@ -316,6 +322,12 @@ private:
 	int32_t handle_ = -1;
 };
 
+// キャンバス (描いた絵をためておく画像。load_canvas で作ったもの)。画面に描くときは画像と同じ (draw など)。描き込むのは DrawTo
+class Canvas : public Image {
+public:
+	using Image::Image;
+};
+
 // フォント (load_font で読んだもの)
 class Font {
 public:
@@ -336,6 +348,10 @@ private:
 // 画像を読む (スキンのフォルダの中のパス。dx・dy: 横・縦に分ける数。width・height: 1 コマを描く大きさ (kNone は画像のまま))
 inline Image load_image(std::string_view path, int dx = 1, int dy = 1, double width = kNone, double height = kNone) {
 	return Image(tmg_load_image(path.data(), (int32_t)path.size(), dx, dy, width, height));
+}
+// キャンバスを作る (透明から始まる。width・height: 大きさ (px。4096 まで。0 は画面の大きさ)。同じ名前なら、ほかの要素・画面が作ったものと同じもの)
+inline Canvas load_canvas(std::string_view name, int width = 0, int height = 0) {
+	return Canvas(tmg_load_canvas(name.data(), (int32_t)name.size(), width, height));
 }
 // フォントを読む (file: スキンのフォルダの中のフォントのファイル (空なら name のフォント)。kNone は既定 (size 16・thick 12・edge 0・space 0))
 inline Font load_font(std::string_view file, std::string_view name, double size = 16, double thick = kNone, double edge = kNone, double space = kNone) {
@@ -462,8 +478,9 @@ inline Effect color_adjust(double brightness = kNone, double contrast = kNone, d
 }
 // 単色化 (strength: 0〜1)
 inline Effect mono(int32_t color = -1, double strength = kNone) { return make_effect(EffectMono, strength, kNone, kNone, kNone, color); }
-// カスタムシェーダー (params: シェーダーに渡す値 (16 個まで。Lua からは 64 個まで渡せるが、ここでは形を変えないため 16 個)。padding: 絵が広がる幅 (px))
-inline Effect shader_effect(const Shader& shader, std::initializer_list<float> params = {}, double padding = kNone) {
+// カスタムシェーダー (params: シェーダーに渡す値 (16 個まで。Lua からは 64 個まで渡せるが、ここでは形を変えないため 16 個)。padding: 絵が広がる幅 (px)。
+// images: シェーダーに渡す、ほかの画像・キャンバス (3 枚まで))
+inline Effect shader_effect(const Shader& shader, std::initializer_list<float> params = {}, double padding = kNone, std::initializer_list<Image> images = {}) {
 	Effect e;
 	e.kind = EffectShader;
 	e.shader = shader.handle();
@@ -471,6 +488,10 @@ inline Effect shader_effect(const Shader& shader, std::initializer_list<float> p
 	int i = 0;
 	for (float value : params) {
 		if (i < 16) { e.params[i++] = value; }
+	}
+	i = 0;
+	for (const Image& image : images) {
+		if (i < 3) { e.images[i++] = image.handle(); }
 	}
 	return e;
 }
@@ -501,6 +522,19 @@ public:
 	Layer(const Layer&) = delete;
 	Layer& operator=(const Layer&) = delete;
 };
+// キャンバスに描く: 作ってから壊すまでに描いたものを、画面の代わりに canvas に描く (Lua の gfx.canvas と同じ。座標はキャンバスの px)。
+// keep: 前の絵を残したまま描き足す (でなければ、消してから描く)。fade: 残した絵が半分の濃さに薄まる秒数 (kNone は薄めない)
+//   { tmg::DrawTo to(trail, true, 0.1); image.draw(x, y); }
+//   trail.draw(640, 360);
+class DrawTo {
+public:
+	explicit DrawTo(const Canvas& canvas, bool keep = false, double fade = kNone) { tmg_canvas_begin(canvas.handle(), keep ? 1 : 0, fade); }
+	~DrawTo() { tmg_canvas_end(); }
+	DrawTo(const DrawTo&) = delete;
+	DrawTo& operator=(const DrawTo&) = delete;
+};
+// 今までに画面に描いたもの (開いているレイヤーは除く) を、canvas に写す (大きさが違えば、伸び縮みさせる)
+inline void copy_screen(const Canvas& canvas) { tmg_copy_screen(canvas.handle()); }
 // メッシュを描く (3D の場面 (Scene3D) の中ならそのカメラで、外なら x・y がそのまま画素で)
 inline void mesh(const Mesh& m) { tmg_mesh(&m, (int32_t)sizeof(m)); }
 // 3D の場面: 作ってから壊すまでに描いたもの (mesh・Model::draw) を camera のカメラ・光で描き、effects をかけて blend・alpha で重ねる

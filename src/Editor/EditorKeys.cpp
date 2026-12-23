@@ -9,34 +9,35 @@ namespace tmg {
 
 namespace {
 
-using K = TextEditor::TmgKey;
+using gui::KeyChord;
+using gui::KeyOf;
+using K = gui::TextKey;
 using G = EditorKeyGroup;
 constexpr int T(K key) { return (int)key; }
-constexpr ImGuiKeyChord kCtrl = ImGuiMod_Ctrl, kShift = ImGuiMod_Shift;
 
 // 操作ごとの名前と既定 (EditorKey の並び)
 constexpr EditorKeymap::Info kInfos[] = {
-	{ "Save", TrKey("保存 (トランスフォームなら適用)"), G::Global, -1, false, { kCtrl | ImGuiKey_S } },
-	{ "Play", TrKey("カーソルの小節から再生"), G::Global, -1, false, { ImGuiKey_F5 } },
-	{ "SeekToCursor", TrKey("タイムラインをカーソルの位置へ"), G::Global, -1, false, { kShift | ImGuiKey_F5 } },
-	{ "Follow", TrKey("今の時刻を追いかける"), G::Global, -1, false, { kCtrl | ImGuiKey_L } },
+	{ "Save", TrKey("保存 (トランスフォームなら適用)"), G::Global, -1, false, { gui::Ctrl | gui::Key::S } },
+	{ "Play", TrKey("カーソルの小節から再生"), G::Global, -1, false, { (KeyChord)gui::Key::F5 } },
+	{ "SeekToCursor", TrKey("タイムラインをカーソルの位置へ"), G::Global, -1, false, { gui::Shift | gui::Key::F5 } },
+	{ "Follow", TrKey("今の時刻を追いかける"), G::Global, -1, false, { gui::Ctrl | gui::Key::L } },
 	{ "Undo", TrKey("元に戻す"), G::Global, T(K::Undo), false, {} },
 	{ "Redo", TrKey("やり直す"), G::Global, T(K::Redo), false, {} },
 	{ "Copy", TrKey("コピー"), G::Global, T(K::Copy), false, {} },
 	{ "Cut", TrKey("切り取り"), G::Global, T(K::Cut), false, {} },
 	{ "Paste", TrKey("貼り付け"), G::Global, T(K::Paste), false, {} },
 	{ "SelectAll", TrKey("すべて選択"), G::Global, T(K::SelectAll), false, {} },
-	{ "Find", TrKey("検索"), G::Global, -1, false, { kCtrl | ImGuiKey_F } },
-	{ "Replace", TrKey("置換"), G::Global, -1, false, { kCtrl | ImGuiKey_H } },
-	{ "FindNext", TrKey("次を検索"), G::Global, -1, false, { ImGuiKey_F3 } },
-	{ "FindPrevious", TrKey("前を検索"), G::Global, -1, false, { kShift | ImGuiKey_F3 } },
-	{ "CloseTab", TrKey("タブを閉じる"), G::Global, -1, false, { kCtrl | ImGuiKey_W } },
-	{ "StepBack", TrKey("1 コマ戻る"), G::Global, -1, false, { ImGuiKey_Comma } },
-	{ "StepForward", TrKey("1 コマ進む"), G::Global, -1, false, { ImGuiKey_Period } },
-	{ "StepBackMore", TrKey("10 コマ戻る"), G::Global, -1, false, { kShift | ImGuiKey_Comma } },
-	{ "StepForwardMore", TrKey("10 コマ進む"), G::Global, -1, false, { kShift | ImGuiKey_Period } },
-	{ "GoToDefinition", TrKey("定義へ移る (#VARIABLE・#FUNCTION・#INCLUDE)"), G::Text, -1, false, { ImGuiKey_F12 } },
-	{ "Complete", TrKey("入力の候補を出す"), G::Text, -1, false, { kCtrl | ImGuiKey_Space } },
+	{ "Find", TrKey("検索"), G::Global, -1, false, { gui::Ctrl | gui::Key::F } },
+	{ "Replace", TrKey("置換"), G::Global, -1, false, { gui::Ctrl | gui::Key::H } },
+	{ "FindNext", TrKey("次を検索"), G::Global, -1, false, { (KeyChord)gui::Key::F3 } },
+	{ "FindPrevious", TrKey("前を検索"), G::Global, -1, false, { gui::Shift | gui::Key::F3 } },
+	{ "CloseTab", TrKey("タブを閉じる"), G::Global, -1, false, { gui::Ctrl | gui::Key::W } },
+	{ "StepBack", TrKey("1 コマ戻る"), G::Global, -1, false, { (KeyChord)gui::Key::Comma } },
+	{ "StepForward", TrKey("1 コマ進む"), G::Global, -1, false, { (KeyChord)gui::Key::Period } },
+	{ "StepBackMore", TrKey("10 コマ戻る"), G::Global, -1, false, { gui::Shift | gui::Key::Comma } },
+	{ "StepForwardMore", TrKey("10 コマ進む"), G::Global, -1, false, { gui::Shift | gui::Key::Period } },
+	{ "GoToDefinition", TrKey("定義へ移る (#VARIABLE・#FUNCTION・#INCLUDE)"), G::Text, -1, false, { (KeyChord)gui::Key::F12 } },
+	{ "Complete", TrKey("入力の候補を出す"), G::Text, -1, false, { gui::Ctrl | gui::Key::Space } },
 	{ "Delete", TrKey("後ろの 1 文字を消す"), G::Text, T(K::Delete), false, {} },
 	{ "Backspace", TrKey("前の 1 文字を消す"), G::Text, T(K::Backspace), false, {} },
 	{ "Overwrite", TrKey("上書きの切り替え"), G::Text, T(K::Overwrite), false, {} },
@@ -70,62 +71,55 @@ constexpr EditorKeymap::Info kInfos[] = {
 	{ "AddNextOccurrence", TrKey("同じ文の次にもカーソルを足す"), G::Text, T(K::AddNextOccurrence), false, {} },
 	{ "SelectAllOccurrences", TrKey("同じ文を全部選ぶ"), G::Text, T(K::SelectAllOccurrences), false, {} },
 	{ "SingleCursor", TrKey("カーソルを 1 つに戻す"), G::Text, T(K::SingleCursor), false, {} },
-	{ "ToolSelect", TrKey("道具: 選ぶ"), G::Transform, -1, false, { ImGuiKey_Q } },
-	{ "ToolMove", TrKey("道具: 動かす"), G::Transform, -1, false, { ImGuiKey_W } },
-	{ "ToolScroll", TrKey("道具: 向き"), G::Transform, -1, false, { ImGuiKey_E } },
-	{ "ToolRotate", TrKey("道具: 回す"), G::Transform, -1, false, { ImGuiKey_R } },
-	{ "ToolScale", TrKey("道具: 大きさ"), G::Transform, -1, false, { ImGuiKey_T } },
-	{ "ToolColor", TrKey("道具: 色"), G::Transform, -1, false, { ImGuiKey_Y } },
-	{ "CombineSame", TrKey("値の変え方: 同じ値"), G::Transform, -1, false, { ImGuiKey_1, ImGuiKey_Keypad1 } },
-	{ "CombineAdd", TrKey("値の変え方: 足す"), G::Transform, -1, false, { ImGuiKey_2, ImGuiKey_Keypad2 } },
-	{ "CombineLerp", TrKey("値の変え方: 少しずつ"), G::Transform, -1, false, { ImGuiKey_3, ImGuiKey_Keypad3 } },
-	{ "GameScreen", TrKey("ゲームの画面の切り替え"), G::Transform, -1, false, { ImGuiKey_B } },
-	{ "FocusNote", TrKey("選んだ音符の判定の時刻へ"), G::Transform, -1, false, { ImGuiKey_F } },
-	{ "TransformApply", TrKey("適用"), G::Transform, -1, false, { ImGuiKey_Enter, ImGuiKey_KeypadEnter } },
-	{ "TransformCancel", TrKey("つまむのをやめる・選ぶのをやめる"), G::Transform, -1, false, { ImGuiKey_Escape } },
-	{ "NudgeLeft", TrKey("値を刻みずつ: 左"), G::Transform, -1, true, { ImGuiKey_LeftArrow } },
-	{ "NudgeRight", TrKey("値を刻みずつ: 右"), G::Transform, -1, true, { ImGuiKey_RightArrow } },
-	{ "NudgeUp", TrKey("値を刻みずつ: 上"), G::Transform, -1, true, { ImGuiKey_UpArrow } },
-	{ "NudgeDown", TrKey("値を刻みずつ: 下"), G::Transform, -1, true, { ImGuiKey_DownArrow } },
-	{ "NoteDon", TrKey("音符: ドン"), G::Notes, -1, false, { ImGuiKey_1, ImGuiKey_Keypad1 } },
-	{ "NoteKa", TrKey("音符: カッ"), G::Notes, -1, false, { ImGuiKey_2, ImGuiKey_Keypad2 } },
-	{ "NoteBigDon", TrKey("音符: 大ドン"), G::Notes, -1, false, { ImGuiKey_3, ImGuiKey_Keypad3 } },
-	{ "NoteBigKa", TrKey("音符: 大カッ"), G::Notes, -1, false, { ImGuiKey_4, ImGuiKey_Keypad4 } },
-	{ "NoteRoll", TrKey("音符: 連打"), G::Notes, -1, false, { ImGuiKey_5, ImGuiKey_Keypad5 } },
-	{ "NoteBigRoll", TrKey("音符: 大連打"), G::Notes, -1, false, { ImGuiKey_6, ImGuiKey_Keypad6 } },
-	{ "NoteBalloon", TrKey("音符: 風船"), G::Notes, -1, false, { ImGuiKey_7, ImGuiKey_Keypad7 } },
-	{ "CommandBpm", TrKey("命令: BPM"), G::Notes, -1, false, { ImGuiKey_8, ImGuiKey_Keypad8 } },
-	{ "CommandMeasure", TrKey("命令: 拍子"), G::Notes, -1, false, { ImGuiKey_9, ImGuiKey_Keypad9 } },
-	{ "CommandScroll", TrKey("命令: スクロール"), G::Notes, -1, false, { ImGuiKey_0, ImGuiKey_Keypad0 } },
-	{ "NotesBranch", TrKey("書き換える分岐の切り替え"), G::Notes, -1, false, { ImGuiKey_B } },
-	{ "NotesCancel", TrKey("連打を置くのをやめる"), G::Notes, -1, false, { ImGuiKey_Escape } },
-	{ "ExplorerRename", TrKey("名前を変える"), G::Explorer, -1, false, { ImGuiKey_F2 } },
-	{ "ExplorerTrash", TrKey("ごみ箱へ移す"), G::Explorer, -1, false, { ImGuiKey_Delete } },
+	{ "ToolSelect", TrKey("道具: 選ぶ"), G::Transform, -1, false, { (KeyChord)gui::Key::Q } },
+	{ "ToolMove", TrKey("道具: 動かす"), G::Transform, -1, false, { (KeyChord)gui::Key::W } },
+	{ "ToolScroll", TrKey("道具: 向き"), G::Transform, -1, false, { (KeyChord)gui::Key::E } },
+	{ "ToolRotate", TrKey("道具: 回す"), G::Transform, -1, false, { (KeyChord)gui::Key::R } },
+	{ "ToolScale", TrKey("道具: 大きさ"), G::Transform, -1, false, { (KeyChord)gui::Key::T } },
+	{ "ToolColor", TrKey("道具: 色"), G::Transform, -1, false, { (KeyChord)gui::Key::Y } },
+	{ "CombineSame", TrKey("値の変え方: 同じ値"), G::Transform, -1, false, { (KeyChord)gui::Key::D1, (KeyChord)gui::Key::Keypad1 } },
+	{ "CombineAdd", TrKey("値の変え方: 足す"), G::Transform, -1, false, { (KeyChord)gui::Key::D2, (KeyChord)gui::Key::Keypad2 } },
+	{ "CombineLerp", TrKey("値の変え方: 少しずつ"), G::Transform, -1, false, { (KeyChord)gui::Key::D3, (KeyChord)gui::Key::Keypad3 } },
+	{ "GameScreen", TrKey("ゲームの画面の切り替え"), G::Transform, -1, false, { (KeyChord)gui::Key::B } },
+	{ "FocusNote", TrKey("選んだ音符の判定の時刻へ"), G::Transform, -1, false, { (KeyChord)gui::Key::F } },
+	{ "TransformApply", TrKey("適用"), G::Transform, -1, false, { (KeyChord)gui::Key::Enter, (KeyChord)gui::Key::KeypadEnter } },
+	{ "TransformCancel", TrKey("つまむのをやめる・選ぶのをやめる"), G::Transform, -1, false, { (KeyChord)gui::Key::Escape } },
+	{ "NudgeLeft", TrKey("値を刻みずつ: 左"), G::Transform, -1, true, { (KeyChord)gui::Key::LeftArrow } },
+	{ "NudgeRight", TrKey("値を刻みずつ: 右"), G::Transform, -1, true, { (KeyChord)gui::Key::RightArrow } },
+	{ "NudgeUp", TrKey("値を刻みずつ: 上"), G::Transform, -1, true, { (KeyChord)gui::Key::UpArrow } },
+	{ "NudgeDown", TrKey("値を刻みずつ: 下"), G::Transform, -1, true, { (KeyChord)gui::Key::DownArrow } },
+	{ "NoteDon", TrKey("音符: ドン"), G::Notes, -1, false, { (KeyChord)gui::Key::D1, (KeyChord)gui::Key::Keypad1 } },
+	{ "NoteKa", TrKey("音符: カッ"), G::Notes, -1, false, { (KeyChord)gui::Key::D2, (KeyChord)gui::Key::Keypad2 } },
+	{ "NoteBigDon", TrKey("音符: 大ドン"), G::Notes, -1, false, { (KeyChord)gui::Key::D3, (KeyChord)gui::Key::Keypad3 } },
+	{ "NoteBigKa", TrKey("音符: 大カッ"), G::Notes, -1, false, { (KeyChord)gui::Key::D4, (KeyChord)gui::Key::Keypad4 } },
+	{ "NoteRoll", TrKey("音符: 連打"), G::Notes, -1, false, { (KeyChord)gui::Key::D5, (KeyChord)gui::Key::Keypad5 } },
+	{ "NoteBigRoll", TrKey("音符: 大連打"), G::Notes, -1, false, { (KeyChord)gui::Key::D6, (KeyChord)gui::Key::Keypad6 } },
+	{ "NoteBalloon", TrKey("音符: 風船"), G::Notes, -1, false, { (KeyChord)gui::Key::D7, (KeyChord)gui::Key::Keypad7 } },
+	{ "CommandBpm", TrKey("命令: BPM"), G::Notes, -1, false, { (KeyChord)gui::Key::D8, (KeyChord)gui::Key::Keypad8 } },
+	{ "CommandMeasure", TrKey("命令: 拍子"), G::Notes, -1, false, { (KeyChord)gui::Key::D9, (KeyChord)gui::Key::Keypad9 } },
+	{ "CommandScroll", TrKey("命令: スクロール"), G::Notes, -1, false, { (KeyChord)gui::Key::D0, (KeyChord)gui::Key::Keypad0 } },
+	{ "NotesBranch", TrKey("書き換える分岐の切り替え"), G::Notes, -1, false, { (KeyChord)gui::Key::B } },
+	{ "NotesCancel", TrKey("連打を置くのをやめる"), G::Notes, -1, false, { (KeyChord)gui::Key::Escape } },
+	{ "ExplorerRename", TrKey("名前を変える"), G::Explorer, -1, false, { (KeyChord)gui::Key::F2 } },
+	{ "ExplorerTrash", TrKey("ごみ箱へ移す"), G::Explorer, -1, false, { (KeyChord)gui::Key::Delete } },
 };
 static_assert(std::size(kInfos) == (size_t)EditorKey::Count);
 
-constexpr ImGuiKeyChord kModMask = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiMod_Alt | ImGuiMod_Super;
-
-int CurrentMods() {
-	const ImGuiIO& io = ImGui::GetIO();
-	return (io.KeyCtrl ? ImGuiMod_Ctrl : 0) | (io.KeyShift ? ImGuiMod_Shift : 0) | (io.KeyAlt ? ImGuiMod_Alt : 0) | (io.KeySuper ? ImGuiMod_Super : 0);
-}
-
 // 修飾キーの名前 (書く順)
-constexpr std::pair<ImGuiKeyChord, const char*> kMods[] = { { ImGuiMod_Ctrl, "Ctrl" }, { ImGuiMod_Shift, "Shift" }, { ImGuiMod_Alt, "Alt" }, { ImGuiMod_Super, "Super" } };
+constexpr std::pair<gui::Mod, const char*> kMods[] = { { gui::Ctrl, "Ctrl" }, { gui::Shift, "Shift" }, { gui::Alt, "Alt" }, { gui::Super, "Super" } };
 
 } // namespace
 
 const EditorKeymap::Info& EditorKeymap::InfoOf(EditorKey key) { return kInfos[(size_t)key]; }
 
-std::vector<ImGuiKeyChord> EditorKeymap::Defaults(EditorKey key) {
+std::vector<KeyChord> EditorKeymap::Defaults(EditorKey key) {
 	const Info& info = InfoOf(key);
 	if (info.text >= 0) {
-		static const TextEditor::TmgKeyTable kText = TextEditor::DefaultKeyTable();
+		static const gui::TextKeyTable kText = gui::TextEditor::DefaultKeys();
 		return kText[(size_t)info.text];
 	}
-	std::vector<ImGuiKeyChord> chords;
-	for (const ImGuiKeyChord chord : info.defaults) {
+	std::vector<KeyChord> chords;
+	for (const KeyChord chord : info.defaults) {
 		if (chord != 0) { chords.push_back(chord); }
 	}
 	return chords;
@@ -142,7 +136,7 @@ EditorKeymap::EditorKeymap() {
 	UpdateText();
 }
 
-void EditorKeymap::Set(EditorKey key, std::vector<ImGuiKeyChord> chords) {
+void EditorKeymap::Set(EditorKey key, std::vector<KeyChord> chords) {
 	chords_[(size_t)key] = std::move(chords);
 	UpdateText();
 }
@@ -154,13 +148,13 @@ void EditorKeymap::UpdateText() {
 	}
 }
 
-bool EditorKeymap::Pressed(EditorKey key, bool repeat, bool* shifted) const {
-	const int mods = CurrentMods();
+bool EditorKeymap::Pressed(const gui::Gui& ui, EditorKey key, bool repeat, bool* shifted) const {
+	const int mods = ui.Io().Mods();
 	const bool shift = InfoOf(key).shift;
-	for (const ImGuiKeyChord chord : Chords(key)) {
-		const int want = chord & kModMask;
-		if (!ImGui::IsKeyPressed((ImGuiKey)(chord & ~ImGuiMod_Mask_), repeat)) { continue; }
-		if (want == mods || (shift && (want & ImGuiMod_Shift) == 0 && (want | ImGuiMod_Shift) == mods)) {
+	for (const KeyChord chord : Chords(key)) {
+		const int want = chord & gui::ModMask;
+		if (!ui.IsKeyPressed(KeyOf(chord), repeat)) { continue; }
+		if (want == mods || (shift && (want & gui::Shift) == 0 && (want | gui::Shift) == mods)) {
 			if (shifted != nullptr) { *shifted = want != mods; }
 			return true;
 		}
@@ -168,46 +162,42 @@ bool EditorKeymap::Pressed(EditorKey key, bool repeat, bool* shifted) const {
 	return false;
 }
 
-bool EditorKeymap::Shortcut(EditorKey key, bool repeat) const {
-	for (const ImGuiKeyChord chord : Chords(key)) {
-		if (ImGui::Shortcut(chord, ImGuiInputFlags_RouteGlobal | (repeat ? ImGuiInputFlags_Repeat : 0))) { return true; }
-	}
-	return false;
+bool EditorKeymap::Shortcut(const gui::Gui& ui, EditorKey key, bool repeat) const {
+	return std::any_of(Chords(key).begin(), Chords(key).end(), [&](KeyChord chord) { return ui.Shortcut(chord, repeat); });
 }
 
 std::string EditorKeymap::Name(EditorKey key) const {
-	const std::vector<ImGuiKeyChord>& chords = Chords(key);
+	const std::vector<KeyChord>& chords = Chords(key);
 	return chords.empty() ? std::string() : ChordName(chords.front());
 }
 
-std::string EditorKeymap::ChordName(ImGuiKeyChord chord) {
+std::string EditorKeymap::ChordName(KeyChord chord) {
 	std::string name;
 	for (const auto& [mod, text] : kMods) {
 		if ((chord & mod) != 0) { name += std::string(text) + "+"; }
 	}
-	const ImGuiKey key = (ImGuiKey)(chord & ~ImGuiMod_Mask_);
-	switch (key) {
-	case ImGuiKey_UpArrow: return name + "\xE2\x86\x91";
-	case ImGuiKey_DownArrow: return name + "\xE2\x86\x93";
-	case ImGuiKey_LeftArrow: return name + "\xE2\x86\x90";
-	case ImGuiKey_RightArrow: return name + "\xE2\x86\x92";
-	case ImGuiKey_Comma: return name + ",";
-	case ImGuiKey_Period: return name + ".";
-	case ImGuiKey_Escape: return name + "Esc";
-	default: return name + (key == ImGuiKey_None ? "?" : ImGui::GetKeyName(key));
+	switch (const gui::Key key = KeyOf(chord)) {
+	case gui::Key::UpArrow: return name + "\xE2\x86\x91";
+	case gui::Key::DownArrow: return name + "\xE2\x86\x93";
+	case gui::Key::LeftArrow: return name + "\xE2\x86\x90";
+	case gui::Key::RightArrow: return name + "\xE2\x86\x92";
+	case gui::Key::Comma: return name + ",";
+	case gui::Key::Period: return name + ".";
+	case gui::Key::Escape: return name + "Esc";
+	default: return name + (key == gui::Key::None ? "?" : gui::Gui::KeyName(key));
 	}
 }
 
-std::string EditorKeymap::ChordId(ImGuiKeyChord chord) {
+std::string EditorKeymap::ChordId(KeyChord chord) {
 	std::string name;
 	for (const auto& [mod, text] : kMods) {
 		if ((chord & mod) != 0) { name += std::string(text) + "+"; }
 	}
-	return name + ImGui::GetKeyName((ImGuiKey)(chord & ~ImGuiMod_Mask_));
+	return name + gui::Gui::KeyName(KeyOf(chord));
 }
 
-std::optional<ImGuiKeyChord> EditorKeymap::ParseChord(std::string_view text) {
-	ImGuiKeyChord chord = 0;
+std::optional<KeyChord> EditorKeymap::ParseChord(std::string_view text) {
+	KeyChord chord = 0;
 	const std::vector<std::string> parts = Text::Split(std::string(text), '+');
 	if (parts.empty()) { return std::nullopt; }
 	for (size_t i = 0; i + 1 < parts.size(); ++i) {
@@ -215,13 +205,13 @@ std::optional<ImGuiKeyChord> EditorKeymap::ParseChord(std::string_view text) {
 		if (mod == std::end(kMods)) { return std::nullopt; }
 		chord |= mod->first;
 	}
-	for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
-		if (parts.back() == ImGui::GetKeyName((ImGuiKey)key)) { return chord | key; }
+	for (int key = (int)gui::Key::None + 1; key < (int)gui::Key::Count; ++key) {
+		if (parts.back() == gui::Gui::KeyName((gui::Key)key)) { return chord | key; }
 	}
 	return std::nullopt;
 }
 
-std::vector<EditorKey> EditorKeymap::Conflicts(EditorKey key, ImGuiKeyChord chord) const {
+std::vector<EditorKey> EditorKeymap::Conflicts(EditorKey key, KeyChord chord) const {
 	std::vector<EditorKey> found;
 	const EditorKeyGroup group = InfoOf(key).group;
 	for (size_t i = 0; i < chords_.size(); ++i) {
@@ -235,9 +225,9 @@ std::vector<EditorKey> EditorKeymap::Conflicts(EditorKey key, ImGuiKeyChord chor
 void EditorKeymap::Read(std::string_view id, std::string_view value) {
 	for (size_t i = 0; i < std::size(kInfos); ++i) {
 		if (id != kInfos[i].id) { continue; }
-		std::vector<ImGuiKeyChord> chords;
+		std::vector<KeyChord> chords;
 		for (const std::string& part : Text::Split(std::string(value), '|')) {
-			if (const std::optional<ImGuiKeyChord> chord = ParseChord(Text::Trim(part))) { chords.push_back(*chord); }
+			if (const std::optional<KeyChord> chord = ParseChord(Text::Trim(part))) { chords.push_back(*chord); }
 		}
 		Set((EditorKey)i, std::move(chords));
 	}

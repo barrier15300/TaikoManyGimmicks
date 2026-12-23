@@ -240,6 +240,8 @@ struct Mixer {
 	std::mutex mutex; // sounds と各 SoundObject のロックで守る部分 (オーディオのスレッドと共有)
 	std::vector<std::shared_ptr<SoundObject>> sounds;
 	std::vector<float> buffer;
+	float masterTarget = 1; // 全体の音量 (audio::SetMasterVolume255。mutex で守る)
+	float master = 1;       // 今の全体の音量 (Feed だけが触る。masterTarget へ少しずつ近づける)
 
 	// 取りやめずに動いている読み込み・変換のスレッドの数 (終了時に待つ)
 	std::mutex workerMutex;
@@ -443,14 +445,22 @@ void SDLCALL Feed(void*, SDL_AudioStream* output, int additionalAmount, int) {
 	if (frames <= 0) { return; }
 	m.buffer.assign((size_t)frames * 2, 0.f);
 	float* out = m.buffer.data();
+	float target = 1;
 	{
 		std::lock_guard<std::mutex> lock(m.mutex);
+		target = m.masterTarget;
 		for (const auto& sound : m.sounds) {
 			if (sound->stream) { MixStream(*sound, out, frames); }
 			else if (sound->data) { MixData(*sound, out, frames); }
 		}
 	}
-	for (float& sample : m.buffer) { sample = std::clamp(sample, -1.f, 1.f); }
+	// 全体の音量を掛ける (変えたときは、この回の間に少しずつ変える。急に変えるとプツッと鳴るため)
+	const float step = (target - m.master) / (float)frames;
+	for (int i = 0; i < frames; ++i) {
+		m.master += step;
+		for (int channel = 0; channel < 2; ++channel) { out[i * 2 + channel] = std::clamp(out[i * 2 + channel] * m.master, -1.f, 1.f); }
+	}
+	m.master = target;
 	SDL_PutAudioStreamData(output, out, frames * (int)(sizeof(float) * 2));
 }
 
@@ -785,6 +795,11 @@ bool DecodeMono(const std::string& path, Pcm& out, const std::atomic<bool>* canc
 }
 
 bool Available() { return M().output != nullptr; }
+
+void SetMasterVolume255(int volume255) {
+	std::lock_guard<std::mutex> lock(M().mutex);
+	M().masterTarget = GainOf(volume255);
+}
 
 } // namespace audio
 } // namespace tmg

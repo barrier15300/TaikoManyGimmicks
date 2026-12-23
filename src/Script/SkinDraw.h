@@ -41,15 +41,28 @@ public:
 	bool only = false;
 	const ScriptShader* shader = nullptr;
 	std::array<float, gfx::kEffectParams> params{};
+	std::array<const ScriptImage*, gfx::kEffectImages> images{}; // シェーダーに渡す、ほかの画像
 };
 
-// 要素が開いているレイヤー (gfx.begin_layer・gfx.begin_3d)。閉じるときにかけるエフェクトと重ね方
+// 要素が開いているレイヤー・3D の場面・キャンバス (gfx.begin_layer・gfx.begin_3d・gfx.begin_canvas)
 class SkinLayer {
 public:
+	enum class Kind { Layer, Scene3D, Canvas };
+	Kind kind = Kind::Layer;
+	// Layer・Scene3D: 閉じるときにかけるエフェクトと重ね方
 	std::vector<gfx::Effect> effects;
 	gfx::Blend blend = gfx::Blend::Normal;
 	int alpha = 255;
-	bool scene3d = false; // 3D の場面 (gfx.begin_3d)
+	// Canvas: 描いているキャンバスと、開く前の描く設定 (壊すと戻る)
+	const ScriptImage* canvas = nullptr;
+	std::unique_ptr<gfx::StateScope> before;
+};
+
+// キャンバスの開き方 (gfx.begin_canvas)
+class SkinCanvasMode {
+public:
+	bool keep = false;          // 前の絵を残したまま描き足す (でなければ、消してから描く)
+	std::optional<double> fade; // 前の絵を、この秒数ごとに半分の濃さになるように薄めてから描き足す (書けば、keep は見ない)
 };
 
 // 3D の置き方 (Lua の x・y・z・rx・ry・rz・scale… や、WebAssembly の構造体を読んだもの。角度は度)
@@ -122,6 +135,7 @@ public:
 	static inline constexpr int kMaxBoxes = 201;          // 選曲画面で一度に並べる箱の数の上限
 	static inline constexpr size_t kMaxEffects = 16;      // 1 つに並べるエフェクトの数の上限
 	static inline constexpr int kMaxLayers = 32;          // 入れ子にできるレイヤーの数の上限
+	static inline constexpr int kMaxCanvasSize = 4096;    // キャンバスの縦・横の大きさの上限 (px)
 	static inline constexpr size_t kMaxMeshVertices = 1 << 20; // メッシュ 1 つの頂点の数の上限
 	static inline constexpr size_t kMaxMeshIndices = 3 << 20;  // メッシュ 1 つの頂点の番号の数の上限
 
@@ -145,9 +159,12 @@ public:
 	static const ScriptVertexShader* LoadVertexShader(SkinElements& elements, std::string_view relative, std::string& error);
 	// 3D のモデル (.glb・.gltf・.vrm・.fbx)。フォルダの外を指す・おかしな書き方なら nullptr。読めなければ model が空のもの (描いても何も出ない。error に理由)
 	static const ScriptModel* LoadModel(SkinElements& elements, std::string_view relative);
+	// キャンバス (描いた絵をためておく画像)。width・height を省くと画面の大きさ。同じ名前なら、ほかの要素・画面が作ったものと同じもの。
+	// 大きさがおかしい・同じ名前で大きさが違うなら nullptr (error に理由)
+	static const ScriptImage* LoadCanvas(SkinElements& elements, const std::string& name, std::optional<double> width, std::optional<double> height, std::string& error);
 
 	// ---- 重ね方・エフェクト ----
-	// 重ね方の名前 ("normal"・"add"・"subtract"・"multiply"・"screen"・"lighten"・"darken")。番号は tmg_skin.h の Blend と同じ
+	// 重ね方の名前 ("normal"・"add"・"subtract"・"multiply"・"screen"・"lighten"・"darken"・"mask"・"erase")。番号は tmg_skin.h の Blend と同じ
 	static std::span<const char* const> BlendNames();
 	static gfx::Blend BlendAt(int index);
 	// エフェクトの名前 (SkinEffect::Kind の順) と、種類ごとに書ける値の名前 (空白区切り)
@@ -177,11 +194,16 @@ public:
 	// レイヤー (gfx.begin_layer・end_layer): 閉じるまでに描いたものに o.effects をかけて、o.blend (無ければ今の重ね方)・o.alpha で重ねる。
 	// 入れ子が多すぎれば false。閉じるレイヤーが無ければ false
 	static bool BeginLayer(SkinElements& elements, SkinDrawOptions o);
-	// scene3d: 閉じるレイヤーの種類 (3D の場面か。一番上のレイヤーが違う種類なら閉じずに false。省くとどちらでも閉じる)
-	static bool EndLayer(SkinElements& elements, std::optional<bool> scene3d = std::nullopt);
+	// kind: 閉じるものの種類 (一番後に開いたものが違う種類なら、閉じずに false。省くとどれでも閉じる)
+	static bool EndLayer(SkinElements& elements, std::optional<SkinLayer::Kind> kind = std::nullopt);
 	// 3D の場面 (gfx.begin_3d・end_3d): 閉じるまでに描いたものを camera のカメラ・light の光で描き、o.effects をかけて o.blend・o.alpha で重ねる。
 	// 入れ子が多すぎれば false
 	static bool Begin3D(SkinElements& elements, gfx::Camera camera, const gfx::Light& light, SkinDrawOptions o);
+	// キャンバス (gfx.begin_canvas・end_canvas): 閉じるまでに描いたものを、画面の代わりに canvas (LoadCanvas) に描く。座標はキャンバスの px で、
+	// 描く設定は初めの状態から始まる (閉じると元に戻る)。描けなければ、理由の文を返す (描けたら nullopt)
+	static std::optional<std::string> BeginCanvas(SkinElements& elements, const ScriptImage& canvas, const SkinCanvasMode& mode);
+	// 今までに画面に描いたもの (開いているレイヤーは除く) を、canvas の大きさに伸び縮みさせて写す。写せなければ、理由の文を返す
+	static std::optional<std::string> CopyScreen(SkinElements& elements, const ScriptImage& canvas);
 	// メッシュ (3D の場面の中ならそのカメラで、外なら x・y がそのまま画素で)。頂点の数などは読む側が確かめたもの
 	static void Mesh(SkinElements& elements, SkinMesh& mesh, const SkinDrawOptions& o);
 	// 3D のモデル

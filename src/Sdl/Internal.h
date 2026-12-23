@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -41,6 +42,31 @@ bool FontInit();
 void FontShutdown();
 void InputHandleEvent(const SDL_Event& event);
 void InputShutdown();
+// 動作確認用の入力 (環境変数 TMG_TEST_INPUT。TestInput.cpp。無ければ何も起きない)。RunTestInput は PumpEvents の最初に呼ぶ
+class TestInput {
+public:
+	bool pointer = false; // マウスを動かしたか (それからは、本物のマウスの代わりに x・y・buttons を使う)
+	int x = 0, y = 0;     // ゲームの画面の座標
+	int buttons = 0;
+	std::array<bool, SDL_SCANCODE_COUNT> keys{}; // 押しているキー (本物のキーに足す)
+	std::string shot; // 次に出す画面を撮るときの名前 (空なら撮らない。Graphics.cpp が、撮ったら空にする)
+	bool editorPointer = false; // エディターのウィンドウのマウスを動かしたか (それからは、kTestMouse のイベントだけを使う)
+	std::string editorShot;     // 次に出すエディターのウィンドウを撮るときの名前
+};
+constexpr SDL_MouseID kTestMouse = 0x7E57;
+void RunTestInput();
+TestInput& TestInputState();
+// クリップボードの文字 (UTF-8。無ければ空)。UsePrivateClipboard の後は、OS のものを使わない
+// (動作確認で、ユーザーのクリップボードを書き換えないように。TMG_TEST_INPUT があれば、初めからそうする)
+std::string ClipboardText();
+void SetClipboardText(const std::string& text);
+void UsePrivateClipboard();
+// 動作確認の間 (UsePrivateClipboard を呼んだ後) なら、what をログに書いて true (OS のほかのアプリを開く・ごみ箱へ移すことを、しないで済ませる)
+bool Rehearsal(const std::string& what);
+// UI の文書の画面 (UiView.cpp): 文字入力欄に入力しているか・その間のキーと文字のイベントを欄に渡す (使ったら true)
+bool UiTextActive();
+bool UiHandleEvent(const SDL_Event& event);
+void UiShutdown(); // (画面をすべて閉じた後、FontShutdown より前に)
 bool AudioInit();
 // 音の出力だけを閉じる (鳴っている音はミキサーに残す。AudioInit で開き直せる: sys::ReopenAudio)
 void AudioCloseOutput();
@@ -48,6 +74,14 @@ void AudioShutdown();
 // 譜面エディターのウィンドウ (EditorWindow.cpp)。PumpEvents が最初に渡し、エディターのウィンドウのイベントなら受け取って true
 bool EditorHandleEvent(const SDL_Event& event);
 void EditorShutdown(); // 開いていれば閉じる (GraphicsShutdown より前に)
+SDL_Window* EditorWindow(); // (開いていなければ nullptr)
+// エディターのウィンドウのマウス・キー・文字のイベント (起きた順。前に呼んでから)
+class EditorEvent {
+public:
+	SDL_Event event;
+	std::string text; // 文字のイベントの文字 (event の指すものは、もう無いかもしれないので使わない)
+};
+std::vector<EditorEvent> TakeEditorEvents();
 // 画面の VSync を別のスレッドで待って測った、直近の VSync の時刻 (NowNs の時計) と周期 (ns) (VBlankTracker.cpp。Windows だけ。
 // 最初に呼んだときに測り始め、当てはめられるまで (1 秒足らず)・測れないときは false)
 bool TrackedVBlank(void* nativeWindow, std::int64_t& vblankNs, std::int64_t& periodNs);
@@ -58,10 +92,16 @@ void ComputeShutdown();
 // ゲームのウィンドウ以外 (譜面エディター) がキーボード・マウスを受けているか (Input.cpp。その間はゲームからは何も押していないように見せる)
 bool OtherWindowHasKeyboard();
 bool OtherWindowHasMouse();
+// IME の候補の窓を出す所を OS に伝える (Input.cpp。ゲームの画面の座標。(x, y) は入力している文字の左上、cursor はそこからカーソルまでの幅)
+void SetImeArea(double x, double y, double height, double cursor);
 // スキャンコードの、ゲームのキーコード (Key::xx。無ければ 0。Input.cpp)
 int KeyOfScancode(int scancode);
 // 既定のフォントのファイル (Font.cpp。FontInit で探したもの。日本語・欧文の順)
 const std::vector<std::string>& DefaultFontPaths();
+// 文字の幅のそろった、日本語の文字もあるフォント ("パス|番号")。既定のフォントで足りる (Windows の MS ゴシック・TMG_FONT) か、無ければ空
+const std::string& FixedFontPath();
+// 今のコンソール風のフォントのファイル (Font.cpp。gfx::SetConsoleFont で決めたもの。"パス|番号"。既定のフォントなら空)
+const std::string& ConsoleFontPath();
 // フォントの指定 (フォントの名前 (ファミリー名・フルネーム。どの言語の名前でも) か、フォントファイルのパス。前後の空白は無視) から、
 // 使うファイル ("パス|番号"。番号は .ttc の何番目か) を探す (Font.cpp。名前で探すときはフォントのフォルダを調べるので遅い)。
 // 見つからない・空なら空。コンソールのフォント (gfx::SetConsoleFont) と譜面エディターのフォント (EditorWindow.cpp) で使う

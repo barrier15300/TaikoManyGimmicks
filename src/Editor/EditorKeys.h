@@ -3,7 +3,7 @@
 
 #if TMG_EDITOR
 
-#include <TextEditor.h>
+#include "Gui/TextEditor.h"
 
 namespace tmg {
 
@@ -31,7 +31,7 @@ enum class EditorKey {
 enum class EditorKeyGroup { Global, Text, Transform, Notes, Explorer, Count };
 
 // 譜面エディターのキーの割り当て (プリファレンスの「キー」で変える。editor_layout.ini の [TMGEditor][Keys] に、既定と違うものだけ残す)。
-// テキストの部品が受けるキー (TextEditor::TmgKey) も、ここで決めて表 (TextTable) にして渡す
+// テキスト欄が受けるキー (gui::TextKey) も、ここで決めて表 (TextTable) にして渡す
 class EditorKeymap {
 public:
 	class Info {
@@ -39,38 +39,38 @@ public:
 		const char* id;         // editor_layout.ini の名前
 		const char* label;      // 訳す文
 		EditorKeyGroup group;
-		int text;               // テキストの部品の TextEditor::TmgKey の番号 (-1: 渡さない。既定は部品のもの)
+		int text;               // テキスト欄の gui::TextKey の番号 (-1: 渡さない。既定は欄のもの)
 		bool shift;             // Shift を足して押しても (選びながら動かす・細かく)
-		ImGuiKeyChord defaults[2];
+		gui::KeyChord defaults[2];
 	};
 	static const Info& InfoOf(EditorKey key);
-	static std::vector<ImGuiKeyChord> Defaults(EditorKey key);
+	static std::vector<gui::KeyChord> Defaults(EditorKey key);
 	static const char* GroupName(EditorKeyGroup group); // 訳す文
 
 	EditorKeymap();
-	const std::vector<ImGuiKeyChord>& Chords(EditorKey key) const { return chords_[(size_t)key]; }
-	void Set(EditorKey key, std::vector<ImGuiKeyChord> chords);
+	const std::vector<gui::KeyChord>& Chords(EditorKey key) const { return chords_[(size_t)key]; }
+	void Set(EditorKey key, std::vector<gui::KeyChord> chords);
 	void Reset(EditorKey key) { Set(key, Defaults(key)); }
 	bool IsDefault(EditorKey key) const { return Chords(key) == Defaults(key); }
 	// 押したか (修飾キーまで同じもの。Info::shift なら Shift を足しても: そのとき *shifted を true に)。repeat: 押し続けたときも
-	bool Pressed(EditorKey key, bool repeat = false, bool* shifted = nullptr) const;
-	// Dear ImGui のショートカットとして押したか (どのウィンドウでも。文を入力している欄が先に受ける)
-	bool Shortcut(EditorKey key, bool repeat = false) const;
+	bool Pressed(const gui::Gui& ui, EditorKey key, bool repeat = false, bool* shifted = nullptr) const;
+	// ショートカットとして押したか (どのパネルでも。文字入力欄に入力している間は、欄が使うものを除く)
+	bool Shortcut(const gui::Gui& ui, EditorKey key, bool repeat = false) const;
 	// 見せる名前 (いくつかあれば最初のもの。無ければ空)
 	std::string Name(EditorKey key) const;
-	static std::string ChordName(ImGuiKeyChord chord); // 見せる名前 ("Ctrl+S"・"Alt+↑")
-	static std::string ChordId(ImGuiKeyChord chord);   // ファイルに書く名前 (Dear ImGui のキーの名前。"Alt+UpArrow")
-	static std::optional<ImGuiKeyChord> ParseChord(std::string_view text);
+	static std::string ChordName(gui::KeyChord chord); // 見せる名前 ("Ctrl+S"・"Alt+↑")
+	static std::string ChordId(gui::KeyChord chord);   // ファイルに書く名前 ("Alt+UpArrow")
+	static std::optional<gui::KeyChord> ParseChord(std::string_view text);
 	// chord を key に割り当てたとき、同じ割り当てを持つほかの操作 (同じ組か、どちらかが全体のもの)
-	std::vector<EditorKey> Conflicts(EditorKey key, ImGuiKeyChord chord) const;
-	const TextEditor::TmgKeyTable& TextTable() const { return text_; }
+	std::vector<EditorKey> Conflicts(EditorKey key, gui::KeyChord chord) const;
+	const gui::TextKeyTable& TextTable() const { return text_; }
 	// editor_layout.ini の 1 行 ("id=Ctrl+S|F12"。空なら割り当て無し) と、書く行 (既定と違うものだけ)
 	void Read(std::string_view id, std::string_view value);
 	std::string Write() const;
 
 private:
-	std::array<std::vector<ImGuiKeyChord>, (size_t)EditorKey::Count> chords_;
-	TextEditor::TmgKeyTable text_;
+	std::array<std::vector<gui::KeyChord>, (size_t)EditorKey::Count> chords_;
+	gui::TextKeyTable text_;
 	void UpdateText();
 };
 

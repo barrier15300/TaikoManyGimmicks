@@ -20,8 +20,11 @@
 #include <thread>
 #include "Util/Encoding.h"
 
-class TextEditor; // ImGuiColorTextEdit
-struct ImVec2;    // Dear ImGui
+namespace tmg::gui {
+class Gui;        // Gui/Gui.h
+class TextEditor; // Gui/TextEditor.h
+class Vec2;
+} // namespace tmg::gui
 
 namespace tmg {
 
@@ -30,13 +33,13 @@ class TimeAxisView; // EditorUi/ChartEditorDraw.h
 class NoteLocator;
 class EditorKeymap; // Editor/EditorKeys.h
 
-// 譜面エディター (試作。ゲームとは別のウィンドウ「TMG Editor」。Sdl/EditorWindow が Dear ImGui で描く)
+// 譜面エディター (試作。ゲームとは別のウィンドウ「TMG Editor」。Sdl/EditorWindow)
 //
 // 譜面制作モードで譜面を読み込んでいるときに、ショートカット (OpenEditor。既定 F7) か /Editor で開く。
-// 画面は Visual Studio・VS Code のように、パネルをドッキングして並べ替えられる (Dear ImGui の docking ブランチ)。
+// 画面の部品は src/Gui (gui::Gui)、見た目は src/Ui/editor.rcss。Visual Studio・VS Code のように、パネルをドッキングして並べ替えられる。
 // 並べ方とパネルの表示・非表示は、作業フォルダ (config.json と同じところ) の editor_layout.ini に保存する。
 // 上にメニュー (ファイル・表示・設定)、下に状態の行。パネル:
-//   - テキスト: 譜面のファイルを色分けして編集する (ImGuiColorTextEdit。Editor/ChartHighlight)。ファイルごとのタブ。
+//   - テキスト: 譜面のファイルを色分けして編集する (gui::TextEditor。Editor/ChartHighlight)。ファイルごとのタブ。
 //     Ctrl+S で、元の文字コード (Shift-JIS なら Shift-JIS に戻す。書けない文字があれば保存しない)・改行・BOM のまま
 //     ファイルを置き換える (FileIo::WriteFileAtomic)。読み込んでいる譜面のファイルなら、譜面の読み直し (ReloadChart と同じ) を頼む
 //   - 波形: 曲の波形・RMS の包絡線・立ち上がりの目印 (Waveform)
@@ -140,7 +143,7 @@ private:
 	// 開いているファイル (テキストのタブ 1 つ)
 	class Document {
 	public:
-		Document();
+		explicit Document(gui::Gui& ui);
 		~Document();
 		std::string path;                       // UTF-8
 		TextEncoding encoding = TextEncoding::Utf8;
@@ -150,7 +153,7 @@ private:
 		bool roundTrips = true;                 // 読んだ文を元の文字コードに戻すと元のバイト列になるか (ならなければ、保存で中身が変わることがある)
 		std::filesystem::file_time_type writeTime{}; // 読んだ・書いたときのファイルの更新時刻 (外で書き換えられたかを見る)
 		std::string savedText;                  // 読んだ・書いたときの文 (改行は "\n"。未保存の変更があるかを比べる)
-		std::unique_ptr<TextEditor> text;
+		std::unique_ptr<gui::TextEditor> text;
 		bool dirty = false;                     // 未保存の変更がある
 		bool externalChange = false;            // 未保存の変更があるうちに、ファイルが外で書き換えられた
 		bool overwriteAsked = false;            // 外で書き換えられたファイルに保存しようとして、1 回知らせた (もう一度保存したら上書きする)
@@ -165,7 +168,7 @@ private:
 		std::string lintText;
 		std::vector<ChartLint::Course> courses; // 書いてあるコース (書き方の確かめで調べたもの)
 		int noteCount = 0, measureCount = 0;    // ファイル全体の音符 (0・8 以外の数字) と小節 (',') の数
-		std::vector<std::pair<int, int>> foldRegions; // 畳める範囲 (行 [始まり, 終わり]。変わったら TextEditor に渡し直す)
+		std::vector<std::pair<int, int>> foldRegions; // 畳める範囲 (行 [始まり, 終わり]。変わったら text に渡し直す)
 	};
 	// 読み込みのエラー (ReportLoadError)
 	class LoadErrorState {
@@ -201,12 +204,11 @@ private:
 	public:
 		Document* doc = nullptr;
 		int version = -1;
-		int box = -1; // (矩形を選び直した回数)
-		int startLine = -1, startColumn = -1, endLine = -1, endColumn = -1;
+		int selection = -1; // (選び直した回数)
 		int characters = 0, notes = 0, measures = 0;
 	};
 	SelectionCount selectionCount_;
-	// 確認の窓 (Dear ImGui のポップアップ)
+	// 確認の窓
 	enum class Confirm { None, ReloadFromDisk, CloseWindow, CloseDocument };
 	// エクスプローラーのフォルダの中身 (開いたときに読む)
 	class FolderEntry {
@@ -220,9 +222,7 @@ private:
 	class SpectrumTiles {
 	public:
 		std::shared_ptr<const Spectrogram> source; // 作った元
-		int generation = 0;                        // 作ったときのウィンドウ (閉じると画像は捨てられる)
-		std::vector<std::uint64_t> level;          // タイルごとの画像 (0 は未作成)
-		std::vector<std::uint64_t> flux;
+		std::vector<Texture> level, flux;          // タイルごとの画像 (まだ作っていなければ無効)
 	};
 	static inline constexpr int TileColumns = 2048; // 画像 1 枚の列の数
 
@@ -254,6 +254,8 @@ private:
 	void GoToDefinition(Document& doc);
 	void DrawKeySettings();           // プリファレンスの「キー」
 	void Close();
+	// エディターのウィンドウと、その部品を片付ける
+	void CloseWindow();
 	void SyncWithChart();   // 読み込んでいる譜面・曲が変わったら、開くファイル・波形を合わせる
 	void CheckDiskChange(); // ファイルが外で書き換えられたか (1 秒ごと)
 	void SetStatus(std::string text, bool error = false);
@@ -285,6 +287,7 @@ private:
 	void DrawUi();
 	void DrawMenuBar();
 	void DrawStatusBar();
+	void DrawDockSpace();         // パネルを並べる所 (並べ方が無ければ、既定の並べ方にする)
 	// 重さを測る (TMG_EDITOR_PROFILE=ファイル のときだけ。部分ごとの時間を足していき、120 フレームごとに平均をファイルに書き足す)
 	class Profile {
 	public:
@@ -301,7 +304,9 @@ private:
 	void DrawFontSettings();      // エディターのフォントと文字の大きさ (「設定」メニューとプリファレンス)
 	void DrawPreferences();       // プリファレンスの窓 (エディターの設定をまとめたもの)
 	bool prefsOpen_ = false;      // プリファレンスの窓を出している
-	void BuildDefaultLayout(unsigned int dockspace);
+	void BuildDefaultLayout();
+	void ReadSetting(std::string_view section, std::string_view key, std::string_view value); // editor_layout.ini の [TMGEditor][section] の 1 行
+	std::string WriteSettings() const;
 	void LoadLayout();
 	void ReadWindowPlacement(); // editor_layout.ini の [TMGEditor][Window] (ウィンドウを開く前に読む)
 	void TrackWindowPlacement(); // 位置・大きさが変わったら、保存するように印を付ける
@@ -310,8 +315,6 @@ private:
 	void DrawTextPanel();
 	void DrawEditMenu();
 	void DrawFindBar(Document& doc);  // 検索の欄 (Ctrl+F)
-	// editor_layout.ini に並べ方が無いパネル (後の版で足したもの) を、初めは other と同じところにタブで入れる (次の Begin に効く)
-	void DockBesideOnFirstUse(Panel other);
 	void RunTests();        // 動作確認用 (環境変数 TMG_EDITOR_TEST_*。ChartEditor.cpp)
 	void RunFocusTest();    // 動作確認用 (TMG_EDITOR_TEST_FOCUS)
 
@@ -356,7 +359,6 @@ private:
 	bool axisFocused_ = false;      // 時間軸のパネル (波形・タイムライン・ノーツエディターなど) を選んでいる (前のフレーム。F5 は今の小節から)
 	void DrawBarlinesAndPlayhead(float x0, float y0, float x1, float y1);
 	void EnsureSpectrumTiles(int first, int last, bool onset);
-	void ReleaseSpectrumTiles();
 
 	// ---- 音符のエディターと、GUI のエディターからの譜面の書き換え (ChartEditorNotes.cpp) ----
 	void DrawNotesPanel();
@@ -567,7 +569,7 @@ private:
 	static const char* GradFieldLabel(int index);
 	static double GradFieldValue(int index, const NoteTransform& value);
 	int ShownGradField(const GradationEdit& grad) const;
-	void DrawGradationCurve(const GradationEdit& grad, int field, const ImVec2& p0, const ImVec2& p1, double start, double end) const;
+	void DrawGradationCurve(const GradationEdit& grad, int field, const gui::Vec2& p0, const gui::Vec2& p1, double start, double end) const;
 	void AddGradationKey(GradationEdit& grad, double at); // at: 掛ける秒数の中の割合 (負なら、動かしているキーの後ろ)
 	void RemoveGradationKey(GradationEdit& grad, int key);
 	void DrawNearbyPanel();
@@ -628,7 +630,6 @@ private:
 		std::vector<CompletionItem> items;
 		int selected = 0;
 		bool scrollToSelected = false;
-		bool refocus = false;          // (マウスで選んだ: 次のフレームにテキストへ入力を戻す)
 		bool requested = false;        // (Ctrl+Space: 語が無くても出す)
 	};
 	CompletionState completion_;
@@ -684,6 +685,7 @@ private:
 	std::string findText_;          // 探す文
 	bool replaceOpen_ = false;      // 検索の欄に、置換の欄も出している
 	std::string replaceText_;       // 置き換える文
+	std::unique_ptr<gui::Gui> ui_;       // 画面の部品
 	std::unique_ptr<EditorKeymap> keys_; // キーの割り当て (editor_layout.ini の [TMGEditor][Keys])
 	int keyCapture_ = -1;           // プリファレンスで、キーを決めている操作 (EditorKey。-1: 決めていない)
 	size_t keyCaptureIndex_ = 0;    //   その何番目の割り当てか (数と同じなら足す)
@@ -696,7 +698,7 @@ private:
 	};
 	PropertiesScroll propertiesScroll_;
 	bool prefsKeysTab_ = false;     // (動作確認用) プリファレンスの「キー」のタブを選ぶ
-	std::string lineClipboard_;     // テキストで行ごと写した文 (タブで共有。TextEditor::SetLineClipboard)
+	std::string lineClipboard_;     // テキストで行ごと写した文 (タブで共有。gui::TextEditor::SetLineClipboard)
 	int undoTestStage_ = 0;         // 動作確認用 (TMG_EDITOR_TEST_UNDO)
 	Confirm confirm_ = Confirm::None;
 	Document* confirmDoc_ = nullptr;  // 確認している文書
@@ -713,10 +715,9 @@ private:
 		float x = 0, y = 0;
 		bool xRate = false, yRate = false; // (% で書いた)
 		int button = 0;                    // (押しているボタン: 左 1・右 2・真ん中 3)
-		int modifiers = 0;                 // (Ctrl 1・Shift 2・Alt 4)
+		int modifiers = 0;                 // (gui::Mod)
 		float wheel = 0;
 	};
-	std::string testClipboard_;     // (動作確認で、クリップボードの代わりに使う)
 	int testSeekFrames_ = 0;
 	int testCourseFrames_ = 0;
 	std::vector<TestMouseStep> testMouse_;
@@ -743,13 +744,10 @@ private:
 
 	// 画面の並べ方
 	std::array<bool, (size_t)Panel::Count> panelOpen_{};
-	bool layoutLoaded_ = false;     // 開いたときに editor_layout.ini を読めたか
 	bool resetLayout_ = false;      // 次のフレームで並べ方を既定に戻す
-	unsigned int dockspace_ = 0;    // パネルを並べる場所 (Dear ImGui の ID)
 	Stopwatch layoutSave_;          // 並べ方を書く間隔
-	int fontGeneration_ = -1;       // フォントを設定したウィンドウ
 	std::string appliedFont_;       // 設定したフォント (config の値)
-	int appliedFontSize_ = 0;
+	int appliedFontSize_ = 0;       // (0: まだ設定していない)
 	std::string fontInput_;         // 設定のメニューで入力中のフォント
 
 	// 時間軸 (曲の時刻)
@@ -763,7 +761,7 @@ private:
 	double followAt_ = 0.5;         // 追いかけるとき、今の時刻を置く位置 (パネルの左端 0〜右端 1。editor_layout.ini に保存)
 	double followOffset_ = 0;       // 追いかけるときの、決めた位置からのずれ (秒。時刻が跳んだときの差。少しずつ 0 に戻して滑らかに送る)
 	double followTarget_ = std::numeric_limits<double>::quiet_NaN(); // 前のフレームの真ん中の時刻
-	double followClock_ = 0;        // 前のフレームの時刻 (Dear ImGui の時刻)
+	double followClock_ = 0;        // 前のフレームの時刻 (ui_ の時刻)
 	// ノーツエディターの時間軸 (ほかのパネルと別の拡大率・送り位置。DrawNotesPanel の間だけ上の値と入れ替える)
 	class AxisState {
 	public:

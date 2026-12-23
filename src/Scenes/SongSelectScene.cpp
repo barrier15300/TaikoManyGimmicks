@@ -2,6 +2,7 @@
 #include "Core/Clock.h"
 #include "Core/FixedText.h"
 #include "Song/AudioFetcher.h"
+#include "Song/GenreIni.h"
 #include "Util/Encoding.h"
 #include "Util/Text.h"
 
@@ -75,23 +76,7 @@ void SongSelectScene::UpdateSelectedFolder() {
 	const SongBox* box = CurrentBox();
 	if (box != nullptr && box->IsGenre()) { folder = box->genre->folder; }
 	else if (box != nullptr && box->songIndex >= 0 && box->songIndex < (int)ctx_.songs.Songs().size()) {
-		// 曲: 曲のファイルのフォルダから上へ、genre.ini のあるフォルダを探す (譜面のフォルダまで。無ければ譜面のフォルダ)
-		std::error_code error;
-		std::filesystem::path at = Encoding::ToPath(ctx_.songs.Songs()[box->songIndex].path).parent_path();
-		for (int depth = 0; depth < 32 && !at.empty(); ++depth) {
-			if (std::filesystem::is_regular_file(at / "genre.ini", error)) {
-				folder = at;
-				break;
-			}
-			const bool root = std::any_of(roots.begin(), roots.end(), [&](const std::filesystem::path& r) {
-				return std::filesystem::equivalent(r, at, error);
-			});
-			if (root || at == at.parent_path()) {
-				folder = at;
-				break;
-			}
-			at = at.parent_path();
-		}
+		folder = GenreIni::FolderOf(Encoding::ToPath(ctx_.songs.Songs()[box->songIndex].path), roots);
 	}
 	ctx_.selectedGenreFolder = folder;
 }

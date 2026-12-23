@@ -4,6 +4,7 @@
 #include "Chart/ChartSource.h"
 #include "Config/SettingsFile.h"
 #include "Core/Dialog.h"
+#include "Ui/UiFiles.h"
 #include "Util/ChildProcess.h"
 #include "Util/Encoding.h"
 // resource.h は元の版と共有していて、コメントが Shift-JIS (このプロジェクトは /utf-8 でコンパイルする)。
@@ -124,7 +125,9 @@ bool Application::Initialize() {
 	}
 
 	// ---- SDL3 の初期化後: リソース読み込み ----
+	ui::SetUiFiles(UiFiles());
 	// (コマンドラインから録画するときは、知らせのダイアログで止めない)
+	audio::SetMasterVolume255(config.MasterVolume255());
 	skin.LoadSounds(config.SeVolume255(), args.Records());
 	ctx_->elements.Load(args.Records());
 	// 譜面を入れる場所が分かるように、既定の譜面のフォルダ (Songs) が無ければ作っておく (配ったままの状態には無い)

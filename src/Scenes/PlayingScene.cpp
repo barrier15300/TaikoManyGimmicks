@@ -366,7 +366,7 @@ void PlayingScene::BeginRecording() {
 		header.seed = cd.ParseSeed;
 		header.date = Replay::Now("%Y-%m-%d %H:%M:%S");
 		header.autoAtStart = ctx_.config.AutoPlayFlag;
-		header.settings = Replay::SettingsOf(ctx_.config);
+		header.settings = Replay::SettingsOf(ctx_.config, cd.Environment);
 		record.BeginCapture(std::move(header));
 		return;
 	}

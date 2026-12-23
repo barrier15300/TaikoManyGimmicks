@@ -6,10 +6,7 @@
 #if TMG_EDITOR
 #include "EditorUi/ChartEditorDraw.h"
 #include "Editor/EditorKeys.h"
-#include <imgui.h>
-#include <imgui_internal.h>
-#include <TextEditor.h>
-#include <misc/cpp/imgui_stdlib.h>
+#include "Gui/TextEditor.h"
 #include "Util/Text.h"
 #include <numeric>
 
@@ -48,13 +45,13 @@ class CommandChoice {
 public:
 	const char* name;  // 命令の名前
 	const char* label; // 訳す文
-	ImU32 color;
+	ColorA color;
 };
 constexpr CommandChoice kCommandChoices[] = {
 	{ "", TrKey("音符"), 0 },
-	{ "#BPMCHANGE", TrKey("BPM"), IM_COL32(255, 120, 120, 255) },
-	{ "#MEASURE", TrKey("拍子"), IM_COL32(200, 160, 255, 255) },
-	{ "#SCROLL", TrKey("スクロール"), IM_COL32(120, 220, 120, 255) },
+	{ "#BPMCHANGE", TrKey("BPM"), Rgba(255, 120, 120) },
+	{ "#MEASURE", TrKey("拍子"), Rgba(200, 160, 255) },
+	{ "#SCROLL", TrKey("スクロール"), Rgba(120, 220, 120) },
 };
 constexpr std::string_view kCommandKinds[] = { "#BPMCHANGE", "#MEASURE", "#SCROLL" };
 
@@ -166,7 +163,7 @@ bool ChartEditor::CommitChartEdit(NoteEditing::Error error, const NoteEditing::E
 			joined += edit.lines[i];
 		}
 		// (テキストの「元に戻す」で戻せるように、エディターの文を置き換えてから保存する)
-		doc->text->ReplaceRange(TextEditor::Coordinates(edit.firstLine, 0), TextEditor::Coordinates(edit.lastLine, (std::numeric_limits<int>::max)()), joined);
+		doc->text->ReplaceRange(gui::TextPos(edit.firstLine, 0), gui::TextPos(edit.lastLine, (std::numeric_limits<int>::max)()), joined);
 		AfterProgrammaticEdit(*doc);
 		// (この書き換えを覚えておく: テキストの欄の外の Ctrl+Z は、これを戻す)
 		lastChartEdit_ = ChartEditGroup();
@@ -628,77 +625,62 @@ void ChartEditor::DrawNotesBranchChoice() {
 		lang.Format("演奏中の分岐 ({0})", lang.Tr(ctx_.session.chart.NowBranchFlag == BranchType::Expert ? "玄人" : ctx_.session.chart.NowBranchFlag == BranchType::Master ? "達人" : "普通")),
 		lang.Tr("普通 (#N)"), lang.Tr("玄人 (#E)"), lang.Tr("達人 (#M)"),
 	};
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("分岐").c_str());
-	ImGui::SameLine();
-	ImGui::BeginDisabled(!branches);
+	ui_->AlignText();
+	ui_->Text(lang.Tr("分岐"));
+	ui_->SameLine();
+	ui_->BeginDisabled(!branches);
 	int index = (int)notesBranch_; // (Null・Normal・Expert・Master の順)
-	ImGui::SetNextItemWidth(ImGui::CalcTextSize(names[0].c_str()).x + ImGui::GetFrameHeight() * 2);
-	if (ImGui::BeginCombo("##notesBranch", names[(size_t)std::clamp(index, 0, 3)].c_str())) {
+	ui_->NextItemWidth(ui_->TextSize(names[0]).x + ui_->FrameHeight() * 2);
+	if (ui_->BeginCombo("##notesBranch", names[(size_t)std::clamp(index, 0, 3)])) {
 		for (int i = 0; i < 4; ++i) {
-			if (ImGui::Selectable((names[(size_t)i] + "###notesBranch" + std::to_string(i)).c_str(), index == i)) {
+			if (ui_->Selectable(names[(size_t)i] + "###notesBranch" + std::to_string(i), index == i)) {
 				notesBranch_ = (BranchType)i;
 				rollPending_ = false;
 			}
 		}
-		ImGui::EndCombo();
+		ui_->EndCombo();
 	}
-	ImGui::EndDisabled();
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled)) {
-		ImGui::SetTooltip("%s", (branches ? lang.Tr("ノーツエディターで見る・書き換える分岐 (#N・#E・#M の段)。B キーで切り替え") : lang.Tr("譜面に分岐がありません")).c_str());
-	}
-	ImGui::SameLine();
-	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("小節を足す"), "appendMeasure").c_str())) { AppendMeasures(1, 0, '0'); }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-		ImGui::SetTooltip("%s", lang.Tr("最後の小節の後ろに、空の小節 (同じ長さ) を足す。最後の小節より後ろをクリックしても、そこまで小節を足して音符を置く").c_str());
-	}
-	ImGui::SameLine();
-	ImGui::BeginDisabled(!branches);
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("並べて出す"), "notesParallel").c_str(), &notesParallel_)) { ImGui::MarkIniSettingsDirty(); }
-	ImGui::EndDisabled();
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled)) {
-		ImGui::SetTooltip("%s", lang.Tr("普通・玄人・達人を 3 段に並べて出す (分岐の外の音符はどの段にも出す)。マウスのある段の分岐に置く・消す").c_str());
-	}
+	ui_->EndDisabled();
+	ui_->ItemTooltip(branches ? lang.Tr("ノーツエディターで見る・書き換える分岐 (#N・#E・#M の段)。B キーで切り替え") : lang.Tr("譜面に分岐がありません"));
+	ui_->SameLine();
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("小節を足す"), "appendMeasure"))) { AppendMeasures(1, 0, '0'); }
+	ui_->ItemTooltip(lang.Tr("最後の小節の後ろに、空の小節 (同じ長さ) を足す。最後の小節より後ろをクリックしても、そこまで小節を足して音符を置く"));
+	ui_->SameLine();
+	ui_->BeginDisabled(!branches);
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("並べて出す"), "notesParallel"), &notesParallel_)) { ui_->MarkDirty(); }
+	ui_->EndDisabled();
+	ui_->ItemTooltip(lang.Tr("普通・玄人・達人を 3 段に並べて出す (分岐の外の音符はどの段にも出す)。マウスのある段の分岐に置く・消す"));
 }
 
 void ChartEditor::DrawNotesToolbar() {
 	const Localization& lang = ctx_.lang;
 	// 分割数 (1 小節を何等分するか。自由に決められる)。拍で出す (osu! 風) なら、1 拍を何等分するか (1/4 = 1 小節の 16 等分)
-	ImGui::AlignTextToFramePadding();
-	if (ImGui::SmallButton(EditorUi::Label(beatDivisor_ ? lang.Tr("拍") : lang.Tr("分割数"), "divisionMode").c_str())) {
+	ui_->AlignText();
+	if (ui_->SmallButton(EditorUi::Label(beatDivisor_ ? lang.Tr("拍") : lang.Tr("分割数"), "divisionMode"))) {
 		beatDivisor_ = !beatDivisor_;
-		ImGui::MarkIniSettingsDirty();
+		ui_->MarkDirty();
 	}
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-		ImGui::SetTooltip("%s", ((beatDivisor_ ? lang.Tr("1 拍を何等分するか (osu! 風。1/4 = 1 小節の 16 等分。1 小節を 4 拍として数える)") : lang.Tr("1 小節を何等分するか")) + "\n" + lang.Tr("クリックで出し方を切り替える")).c_str());
-	}
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(ImGui::CalcTextSize("00000").x + ImGui::GetFrameHeight() * 2 + 8);
+	ui_->ItemTooltip((beatDivisor_ ? lang.Tr("1 拍を何等分するか (osu! 風。1/4 = 1 小節の 16 等分。1 小節を 4 拍として数える)") : lang.Tr("1 小節を何等分するか")) + "\n" + lang.Tr("クリックで出し方を切り替える"));
+	ui_->SameLine();
+	ui_->NextItemWidth(ui_->TextSize("00000").x + ui_->FrameHeight() * 2 + 8);
 	if (beatDivisor_) {
 		// 拍で入力する: 1/N の N (1 拍を何等分するか)。1 小節では N × 4 等分
 		int perBeat = (std::max)(1, division_ / kBeatsPerMeasure);
-		if (ImGui::InputInt("##beatDivisor", &perBeat, 1, 2)) { division_ = std::clamp(perBeat, 1, NoteEditing::MaxSlots / kBeatsPerMeasure) * kBeatsPerMeasure; }
-		if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Format("1/{0} (1 小節の {1} 等分)", perBeat, division_).c_str()); }
+		if (ui_->InputInt("##beatDivisor", &perBeat, 1, 2)) { division_ = std::clamp(perBeat, 1, NoteEditing::MaxSlots / kBeatsPerMeasure) * kBeatsPerMeasure; }
+		ui_->ItemTooltip(lang.Format("1/{0} (1 小節の {1} 等分)", perBeat, division_));
 	}
 	else {
-		ImGui::InputInt("##division", &division_, 1, 4);
-		if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Format("1 小節を何等分した位置に置くか (1〜{0})", NoteEditing::MaxSlots).c_str()); }
+		ui_->InputInt("##division", &division_, 1, 4);
+		ui_->ItemTooltip(lang.Format("1 小節を何等分した位置に置くか (1〜{0})", NoteEditing::MaxSlots));
 	}
 	division_ = std::clamp(division_, 1, NoteEditing::MaxSlots);
 	for (int preset : kDivisionPresets) {
-		EditorDraw::SameLineIfFits(ImGui::CalcTextSize(DivisionLabel(preset, beatDivisor_).c_str()).x + ImGui::GetStyle().FramePadding.x * 2, 2);
-		const bool selected = division_ == preset;
-		ImGui::PushStyleColor(ImGuiCol_Button, selected ? EditorDraw::AccentColor : IM_COL32(51, 51, 55, 255));
-		if (ImGui::SmallButton((DivisionLabel(preset, beatDivisor_) + "###division" + std::to_string(preset)).c_str())) { division_ = preset; }
-		ImGui::PopStyleColor();
+		ui_->SameLineIfFits(ui_->TextSize(DivisionLabel(preset, beatDivisor_)).x + ui_->Style().framePadding.x * 2, 2);
+		if (ui_->ToggleButton(DivisionLabel(preset, beatDivisor_) + "###division" + std::to_string(preset), division_ == preset, true)) { division_ = preset; }
 	}
 	// 拡大率 (時間軸の px/秒) と音符の大きさ (入らなければ次の行へ)
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("拡大").c_str()).x + 180, 16);
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("拡大").c_str());
-	ImGui::SameLine();
 	float zoom = (float)pxPerSec_;
-	if (EditorDraw::SliderWithInput("zoom", zoom, (float)MinPxPerSec, (float)MaxPxPerSec, "%.0f px/s", 100, 56, ImGuiSliderFlags_Logarithmic, "%.0f").changed) {
+	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("拡大"), "zoom"), zoom, (float)MinPxPerSec, (float)MaxPxPerSec, "{:.0f} px/s", 100, 56, gui::SliderLog, "{:.0f}").changed) {
 		// (今の時刻の位置を動かさずに拡大・縮小する)
 		const double now = AxisNow();
 		const double offset = (now - viewStart_) * pxPerSec_;
@@ -706,80 +688,70 @@ void ChartEditor::DrawNotesToolbar() {
 		viewStart_ = now - offset / pxPerSec_;
 		followTarget_ = std::numeric_limits<double>::quiet_NaN();
 	}
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("ノーツエディターの拡大率 (1 秒の幅。波形・タイムラインとは別。ホイールでも変えられる)").c_str()); }
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("BPM で流す").c_str()).x + 30);
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("BPM で流す"), "bpmFlow").c_str(), &notesBpmFlow_)) {
+	ui_->ItemTooltip(lang.Tr("ノーツエディターの拡大率 (1 秒の幅。波形・タイムラインとは別。ホイールでも変えられる)"));
+	ui_->SameLineIfFits(ui_->TextSize(lang.Tr("BPM で流す")).x + 30);
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("BPM で流す"), "bpmFlow"), &notesBpmFlow_)) {
 		followTarget_ = std::numeric_limits<double>::quiet_NaN();
-		ImGui::MarkIniSettingsDirty();
+		ui_->MarkDirty();
 	}
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("ゲームの画面と同じく、BPM が速いところほど速く流れる (音符の間が広い) ように並べる。基準は最初の BPM。拡大率は、その BPM での 1 秒の幅").c_str()); }
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("音符").c_str()).x + 150);
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted(lang.Tr("音符").c_str());
-	ImGui::SameLine();
-	if (EditorDraw::SliderWithInput("noteZoom", noteZoom_, 0.25f, 4.0f, "x%.2f", 80, 48, ImGuiSliderFlags_Logarithmic).changed) { ImGui::MarkIniSettingsDirty(); }
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Tr("音符の大きさの倍率").c_str()); }
-	// 置くもの: 音符か命令 (BPM・拍子・スクロール。8・9・0 のキーでも選べる)
-	float modeWidth = 0;
-	for (const CommandChoice& choice : kCommandChoices) { modeWidth += ImGui::CalcTextSize(lang.Tr(choice.label).c_str()).x + ImGui::GetStyle().FramePadding.x * 2 + 2; }
-	(void)modeWidth; // (置くもののボタンは、いつも次の行から)
+	ui_->ItemTooltip(lang.Tr("ゲームの画面と同じく、BPM が速いところほど速く流れる (音符の間が広い) ように並べる。基準は最初の BPM。拡大率は、その BPM での 1 秒の幅"));
+	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("音符"), "noteZoom"), noteZoom_, 0.25f, 4.0f, "x{:.2f}", 80, 48, gui::SliderLog).changed) { ui_->MarkDirty(); }
+	ui_->ItemTooltip(lang.Tr("音符の大きさの倍率"));
+	// 置くもの: 音符か命令 (BPM・拍子・スクロール。8・9・0 のキーでも選べる)。いつも次の行から
 	for (int i = 0; i < (int)std::size(kCommandChoices); ++i) {
 		const CommandChoice& choice = kCommandChoices[(size_t)i];
-		const bool selected = noteCommand_ == i;
-		ImGui::PushStyleColor(ImGuiCol_Button, selected ? EditorDraw::AccentColor : IM_COL32(51, 51, 55, 255));
-		if (choice.color != 0 && !selected) { ImGui::PushStyleColor(ImGuiCol_Text, choice.color); }
-		if (ImGui::SmallButton((lang.Tr(choice.label) + "###mode" + std::to_string(i)).c_str())) {
+		const bool selected = noteCommand_ == i, colored = choice.color != 0 && !selected;
+		if (colored) { ui_->PushTextColor(choice.color); }
+		if (ui_->ToggleButton(lang.Tr(choice.label) + "###mode" + std::to_string(i), selected, true)) {
 			noteCommand_ = i;
 			rollPending_ = false;
 		}
-		if (choice.color != 0 && !selected) { ImGui::PopStyleColor(); }
-		ImGui::PopStyleColor();
-		if (i > 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+		if (colored) { ui_->PopTextColor(); }
+		if (i > 0 && ui_->IsItemHovered(gui::HoverDelay)) {
 			std::string tip = lang.Format("左クリックで {0} の命令を置く・右クリックで消す", choice.name);
 			if (const std::string key = keys_->Name(CommandKeyOf(i)); !key.empty()) { tip += "\n" + lang.Format("{0} キー (選んでいるときに押すと、値の欄へ)", key); }
-			ImGui::SetTooltip("%s", tip.c_str());
+			ui_->SetTooltip(tip);
 		}
-		ImGui::SameLine(0, 2);
+		ui_->SameLine(0, 2);
 	}
 	if (noteCommand_ > 0) {
 		// 命令の値 (式も書ける。.tmg なら括弧の中、.tja なら命令の後ろ)
-		ImGui::SetNextItemWidth(110);
+		const std::string blank = noteCommand_ == 1 ? lang.Tr("(空ならその時刻の BPM)") : std::string();
+		ui_->NextItemWidth((std::max)(110.0f, std::ceil(ui_->TextSize(blank).x + ui_->Style().framePadding.x * 2) + 2));
 		if (commandValueFocus_) {
 			// (選んでいる命令のキーをもう一度押した: 値の欄に入力する。Enter で戻る)
-			ImGui::SetKeyboardFocusHere();
+			ui_->FocusHere();
 			commandValueFocus_ = false;
 		}
-		ImGui::InputTextWithHint("##commandValue", noteCommand_ == 1 ? lang.Tr("(空ならその時刻の BPM)").c_str() : "", &commandValue_[noteCommand_]);
-		if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+		ui_->InputText("##commandValue", &commandValue_[noteCommand_], 0, blank);
+		if (ui_->IsItemHovered(gui::HoverDelay)) {
 			const char* hint = noteCommand_ == 1 ? TrKey("BPM の値 (空なら、置く時刻の BPM)") : noteCommand_ == 2 ? TrKey("拍子 (4/4・3/4 など。小節の頭に置く)") : TrKey("スクロールの値 (1.5 など。.tmg は 1, 0.5 のように複素数も)");
-			ImGui::SetTooltip("%s", lang.Tr(hint).c_str());
+			ui_->SetTooltip(lang.Tr(hint));
 		}
-		ImGui::NewLine();
+		ui_->NewLine();
 		return;
 	}
-	EditorDraw::SameLineIfFits(ImGui::CalcTextSize(lang.Tr("演奏中の分岐 ({0})").c_str()).x + 160, 16);
+	ui_->SameLineIfFits(ui_->TextSize(lang.Tr("演奏中の分岐 ({0})")).x + 160, 16);
 	DrawNotesBranchChoice();
 	// 音符の種類 (入らなければ次の行へ。1〜7 のキーでも選べる)
 	float typesWidth = 0;
-	for (const NoteChoice& choice : kNoteChoices) { typesWidth += ImGui::CalcTextSize(lang.Tr(choice.label).c_str()).x + ImGui::GetStyle().FramePadding.x * 2 + 2; }
-	EditorDraw::SameLineIfFits(typesWidth, 12);
+	for (const NoteChoice& choice : kNoteChoices) { typesWidth += ui_->TextSize(lang.Tr(choice.label)).x + ui_->Style().framePadding.x * 2 + 2; }
+	ui_->SameLineIfFits(typesWidth, 12);
 	for (const NoteChoice& choice : kNoteChoices) {
-		ImU32 color = IM_COL32(150, 150, 150, 255);
+		ColorA color = Rgba(150, 150, 150);
 		float radius = 0;
 		EditorDraw::NoteLook(choice.type, color, radius);
 		const bool selected = noteType_ == choice.type;
-		ImGui::PushStyleColor(ImGuiCol_Button, selected ? EditorDraw::AccentColor : IM_COL32(51, 51, 55, 255));
-		ImGui::PushStyleColor(ImGuiCol_Text, selected ? IM_COL32(255, 255, 255, 255) : color);
-		const std::string label = lang.Tr(choice.label) + "###type" + choice.type;
-		if (ImGui::SmallButton(label.c_str())) {
+		ui_->PushTextColor(selected ? Rgba(255, 255, 255) : color);
+		if (ui_->ToggleButton(lang.Tr(choice.label) + "###type" + choice.type, selected, true)) {
 			noteType_ = choice.type;
 			rollPending_ = false;
 		}
-		ImGui::PopStyleColor(2);
-		if (const std::string key = keys_->Name(NoteKeyOf(choice.type)); !key.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) { ImGui::SetTooltip("%s", lang.Format("{0} キー", key).c_str()); }
-		ImGui::SameLine(0, 2);
+		ui_->PopTextColor();
+		if (const std::string key = keys_->Name(NoteKeyOf(choice.type)); !key.empty() && ui_->IsItemHovered(gui::HoverDelay)) { ui_->SetTooltip(lang.Format("{0} キー", key)); }
+		ui_->SameLine(0, 2);
 	}
-	ImGui::NewLine();
+	ui_->NewLine();
 }
 
 void ChartEditor::NotesClick(double songTime, bool erase) {
@@ -910,17 +882,16 @@ void ChartEditor::UpdateNotesSnapshot() {
 		marker.line = i;
 		marker.label = ChartLineLabel(NotesSource(), i);
 		marker.branch = barline >= 0 && barline < (int)branchOf.size() ? branchOf[(size_t)barline] : BranchType::Null;
-		marker.color = name == "#BPMCHANGE" ? IM_COL32(255, 120, 120, 255) : name == "#MEASURE" ? IM_COL32(200, 160, 255, 255)
-			: name == "#SCROLL" ? IM_COL32(120, 220, 120, 255) : IM_COL32(197, 134, 192, 255);
+		marker.color = name == "#BPMCHANGE" ? Rgba(255, 120, 120) : name == "#MEASURE" ? Rgba(200, 160, 255)
+			: name == "#SCROLL" ? Rgba(120, 220, 120) : Rgba(197, 134, 192);
 		snapMarkers_.push_back(std::move(marker));
 	}
 	std::stable_sort(snapMarkers_.begin(), snapMarkers_.end(), [](const SnapMarker& a, const SnapMarker& b) { return a.time < b.time; });
 }
 
 void ChartEditor::DrawNotesPanel() {
-	DockBesideOnFirstUse(Panel::Timeline);
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Notes).c_str(), &panelOpen_[(size_t)Panel::Notes], EditorDraw::TimePanelFlags)) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Notes), &panelOpen_[(size_t)Panel::Notes], EditorDraw::TimePanelFlags)) {
+		ui_->End();
 		return;
 	}
 	// ノーツエディターは、ほかの時間軸のパネル (波形・タイムラインなど) と別の拡大率と送り位置を持つ:
@@ -949,24 +920,24 @@ void ChartEditor::DrawNotesPanel() {
 	FollowPlayhead();
 	const Localization& lang = ctx_.lang;
 	DrawNotesToolbar();
-	const ImVec2 size = ImGui::GetContentRegionAvail();
+	const Vec2 size = ui_->Avail();
 	const float width = (std::max)(size.x, 1.0f), height = (std::max)(size.y, 1.0f);
 	axisWidth_ = width; // (次のフレームの追いかけに使う)
-	const ImVec2 p0 = ImGui::GetCursorScreenPos();
-	const ImVec2 p1(p0.x + width, p0.y + height);
-	ImGui::InvisibleButton("##notes", ImVec2(width, height), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+	const Vec2 p0 = ui_->CursorPos();
+	const Vec2 p1(p0.x + width, p0.y + height);
+	ui_->InvisibleButton("##notes", Vec2(width, height), gui::ButtonLeft | gui::ButtonRight);
 	double mouseTime = 0;
 	// (段のスクロールバーをつまんでいる間は、時間軸を動かさず、放しても置かない)
 	const bool barHeld = laneBarBranch_ >= 0;
 	const bool clicked = HandleTimeAxisInput(p0.x, width, mouseTime, !barHeld) && !barHeld;
 	if (axisWarp_ != nullptr) { mouseTime = axisWarp_->Unmap(mouseTime); } // (伸び縮みした時間軸から、曲の時刻へ)
-	const bool hovered = ImGui::IsItemHovered();
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(p0, p1, EditorDraw::Background);
-	draw->PushClipRect(p0, p1, true);
+	const bool hovered = ui_->IsItemHovered();
+	gui::DrawList* draw = &ui_->Draw();
+	draw->Fill(p0, p1, EditorDraw::Background);
+	draw->PushClip(p0, p1);
 
 	const ChartData& cd = ctx_.session.chart;
-	const float lineHeight = ImGui::GetTextLineHeight();
+	const float lineHeight = ui_->LineHeight();
 	TimeAxisView view;
 	FillAxisView(view, p0.x, p0.y, p1.x, p1.y);
 
@@ -997,7 +968,7 @@ void ChartEditor::DrawNotesPanel() {
 	// (段を縦に送れるときは、段の外へはみ出したものを切る。切ったら true)
 	auto pushRowClip = [&](size_t row) {
 		if (!scrollable(row)) { return false; }
-		draw->PushClipRect(ImVec2(p0.x, rowTopOf(row)), ImVec2(p1.x, rowTopOf(row) + rowHeight), true);
+		draw->PushClip(Vec2(p0.x, rowTopOf(row)), Vec2(p1.x, rowTopOf(row) + rowHeight));
 		return true;
 	};
 	float smallest = rowHeight;
@@ -1010,20 +981,20 @@ void ChartEditor::DrawNotesPanel() {
 		if (rows[r] == editing) { activeRow = r; }
 	}
 	if (parallel && hovered) {
-		activeRow = (size_t)std::clamp((int)((ImGui::GetIO().MousePos.y - bandTop) / rowHeight), 0, (int)rows.size() - 1);
+		activeRow = (size_t)std::clamp((int)((ui_->Io().mouse.y - bandTop) / rowHeight), 0, (int)rows.size() - 1);
 		rowBranch_ = rows[activeRow];
 	}
 	// Alt + ホイール: マウスのある段の、重なった小節の段を縦に送る
-	if (hovered && ImGui::GetIO().KeyAlt && ImGui::GetIO().MouseWheel != 0 && scrollable(activeRow)) {
-		laneScroll_[(size_t)rows[activeRow]] = std::clamp(laneScroll(activeRow) - ImGui::GetIO().MouseWheel, 0.0f, maxScroll(activeRow));
+	if (hovered && ui_->Io().alt && ui_->Io().wheel != 0 && scrollable(activeRow)) {
+		laneScroll_[(size_t)rows[activeRow]] = std::clamp(laneScroll(activeRow) - ui_->Io().wheel, 0.0f, maxScroll(activeRow));
 	}
 	// 右の端のスクロールバー: つまんで縦に送る (つまみの外を押したら、そこがつまみの真ん中になるよう送ってから、つまむ)
 	{
-		const ImVec2 mouse = ImGui::GetIO().MousePos;
+		const Vec2 mouse = ui_->Io().mouse;
 		auto barLane = [&](size_t row) { return (mouse.y - rowTopOf(row)) / rowHeight * (float)lanesOf(row).count; }; // (バーの上の位置を、段の数で)
-		if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) { laneBarBranch_ = -1; }
+		if (!ui_->IsMouseDown(gui::MouseLeft)) { laneBarBranch_ = -1; }
 		const bool onBar = hovered && scrollable(activeRow) && mouse.x >= p1.x - LaneBarWidth && mouse.y >= rowTopOf(activeRow) && mouse.y < rowTopOf(activeRow) + rowHeight;
-		if (onBar && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+		if (onBar && ui_->IsMouseClicked(gui::MouseLeft)) {
 			const float lane = barLane(activeRow);
 			float& scroll = laneScroll_[(size_t)rows[activeRow]];
 			scroll = laneScroll(activeRow);
@@ -1034,12 +1005,12 @@ void ChartEditor::DrawNotesPanel() {
 		for (size_t r = 0; r < rows.size(); ++r) {
 			if ((int)rows[r] == laneBarBranch_ && scrollable(r)) { laneScroll_[(size_t)rows[r]] = std::clamp(barLane(r) - laneBarGrab_, 0.0f, maxScroll(r)); }
 		}
-		if (onBar || laneBarBranch_ >= 0) { ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS); }
+		if (onBar || laneBarBranch_ >= 0) { ui_->SetCursor(gui::Cursor::ResizeNS); }
 	}
 	// (重なった小節の段: マウスのある段の小節に置く・消す)
 	notesLane_ = -1;
 	if (hovered && lanesOf(activeRow).count > 1) {
-		const float lane = (ImGui::GetIO().MousePos.y - rowTopOf(activeRow)) / subHeight(activeRow) + laneScroll(activeRow);
+		const float lane = (ui_->Io().mouse.y - rowTopOf(activeRow)) / subHeight(activeRow) + laneScroll(activeRow);
 		notesLane_ = std::clamp((int)std::floor(lane), 0, lanesOf(activeRow).count - 1);
 	}
 
@@ -1054,8 +1025,8 @@ void ChartEditor::DrawNotesPanel() {
 		// 段の名前 (左上) と、書き換える分岐の段を少し明るく
 		for (size_t r = 0; r < rows.size(); ++r) {
 			const float top = bandTop + rowHeight * (float)r;
-			if (rows[r] == editing) { draw->AddRectFilled(ImVec2(p0.x, top), ImVec2(p1.x, top + rowHeight), IM_COL32(255, 255, 255, 10)); }
-			if (r > 0) { draw->AddLine(ImVec2(p0.x, top), ImVec2(p1.x, top), IM_COL32(255, 255, 255, 30)); }
+			if (rows[r] == editing) { draw->Fill(Vec2(p0.x, top), Vec2(p1.x, top + rowHeight), Rgba(255, 255, 255, 10)); }
+			if (r > 0) { draw->Line(Vec2(p0.x, top), Vec2(p1.x, top), Rgba(255, 255, 255, 30)); }
 		}
 	}
 	if (!snapMeasures_.empty()) {
@@ -1070,7 +1041,7 @@ void ChartEditor::DrawNotesPanel() {
 				// (重なった小節の段の区切り)
 				for (int l = 1; l < lanes.count; ++l) {
 					const float y = laneTop(r, l);
-					for (float x = p0.x; x < p1.x; x += 10) { draw->AddLine(ImVec2(x, y), ImVec2((std::min)(x + 5, p1.x), y), IM_COL32(255, 255, 255, 30)); }
+					for (float x = p0.x; x < p1.x; x += 10) { draw->Line(Vec2(x, y), Vec2((std::min)(x + 5, p1.x), y), Rgba(255, 255, 255, 30)); }
 				}
 			}
 			BranchType previous = BranchType::Null;
@@ -1083,14 +1054,14 @@ void ChartEditor::DrawNotesPanel() {
 				if (xHigh < p0.x || xLow > p1.x) { continue; }
 				if (m.branch != BranchType::Null) {
 					// 分岐の段の中: 段の色を薄く敷き、(1 段のときは) 始まりに段の名前を出す
-					const ImU32 branchColor = EditorDraw::BranchColor(m.branch);
-					draw->AddRectFilled(ImVec2(xLow, rowTop), ImVec2(xHigh, rowBottom), (branchColor & 0x00FFFFFF) | 0x22000000);
+					const ColorA branchColor = EditorDraw::BranchColor(m.branch);
+					draw->Fill(Vec2(xLow, rowTop), Vec2(xHigh, rowBottom), (branchColor & 0x00FFFFFF) | 0x22000000);
 					if (branchStart && !parallel) {
 						const char* name = m.branch == BranchType::Normal ? TrKey("普通 (#N)") : m.branch == BranchType::Expert ? TrKey("玄人 (#E)") : TrKey("達人 (#M)");
 						// (上の行の、小節の番号の右に。段を送れるときの切り取りの外)
-						draw->PushClipRect(p0, p1, false);
-						draw->AddText(ImVec2(x0 + ImGui::CalcTextSize(std::to_string(m.barline).c_str()).x + 8, p0.y), branchColor, lang.Tr(name).c_str());
-						draw->PopClipRect();
+						draw->PushClip(p0, p1, false);
+						draw->Text(Vec2(x0 + ui_->TextSize(std::to_string(m.barline)).x + 8, p0.y), branchColor, lang.Tr(name));
+						draw->PopClip();
 					}
 				}
 				const int lane = lanes.LaneOf(m.barline);
@@ -1103,7 +1074,7 @@ void ChartEditor::DrawNotesPanel() {
 				for (int g = step; g < ticks; g += step) {
 					const float x = view.X(m.TimeAt((double)g / ticks));
 					const bool beat = perBeat > 0 && g % perBeat == 0;
-					draw->AddLine(ImVec2(x, laneY - tick * (beat ? 1.5f : 1.0f)), ImVec2(x, laneY + tick * (beat ? 1.5f : 1.0f)), beat ? EditorDraw::BarlineColor : EditorDraw::GridColor);
+					draw->Line(Vec2(x, laneY - tick * (beat ? 1.5f : 1.0f)), Vec2(x, laneY + tick * (beat ? 1.5f : 1.0f)), beat ? EditorDraw::BarlineColor : EditorDraw::GridColor);
 				}
 				// 小節線と番号 (分岐の外の小節は、どの段にも通して 1 回。分岐の小節は、その段の中だけ。番号は書き換える分岐のもの。
 				// 重なった小節を分けているときは、その小節の段の中だけ)
@@ -1112,9 +1083,9 @@ void ChartEditor::DrawNotesPanel() {
 				const bool cursor = m.barline == cd.BarlineIndex && cd.ChartCreateMode;
 				const float lineTop = lanes.count > 1 ? laneTop(r, lane) : common ? bandTop : rowTop;
 				const float lineBottom = lanes.count > 1 ? lineTop + subHeight(r) : common ? p1.y : rowBottom;
-				draw->AddLine(ImVec2(x0, lineTop), ImVec2(x0, lineBottom), cursor ? EditorDraw::CursorBarColor : EditorDraw::BarlineColor, cursor ? 2.0f : 1.0f);
+				draw->Line(Vec2(x0, lineTop), Vec2(x0, lineBottom), cursor ? EditorDraw::CursorBarColor : EditorDraw::BarlineColor, cursor ? 2.0f : 1.0f);
 			}
-			if (clipped) { draw->PopClipRect(); }
+			if (clipped) { draw->PopClip(); }
 		}
 		// 小節の番号 (分岐の外と、書き換える分岐の小節。前の番号と重なるなら書かない。カーソルの小節はいつも)
 		float numberEnd = -FLT_MAX;
@@ -1125,8 +1096,8 @@ void ChartEditor::DrawNotesPanel() {
 			const bool cursor = m.barline == cd.BarlineIndex && cd.ChartCreateMode;
 			if (x0 + 2 < numberEnd && !cursor) { continue; }
 			const std::string number = std::to_string(m.barline);
-			draw->AddText(ImVec2(x0 + 2, p0.y), cursor ? EditorDraw::CursorBarColor : EditorDraw::DimTextColor, number.c_str());
-			numberEnd = x0 + 2 + ImGui::CalcTextSize(number.c_str()).x + 6;
+			draw->Text(Vec2(x0 + 2, p0.y), cursor ? EditorDraw::CursorBarColor : EditorDraw::DimTextColor, number);
+			numberEnd = x0 + 2 + ui_->TextSize(number).x + 6;
 		}
 	}
 	else {
@@ -1134,8 +1105,8 @@ void ChartEditor::DrawNotesPanel() {
 	}
 	for (size_t r = 0; r < rows.size(); ++r) {
 		const bool clipped = pushRowClip(r);
-		for (int l = 0; l < lanesOf(r).count; ++l) { draw->AddLine(ImVec2(p0.x, laneAt(r, l)), ImVec2(p1.x, laneAt(r, l)), IM_COL32(255, 255, 255, 40)); }
-		if (clipped) { draw->PopClipRect(); }
+		for (int l = 0; l < lanesOf(r).count; ++l) { draw->Line(Vec2(p0.x, laneAt(r, l)), Vec2(p1.x, laneAt(r, l)), Rgba(255, 255, 255, 40)); }
+		if (clipped) { draw->PopClip(); }
 	}
 	// 命令の印 (小節の番号の下。分岐の外と、書き換える分岐のもの)。
 	// 近い (6px の中の) ものは 1 つにまとめ、2 つまでならそのまま、もっと多ければ「最初の命令 +N」と出す。
@@ -1143,7 +1114,7 @@ void ChartEditor::DrawNotesPanel() {
 	const SnapMarker* hoveredFirst = nullptr;
 	size_t hoveredCount = 0;
 	{
-		const ImVec2 mouse = ImGui::GetIO().MousePos;
+		const Vec2 mouse = ui_->Io().mouse;
 		const float labelTop = p0.y + lineHeight + 2;
 		float rowEnd[2] = { -FLT_MAX, -FLT_MAX };
 		size_t i = 0;
@@ -1166,23 +1137,23 @@ void ChartEditor::DrawNotesPanel() {
 			}
 			if (count > 2) { label = first.text + " " + lang.Format("+{0}", (int)count - 1); }
 			if (view.Visible(x, 200)) {
-				draw->AddLine(ImVec2(x, labelTop), ImVec2(x, markerY - tick * 1.6f), (first.color & 0x00FFFFFF) | 0x90000000, count > 1 ? 2.0f : 1.0f);
-				const float width = ImGui::CalcTextSize(label.c_str()).x;
+				draw->Line(Vec2(x, labelTop), Vec2(x, markerY - tick * 1.6f), (first.color & 0x00FFFFFF) | 0x90000000, count > 1 ? 2.0f : 1.0f);
+				const float width = ui_->TextSize(label).x;
 				int row = -1;
 				for (int r = 0; r < 2 && row < 0; ++r) {
 					if (rowEnd[r] <= x) { row = r; }
 				}
 				if (row >= 0) {
 					rowEnd[row] = x + width + 8;
-					draw->AddText(ImVec2(x + 2, labelTop + lineHeight * (float)row), first.color, label.c_str());
+					draw->Text(Vec2(x + 2, labelTop + lineHeight * (float)row), first.color, label);
 				}
-				else { draw->AddCircleFilled(ImVec2(x, labelTop + 3), 3, first.color); } // (名前が入らない: 印だけ)
+				else { draw->Disc(Vec2(x, labelTop + 3), 3, first.color); } // (名前が入らない: 印だけ)
 				// マウス: 印の線の近く (上の段から音符の段の上まで)
 				const float labelEnd = row >= 0 ? x + width + 2 : x + 4;
 				if (hovered && mouse.y >= labelTop && mouse.y <= markerY && mouse.x >= x - 4 && mouse.x <= (std::max)(labelEnd, x + 4)) {
 					hoveredFirst = &first;
 					hoveredCount = end - i;
-					draw->AddLine(ImVec2(x, labelTop), ImVec2(x, p1.y), IM_COL32(255, 255, 255, 120), 1);
+					draw->Line(Vec2(x, labelTop), Vec2(x, p1.y), Rgba(255, 255, 255, 120), 1);
 				}
 			}
 			i = end;
@@ -1203,34 +1174,34 @@ void ChartEditor::DrawNotesPanel() {
 		}
 		else { cd.ForEachNoteList([&view](const auto& notes) { EditorDraw::Notes(notes, view); }); }
 		if (clipped) {
-			draw->PopClipRect();
+			draw->PopClip();
 			// 縦に送った位置 (右の端の細い棒)
 			const float top = rowTopOf(r), count = (float)lanesOf(r).count;
 			const float thumbTop = top + rowHeight * laneScroll(r) / count;
 			const bool held = (int)rows[r] == laneBarBranch_;
-			draw->AddRectFilled(ImVec2(p1.x - LaneBarWidth, top), ImVec2(p1.x - 1, top + rowHeight), IM_COL32(255, 255, 255, 20));
-			draw->AddRectFilled(ImVec2(p1.x - LaneBarWidth + 1, thumbTop), ImVec2(p1.x - 2, thumbTop + rowHeight * VisibleNoteLanes / count), IM_COL32(255, 255, 255, held ? 200 : 110), 3);
+			draw->Fill(Vec2(p1.x - LaneBarWidth, top), Vec2(p1.x - 1, top + rowHeight), Rgba(255, 255, 255, 20));
+			draw->Fill(Vec2(p1.x - LaneBarWidth + 1, thumbTop), Vec2(p1.x - 2, thumbTop + rowHeight * VisibleNoteLanes / count), Rgba(255, 255, 255, held ? 200 : 110), 3);
 		}
 	}
 	if (parallel) {
 		// 段の名前 (音符の上に)
 		for (size_t r = 0; r < rows.size(); ++r) {
 			const char* name = rows[r] == BranchType::Normal ? TrKey("普通 (#N)") : rows[r] == BranchType::Expert ? TrKey("玄人 (#E)") : TrKey("達人 (#M)");
-			const ImU32 color = EditorDraw::BranchColor(rows[r]);
-			draw->AddText(ImVec2(p0.x + 4, bandTop + rowHeight * (float)r + 2), rows[r] == editing ? color : (color & 0x00FFFFFF) | 0x90000000, lang.Tr(name).c_str());
+			const ColorA color = EditorDraw::BranchColor(rows[r]);
+			draw->Text(Vec2(p0.x + 4, bandTop + rowHeight * (float)r + 2), rows[r] == editing ? color : (color & 0x00FFFFFF) | 0x90000000, lang.Tr(name));
 		}
 	}
 	view.laneY = laneAt(activeRow, (std::max)(notesLane_, 0)); // (置く印・置きかけの連打は、マウスのある段に)
 	view.branch = rows[activeRow];
-	if (cd.BarlineDatas.empty() && snapMeasures_.empty()) { draw->AddText(ImVec2(p0.x + 8, view.laneY - 8), EditorDraw::DimTextColor, lang.Tr("譜面を読み込んでいません").c_str()); }
+	if (cd.BarlineDatas.empty() && snapMeasures_.empty()) { draw->Text(Vec2(p0.x + 8, view.laneY - 8), EditorDraw::DimTextColor, lang.Tr("譜面を読み込んでいません")); }
 	// 下の端: 置けない理由・置きかけの連打・使い方 (読み直している間は、使い方のまま)
 	{
-		const ImVec2 at(p0.x + 6, p1.y - lineHeight - 3);
-		if (noteCommand_ > 0 && (canEdit || reloading)) { draw->AddText(at, EditorDraw::DimTextColor, lang.Format("左クリックで {0} の命令を置く・右クリックで消す (拍子は小節の頭)", kCommandChoices[(size_t)noteCommand_].name).c_str()); }
-		else if (!canEdit && !reloading) { draw->AddText(at, IM_COL32(255, 153, 102, 255), reason.c_str()); }
-		else if (rollPending_) { draw->AddText(at, IM_COL32(255, 217, 77, 255), lang.Tr("連打のもう片方の端をクリック (右クリック・Esc でやめる)").c_str()); }
-		else if (scrollable(activeRow)) { draw->AddText(at, EditorDraw::DimTextColor, lang.Tr("左クリックで置く・右クリックで消す (連打・風船は 2 回クリックした間)。Alt + ホイール・右の端の棒で重なった小節の段を送る").c_str()); }
-		else { draw->AddText(at, EditorDraw::DimTextColor, lang.Tr("左クリックで置く・右クリックで消す (連打・風船は 2 回クリックした間)").c_str()); }
+		const Vec2 at(p0.x + 6, p1.y - lineHeight - 3);
+		if (noteCommand_ > 0 && (canEdit || reloading)) { draw->Text(at, EditorDraw::DimTextColor, lang.Format("左クリックで {0} の命令を置く・右クリックで消す (拍子は小節の頭)", kCommandChoices[(size_t)noteCommand_].name)); }
+		else if (!canEdit && !reloading) { draw->Text(at, Rgba(255, 153, 102), reason); }
+		else if (rollPending_) { draw->Text(at, Rgba(255, 217, 77), lang.Tr("連打のもう片方の端をクリック (右クリック・Esc でやめる)")); }
+		else if (scrollable(activeRow)) { draw->Text(at, EditorDraw::DimTextColor, lang.Tr("左クリックで置く・右クリックで消す (連打・風船は 2 回クリックした間)。Alt + ホイール・右の端の棒で重なった小節の段を送る")); }
+		else { draw->Text(at, EditorDraw::DimTextColor, lang.Tr("左クリックで置く・右クリックで消す (連打・風船は 2 回クリックした間)")); }
 	}
 
 	// マウスの位置に合う分割の位置と、置く音符の印
@@ -1238,31 +1209,31 @@ void ChartEditor::DrawNotesPanel() {
 	int position = 0;
 	double snapped = 0;
 	const bool snappedOk = canEdit && hovered && SnapToGrid(mouseTime, measure, position, snapped);
-	ImU32 color = IM_COL32(200, 200, 200, 255);
+	ColorA color = Rgba(200, 200, 200);
 	float radius = 6;
 	EditorDraw::NoteLook(noteType_, color, radius);
 	radius *= view.noteScale;
-	const ImU32 ghost = (color & 0x00FFFFFF) | 0x90000000;
+	const ColorA ghost = (color & 0x00FFFFFF) | 0x90000000;
 	// 連打の 1 つ目の端 (と、マウスまでの帯)
 	if (rollPending_ && canEdit) {
 		if (const ChartSourceMap::Measure* first = NotesMap().MeasureOfBarline(rollBarline_)) {
 			const float x = view.X(first->TimeAt((double)rollPosition_ / rollGrid_));
 			if (snappedOk) {
 				const float xMouse = view.X(snapped + cd.BlankTime);
-				draw->AddRectFilled(ImVec2((std::min)(x, xMouse), view.laneY - radius * 0.6f), ImVec2((std::max)(x, xMouse), view.laneY + radius * 0.6f), (color & 0x00FFFFFF) | 0x60000000);
+				draw->Fill(Vec2((std::min)(x, xMouse), view.laneY - radius * 0.6f), Vec2((std::max)(x, xMouse), view.laneY + radius * 0.6f), (color & 0x00FFFFFF) | 0x60000000);
 			}
-			draw->AddCircleFilled(ImVec2(x, view.laneY), radius, color);
-			draw->AddCircle(ImVec2(x, view.laneY), radius + 3, IM_COL32(255, 255, 255, 220), 0, 2);
+			draw->Disc(Vec2(x, view.laneY), radius, color);
+			draw->Circle(Vec2(x, view.laneY), radius + 3, Rgba(255, 255, 255, 220), 2);
 		}
 		else { rollPending_ = false; }
 	}
 	if (snappedOk && noteCommand_ > 0) {
 		// 命令を置く位置 (拍子は小節の頭)
-		const ImU32 commandColor = kCommandChoices[(size_t)noteCommand_].color;
+		const ColorA commandColor = kCommandChoices[(size_t)noteCommand_].color;
 		const float x = noteCommand_ == 2 ? view.X(measure->start) : view.X(snapped + cd.BlankTime);
-		draw->AddLine(ImVec2(x, p0.y + lineHeight), ImVec2(x, p1.y), commandColor, 2);
+		draw->Line(Vec2(x, p0.y + lineHeight), Vec2(x, p1.y), commandColor, 2);
 	}
-	else if (snappedOk) { draw->AddCircleFilled(ImVec2(view.X(snapped + cd.BlankTime), view.laneY), radius + 1, ghost); }
+	else if (snappedOk) { draw->Disc(Vec2(view.X(snapped + cd.BlankTime), view.laneY), radius + 1, ghost); }
 	else if (canEdit && hovered && noteCommand_ == 0) {
 		// 最後の小節より後ろ: 足す小節の枠 (点線) と、置く音符の印
 		int count = 0, after = 0;
@@ -1271,49 +1242,49 @@ void ChartEditor::DrawNotesPanel() {
 			const double first = start - length * (count - 1);
 			for (int k = 0; k < count; ++k) {
 				const float x0 = view.X(first + length * k), x1 = view.X(first + length * (k + 1));
-				for (float y = p0.y + lineHeight; y < p1.y; y += 8) { draw->AddLine(ImVec2(x0, y), ImVec2(x0, (std::min)(y + 4, p1.y)), IM_COL32(200, 200, 200, 120)); }
-				draw->AddRectFilled(ImVec2(x0, p0.y + lineHeight), ImVec2(x1, p1.y), IM_COL32(255, 255, 255, 12));
+				for (float y = p0.y + lineHeight; y < p1.y; y += 8) { draw->Line(Vec2(x0, y), Vec2(x0, (std::min)(y + 4, p1.y)), Rgba(200, 200, 200, 120)); }
+				draw->Fill(Vec2(x0, p0.y + lineHeight), Vec2(x1, p1.y), Rgba(255, 255, 255, 12));
 			}
 			if (!EditorDraw::IsRollStart(noteType_)) {
 				const MeasureList sequence = NotesMap().Sequence(NotesBranch());
 				const int grid = sequence.empty() ? division_ : TicksOf(*sequence.back());
-				draw->AddCircleFilled(ImVec2(view.X(start + length * after / grid), view.laneY), radius + 1, ghost);
+				draw->Disc(Vec2(view.X(start + length * after / grid), view.laneY), radius + 1, ghost);
 			}
-			ImGui::SetTooltip("%s", lang.Format("小節を {0} 個足して置く", count).c_str());
+			ui_->SetTooltip(lang.Format("小節を {0} 個足して置く", count));
 		}
 	}
 
 	const float now = view.X(cd.NowTime);
-	draw->AddLine(ImVec2(now, p0.y), ImVec2(now, p1.y), EditorDraw::PlayheadColor, 2);
-	draw->PopClipRect();
+	draw->Line(Vec2(now, p0.y), Vec2(now, p1.y), EditorDraw::PlayheadColor, 2);
+	draw->PopClip();
 
 	// 左クリック: 置く (連打・風船は 2 回)。右クリック: 消す (連打を置いている途中なら、やめる)
-	const bool rightClicked = hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 9;
+	const bool rightClicked = hovered && ui_->IsMouseReleased(gui::MouseRight) && ui_->IsMouseStill(gui::MouseRight);
 	if (parallel && hovered && (clicked || rightClicked)) { notesBranch_ = rows[activeRow]; } // (並べているときは、押した段の分岐を書き換える分岐にする)
 	if (clicked || rightClicked) { NotesClick(mouseTime, !clicked); }
 	// キー (パネルを選んでいて、欄に入力していないとき): 1〜7 で音符の種類、8・9・0 で命令 (選んでいる命令なら、その値の欄へ)、
 	// B で書き換える分岐を切り替える
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput) {
+	if (ui_->IsWindowFocused() && !ui_->Io().wantText) {
 		for (const NoteChoice& choice : kNoteChoices) {
-			if (keys_->Pressed(NoteKeyOf(choice.type))) {
+			if (keys_->Pressed(*ui_, NoteKeyOf(choice.type))) {
 				noteType_ = choice.type;
 				noteCommand_ = 0;
 				rollPending_ = false;
 			}
 		}
 		for (int i = 1; i < (int)std::size(kCommandChoices); ++i) {
-			if (keys_->Pressed(CommandKeyOf(i))) {
+			if (keys_->Pressed(*ui_, CommandKeyOf(i))) {
 				commandValueFocus_ = noteCommand_ == i;
 				noteCommand_ = i;
 				rollPending_ = false;
 			}
 		}
-		if (keys_->Pressed(EditorKey::NotesBranch) && ChartHasBranches()) {
+		if (keys_->Pressed(*ui_, EditorKey::NotesBranch) && ChartHasBranches()) {
 			notesBranch_ = (BranchType)(((int)notesBranch_ + 1) % 4); // (演奏中 → 普通 → 玄人 → 達人 → 演奏中)
 			rollPending_ = false;
 		}
 	}
-	if (rollPending_ && ImGui::IsWindowFocused() && keys_->Pressed(EditorKey::NotesCancel)) {
+	if (rollPending_ && ui_->IsWindowFocused() && keys_->Pressed(*ui_, EditorKey::NotesCancel)) {
 		rollPending_ = false;
 		SetStatus(lang.Tr("連打を置くのをやめました"));
 	}
@@ -1322,11 +1293,11 @@ void ChartEditor::DrawNotesPanel() {
 		const size_t first = (size_t)(hoveredFirst - snapMarkers_.data());
 		ShowCommandList(first, hoveredCount, editing, view.X(hoveredFirst->time) - 4, p0.y + lineHeight + 2, markerY);
 	}
-	else if (snappedOk) { ImGui::SetTooltip("%s", lang.Format("小節 {0} の {1}/{2}", measure->barline, position, TicksOf(*measure)).c_str()); }
+	else if (snappedOk) { ui_->SetTooltip(lang.Format("小節 {0} の {1}/{2}", measure->barline, position, TicksOf(*measure))); }
 	DrawCommandList();
 	rowBranch_ = BranchType::Null; // (段のマウスは、このパネルの中だけ)
 	notesLane_ = -1;
-	ImGui::End();
+	ui_->End();
 }
 
 void ChartEditor::ShowCommandList(size_t first, size_t count, BranchType branch, float x, float above, float below) {
@@ -1342,61 +1313,53 @@ void ChartEditor::ShowCommandList(size_t first, size_t count, BranchType branch,
 	list.x = x;
 	list.above = above;
 	list.below = below;
-	list.until = ImGui::GetTime() + kCommandListGrace;
+	list.until = ui_->Time() + kCommandListGrace;
 }
 
 void ChartEditor::DrawCommandList() {
 	CommandListState& list = commandList_;
-	if (ImGui::GetTime() > list.until) { list.items.clear(); }
+	if (ui_->Time() > list.until) { list.items.clear(); }
 	if (list.items.empty()) { return; }
 	// 大きさ: 行の数 (kCommandListRows まで) と一番長い行。画面に入らなければ、印の上と下の広いほうに入るだけ
-	const ImGuiStyle& style = ImGui::GetStyle();
-	const ImGuiViewport* viewport = ImGui::GetWindowViewport();
-	const ImVec2 screen0 = viewport->WorkPos;
-	const ImVec2 screen1(screen0.x + viewport->WorkSize.x, screen0.y + viewport->WorkSize.y);
-	const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
+	const gui::Metrics& style = ui_->Style();
+	const gui::Rect work = ui_->Work();
+	const float rowHeight = ui_->LineStep();
 	const std::string header = ctx_.lang.Format("{0} 秒", EditorUi::Short(list.time));
-	float contentWidth = ImGui::CalcTextSize(header.c_str()).x;
-	const float numberWidth = ImGui::CalcTextSize("00000").x + style.ItemSpacing.x;
-	for (const SnapMarker& marker : list.items) { contentWidth = (std::max)(contentWidth, numberWidth + ImGui::CalcTextSize(marker.text.c_str()).x); }
+	float contentWidth = ui_->TextSize(header).x;
+	const float numberWidth = ui_->TextSize("00000").x + style.itemSpacing.x;
+	for (const SnapMarker& marker : list.items) { contentWidth = (std::max)(contentWidth, numberWidth + ui_->TextSize(marker.text).x); }
 	const float contentHeight = (float)(list.items.size() + 1) * rowHeight;
-	const float fullHeight = (std::min)(contentHeight, (float)kCommandListRows * rowHeight) + style.WindowPadding.y * 2;
-	const float roomAbove = list.above - screen0.y, roomBelow = screen1.y - list.below;
+	const float fullHeight = (std::min)(contentHeight, (float)kCommandListRows * rowHeight) + style.windowPadding.y * 2;
+	const float roomAbove = list.above - work.min.y, roomBelow = work.max.y - list.below;
 	const bool above = roomAbove >= fullHeight || roomAbove >= roomBelow;
 	float height = (std::min)(fullHeight, (std::max)(above ? roomAbove : roomBelow, rowHeight * 3));
-	const bool tall = contentHeight + style.WindowPadding.y * 2 > height + 1;
-	const float fullWidth = contentWidth + style.WindowPadding.x * 2 + (tall ? style.ScrollbarSize : 0);
-	const float width = (std::min)(fullWidth, viewport->WorkSize.x * 0.6f);
+	const bool tall = contentHeight + style.windowPadding.y * 2 > height + 1;
+	const float fullWidth = contentWidth + style.windowPadding.x * 2 + (tall ? style.scrollbar : 0);
+	const float width = (std::min)(fullWidth, work.Width() * 0.6f);
 	const bool wide = fullWidth > width + 1;
-	if (wide) { height = (std::min)(height + style.ScrollbarSize, above ? roomAbove : roomBelow); }
-	ImGui::SetNextWindowPos(ImVec2(std::clamp(list.x, screen0.x, (std::max)(screen0.x, screen1.x - width)), above ? list.above - height : list.below));
-	ImGui::SetNextWindowSize(ImVec2(width, height));
+	if (wide) { height = (std::min)(height + style.scrollbar, above ? roomAbove : roomBelow); }
+	ui_->NextWindowPos(Vec2(std::clamp(list.x, work.min.x, (std::max)(work.min.x, work.max.x - width)), above ? list.above - height : list.below));
+	ui_->NextWindowSize(Vec2(width, height));
 	// (入りきっているときは、マウスを受け取らない: 下のパネルの邪魔をしない)
-	const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-		ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
-		(tall || wide ? 0 : ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoScrollbar) | (wide ? ImGuiWindowFlags_HorizontalScrollbar : 0);
-	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
-	if (ImGui::Begin("##commandList", nullptr, flags)) {
-		ImGuiWindow* window = ImGui::GetCurrentWindow();
-		ImGui::BringWindowToDisplayFront(window);
+	const int flags = gui::WindowNoTitle | gui::WindowNoResize | gui::WindowNoMove | gui::WindowNoSave | gui::WindowNoFocus |
+		(tall || wide ? 0 : gui::WindowNoInputs | gui::WindowNoScrollbar) | (wide ? gui::WindowHorizontalScroll : 0);
+	if (ui_->Begin("##commandList", nullptr, flags)) {
+		ui_->RaiseWindow();
 		if (list.fresh) {
 			list.fresh = false;
-			ImGui::SetScrollX(0);
-			ImGui::SetScrollY(0);
+			ui_->SetScrollX(0);
+			ui_->SetScrollY(0);
 		}
-		ImGui::TextDisabled("%s", header.c_str());
+		ui_->TextDisabled(header);
 		for (const SnapMarker& marker : list.items) {
-			ImGui::TextDisabled("%5s", marker.label.c_str());
-			ImGui::SameLine(style.WindowPadding.x + numberWidth);
-			ImGui::PushStyleColor(ImGuiCol_Text, marker.color);
-			ImGui::TextUnformatted(marker.text.c_str());
-			ImGui::PopStyleColor();
+			ui_->TextDisabled(std::format("{:>5}", marker.label));
+			ui_->SameLine(style.windowPadding.x + numberWidth);
+			ui_->TextColored(marker.color, marker.text);
 		}
 		// (マウスが一覧の中にある・スクロールバーを動かしている間は、出しておく)
-		if ((tall || wide) && (ImGui::IsWindowHovered() || ImGui::GetCurrentContext()->ActiveIdWindow == window)) { list.until = ImGui::GetTime() + kCommandListGrace; }
+		if ((tall || wide) && (ui_->IsWindowHovered() || ui_->IsWindowActive())) { list.until = ui_->Time() + kCommandListGrace; }
 	}
-	ImGui::End();
-	ImGui::PopStyleColor();
+	ui_->End();
 }
 
 } // namespace tmg

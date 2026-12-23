@@ -13,9 +13,6 @@
 
 #if TMG_EDITOR
 #include "EditorUi/ChartEditorDraw.h"
-#include <imgui.h>
-#include <imgui_internal.h>
-#include <misc/cpp/imgui_stdlib.h>
 
 namespace tmg {
 
@@ -23,18 +20,15 @@ namespace {
 
 using Group = NoteTransform::Group;
 
-constexpr ImU32 kChangedColor = IM_COL32(255, 210, 90, 255);
-constexpr ImU32 kLockedColor = IM_COL32(140, 170, 220, 255);
+constexpr ColorA kChangedColor = Rgba(255, 210, 90);
+constexpr ColorA kLockedColor = Rgba(140, 170, 220);
 constexpr char kMixed[] = "\xE2\x80\x94"; // —
 
-void Tip(const std::string& text) {
-	if (!text.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled)) { ImGui::SetTooltip("%s", text.c_str()); }
-}
-
-bool BeginProperties(const char* id) {
-	if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp)) { return false; }
-	ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-	ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+// 値の表 (左: 名前・右: 値)
+bool BeginProperties(gui::Gui& ui, std::string_view id) {
+	if (!ui.BeginTable(id, 2)) { return false; }
+	ui.TableColumn("##name", gui::ColumnStretch, 1.1f);
+	ui.TableColumn("##value", gui::ColumnStretch, 1.0f);
 	return true;
 }
 
@@ -209,13 +203,13 @@ bool ChartEditor::GroupLocked(Group group) {
 }
 
 void ChartEditor::PropertyMenu(const std::string& label, const char* id, Group group, const TransformField* field) {
-	if (!ImGui::BeginPopup(id)) { return; }
+	if (!ui_->BeginPopup(id)) { return; }
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
 	GradationEdit* grad = TransformWriter::Gradable(group) ? ActiveGradation() : nullptr;
-	ImGui::TextDisabled("%s", label.c_str());
-	ImGui::Separator();
-	if (ImGui::MenuItem(EditorUi::Label(lang.Tr("元の値に戻す"), "propReset").c_str(), nullptr, false, GroupChanged(group))) {
+	ui_->TextDisabled(label);
+	ui_->Separator();
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("元の値に戻す"), "propReset"), "", false, GroupChanged(group))) {
 		if (grad != nullptr) {
 			for (size_t k = 0; k < grad->keys.size(); ++k) {
 				if (grad->fromChart && grad->keys.size() == grad->loadedKeys.size()) { grad->keys[k].Copy(group, grad->loadedKeys[k]); }
@@ -228,14 +222,14 @@ void ChartEditor::PropertyMenu(const std::string& label, const char* id, Group g
 		TouchTransform();
 	}
 	if (NoteTransform::Persistent(group)) {
-		if (ImGui::MenuItem(EditorUi::Label(lang.Tr("後ろの音符にも"), "propCarry").c_str(), nullptr, TransformCarries(group))) {
+		if (ui_->MenuItem(EditorUi::Label(lang.Tr("後ろの音符にも"), "propCarry"), "", TransformCarries(group))) {
 			t.draft.carryFlip[(size_t)group] = !t.draft.carryFlip[(size_t)group];
 			TouchTransform();
 		}
-		Tip(lang.Tr("入れると、変えた値を後ろの音符にも続ける (元の値に戻す命令を書かない)"));
+		ui_->ItemTooltip(lang.Tr("入れると、変えた値を後ろの音符にも続ける (元の値に戻す命令を書かない)"));
 	}
 	const bool many = grad != nullptr || t.picks.size() > 1;
-	if (ImGui::MenuItem(EditorUi::Label(grad != nullptr ? lang.Tr("全部のキーにそろえる") : lang.Tr("選んだもの全部にそろえる"), "propAlign").c_str(), nullptr, false, many)) {
+	if (ui_->MenuItem(EditorUi::Label(grad != nullptr ? lang.Tr("全部のキーにそろえる") : lang.Tr("選んだもの全部にそろえる"), "propAlign"), "", false, many)) {
 		if (grad != nullptr) {
 			const NoteTransform from = grad->keys[(size_t)std::clamp(t.editKey, 0, (int)grad->keys.size() - 1)];
 			for (NoteTransform& key : grad->keys) { key.Copy(group, from); }
@@ -250,7 +244,7 @@ void ChartEditor::PropertyMenu(const std::string& label, const char* id, Group g
 		TouchTransform();
 	}
 	if (field != nullptr && grad == nullptr) {
-		if (ImGui::MenuItem(EditorUi::Label(lang.Tr("始めから終わりへ少しずつ..."), "propLerp").c_str(), nullptr, false, t.picks.size() > 1)) {
+		if (ui_->MenuItem(EditorUi::Label(lang.Tr("始めから終わりへ少しずつ..."), "propLerp"), "", false, t.picks.size() > 1)) {
 			const std::vector<TransformEntry*> picked = PickedEntries();
 			t.lerpField = *field;
 			t.lerpLabel = label;
@@ -262,70 +256,68 @@ void ChartEditor::PropertyMenu(const std::string& label, const char* id, Group g
 			t.lerpOpen = true;
 		}
 	}
-	ImGui::EndPopup();
+	ui_->EndPopup();
 }
 
 void ChartEditor::PropertyLabel(const std::string& label, const char* id, Group group, const TransformField* field, double step) {
 	TransformState& t = transform_;
 	const bool changed = field != nullptr ? FieldChanged(group, *field) : GroupChanged(group), locked = GroupLocked(group);
-	const ImVec2 at = ImGui::GetCursorScreenPos();
+	const Vec2 at = ui_->CursorPos();
 	const std::string button = std::string("##label") + id;
-	ImGui::InvisibleButton(button.c_str(), ImVec2((std::max)(ImGui::GetContentRegionAvail().x, 1.0f), ImGui::GetFrameHeight()), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+	ui_->InvisibleButton(button, Vec2((std::max)(ui_->Avail().x, 1.0f), ui_->FrameHeight()), gui::ButtonLeft | gui::ButtonRight);
 	const std::string popup = std::string("##menu") + id;
 	if (field != nullptr && !locked) {
 		// 名前をドラッグ: 値を変える (Shift で細かく)
-		if (ImGui::IsItemHovered()) { ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW); }
-		if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+		if (ui_->IsItemHovered()) { ui_->SetCursor(gui::Cursor::ResizeEW); }
+		if (ui_->IsItemActivated() && ui_->IsMouseClicked(gui::MouseLeft)) {
 			t.fieldStart = t.draft;
 			t.fieldDragValue = 0;
 		}
-		if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3)) {
-			t.fieldDragValue += ImGui::GetIO().MouseDelta.x * step * 0.1 * (ImGui::GetIO().KeyShift ? 0.1 : 1);
+		if (ui_->IsItemActive() && ui_->IsMouseDragging(gui::MouseLeft, 3)) {
+			t.fieldDragValue += ui_->Io().mouseDelta.x * step * 0.1 * (ui_->Io().shift ? 0.1 : 1);
 			// (動かし始めたときの値から変える)
 			t.draft.RestoreValues(t.fieldStart);
 			const NoteTransform* edited = EditedTransform(group);
 			if (edited != nullptr) {
 				const double start = field->Get(*edited, PrimaryEntry()).value_or(0);
-				const double unit = step * (ImGui::GetIO().KeyShift ? 0.01 : 0.1);
+				const double unit = step * (ui_->Io().shift ? 0.01 : 0.1);
 				ApplyTransformField(*field, std::round((start + t.fieldDragValue) / unit) * unit, t.settings.combine, t.fieldStart);
 			}
 		}
 	}
-	if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) { ImGui::OpenPopup(popup.c_str()); }
+	if (ui_->IsItemHovered() && ui_->IsMouseReleased(gui::MouseRight)) { ui_->OpenPopup(popup); }
 	const bool carry = changed && NoteTransform::Persistent(group) && TransformCarries(group);
-	ImGui::GetWindowDrawList()->AddText(ImVec2(at.x, at.y + ImGui::GetStyle().FramePadding.y), locked ? kLockedColor : changed ? kChangedColor : ImGui::GetColorU32(ImGuiCol_Text), (label + (carry ? " \xE2\x86\x92" : "")).c_str());
-	if (locked) { Tip(ctx_.lang.Tr("GRADATION で変わる値です (区間の始めの音符を選ぶと、キーの値を変えられます)")); }
-	else if (changed) { Tip(ctx_.lang.Tr("変えた値 (右クリックで元に戻す・後ろの音符にも・そろえる)")); }
+	ui_->Draw().Text(Vec2(at.x, at.y + ui_->Style().framePadding.y), locked ? kLockedColor : changed ? kChangedColor : EditorDraw::LabelColor, label + (carry ? " \xE2\x86\x92" : ""));
+	if (locked) { ui_->ItemTooltip(ctx_.lang.Tr("GRADATION で変わる値です (区間の始めの音符を選ぶと、キーの値を変えられます)")); }
+	else if (changed) { ui_->ItemTooltip(ctx_.lang.Tr("変えた値 (右クリックで元に戻す・後ろの音符にも・そろえる)")); }
 	PropertyMenu(label, popup.c_str(), group, field);
 }
 
 bool ChartEditor::PropertyNumber(const std::string& label, const char* id, Group group, const TransformField& field, const PropertyStyle& style) {
 	TransformField grouped = field;
 	grouped.group = group;
-	ImGui::TableNextRow();
-	ImGui::TableNextColumn();
-	ImGui::BeginDisabled(!style.enabled);
+	ui_->TableNextRow();
+	ui_->TableNextColumn();
+	ui_->BeginDisabled(!style.enabled);
 	PropertyLabel(label, id, group, style.enabled ? &grouped : nullptr, style.step);
-	ImGui::TableNextColumn();
+	ui_->TableNextColumn();
 	const bool changed = PropertyValue(id, group, grouped, style);
-	ImGui::EndDisabled();
+	ui_->EndDisabled();
 	return changed;
 }
 
 bool ChartEditor::PropertyCheck(const std::string& label, const char* id, Group group, bool NoteTransform::* member, const std::string& tip) {
-	ImGui::TableNextRow();
-	ImGui::TableNextColumn();
+	ui_->TableNextRow();
+	ui_->TableNextColumn();
 	PropertyLabel(label, id, group, nullptr, 0);
-	ImGui::TableNextColumn();
+	ui_->TableNextColumn();
 	const NoteTransform* edited = EditedTransform(group);
 	if (edited == nullptr) { return false; }
 	bool value = edited->*member;
 	bool mixed = false;
 	for (const TransformEntry* entry : PickedEntries()) { mixed = mixed || entry->desired.*member != value; }
-	ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
-	const bool pressed = ImGui::Checkbox((std::string("##") + id).c_str(), &value);
-	ImGui::PopItemFlag();
-	Tip(tip);
+	const bool pressed = ui_->Checkbox(std::string("##") + id, &value, mixed);
+	ui_->ItemTooltip(tip);
 	if (!pressed) { return false; }
 	for (TransformEntry* entry : PickedEntries()) { entry->desired.*member = value; }
 	TouchTransform();
@@ -337,15 +329,14 @@ bool ChartEditor::PropertyCheck(const std::string& label, const char* id, Group 
 // ------------------------------------------------------------
 
 void ChartEditor::DrawPropertiesPanel() {
-	DockBesideOnFirstUse(Panel::Inspector);
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Properties).c_str(), &panelOpen_[(size_t)Panel::Properties])) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Properties), &panelOpen_[(size_t)Panel::Properties])) {
+		ui_->End();
 		return;
 	}
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
 	const ChartData& cd = ctx_.session.chart;
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) { t.focusedNow = true; }
+	if (ui_->IsWindowFocused()) { t.focusedNow = true; }
 	// スクロールの位置: 譜面を読み直している間 (値を出せない・選んだ音符を探し直している) は、中身が短くなって頭に戻されるので、
 	// その前の位置を覚えておき、値を出せるようになったら戻す
 	PropertiesScroll& scroll = propertiesScroll_;
@@ -353,51 +344,49 @@ void ChartEditor::DrawPropertiesPanel() {
 	const TransformEntry* primary = loaded ? PrimaryEntry() : nullptr;
 	if (primary == nullptr && (!loaded || !t.picks.empty())) { scroll.hold = true; }
 	else if (primary != nullptr) {
-		if (scroll.hold || scroll.test >= 0) { ImGui::SetScrollY(scroll.test >= 0 ? scroll.test : scroll.y); }
+		if (scroll.hold || scroll.test >= 0) { ui_->SetScrollY(scroll.test >= 0 ? scroll.test : scroll.y); }
 		scroll.hold = false;
 		scroll.test = -1;
-		scroll.y = ImGui::GetScrollY();
+		scroll.y = ui_->ScrollY();
 	}
 	if (!loaded) {
-		ImGui::TextDisabled("%s", lang.Tr("譜面を読み込んでいません").c_str());
-		ImGui::End();
+		ui_->TextDisabled(lang.Tr("譜面を読み込んでいません"));
+		ui_->End();
 		return;
 	}
 	if (primary == nullptr) {
-		ImGui::TextWrapped("%s", lang.Tr("トランスフォームの画面で、音符か小節線を選ぶと、値が出ます。数を書けば、選んだものを全部その値にします。+0.5 (足す)・*2 (掛ける)・1~2 (始めから終わりへ少しずつ)・— + 1 (— はそれぞれの今の値) とも書けます。名前をドラッグしても変えられます。右クリックで、元に戻す・後ろの音符にも・そろえる").c_str());
-		ImGui::End();
+		ui_->TextWrapped(lang.Tr("トランスフォームの画面で、音符か小節線を選ぶと、値が出ます。数を書けば、選んだものを全部その値にします。+0.5 (足す)・*2 (掛ける)・1~2 (始めから終わりへ少しずつ)・— + 1 (— はそれぞれの今の値) とも書けます。名前をドラッグしても変えられます。右クリックで、元に戻す・後ろの音符にも・そろえる"));
+		ui_->End();
 		return;
 	}
 	const bool tmg = cd.TMGChartFlag;
 	// 選んでいるもの
 	const std::string name = lang.Format("小節 {0} の {1} 文字目", primary->key.barline, primary->key.slot + 1);
-	ImGui::TextWrapped("%s", t.picks.size() > 1 ? lang.Format("{0} 個を選んでいます (値は {1})", (int)t.picks.size(), name).c_str() : name.c_str());
+	ui_->TextWrapped(t.picks.size() > 1 ? lang.Format("{0} 個を選んでいます (値は {1})", (int)t.picks.size(), name) : name);
 	ChartSourceMap::Slot slot;
 	if (Document* doc = ChartDocument(); doc != nullptr && TransformUsable() && BaseLocator().Position(primary->key.barline, primary->key.slot, slot)) {
-		if (ImGui::SmallButton(EditorUi::Label(lang.Format("テキストの {0} 行目へ", ChartLineLabel(mapSource_, slot.line)), "jumpTransform").c_str())) { JumpToChartLine(mapSource_, slot.line); }
+		if (ui_->SmallButton(EditorUi::Label(lang.Format("テキストの {0} 行目へ", ChartLineLabel(mapSource_, slot.line)), "jumpTransform"))) { JumpToChartLine(mapSource_, slot.line); }
 	}
 	if (GradationEdit* grad = ActiveGradation()) {
 		// 動かすキー
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(lang.Tr("動かすキー").c_str());
+		ui_->AlignText();
+		ui_->Text(lang.Tr("動かすキー"));
 		const int count = (int)grad->keys.size();
 		for (int k = 0; k < count; ++k) {
 			const std::string label = (k == 0 ? lang.Tr("始め") : k == count - 1 ? lang.Tr("終わり") : std::to_string(k + 1)) + "###key" + std::to_string(k);
-			EditorDraw::SameLineIfFits(ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 12, 4);
-			ImGui::PushStyleColor(ImGuiCol_Button, k == t.editKey ? EditorDraw::AccentColor : IM_COL32(51, 51, 55, 255));
-			if (ImGui::SmallButton(label.c_str())) { t.editKey = k; }
-			if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { ScrubTo(grad->KeyTime((size_t)k) - cd.BlankTime); }
-			ImGui::PopStyleColor();
-			Tip(lang.Format("{0} 秒。ダブルクリックで、その時刻へ送る", EditorUi::Seconds(grad->KeyTime((size_t)k) - cd.BlankTime)));
+			ui_->SameLineIfFits(ui_->TextSize(label, true).x + 12, 4);
+			if (ui_->ToggleButton(label, k == t.editKey, true)) { t.editKey = k; }
+			if (ui_->IsItemHovered() && ui_->IsMouseDoubleClicked(gui::MouseLeft)) { ScrubTo(grad->KeyTime((size_t)k) - cd.BlankTime); }
+			ui_->ItemTooltip(lang.Format("{0} 秒。ダブルクリックで、その時刻へ送る", EditorUi::Seconds(grad->KeyTime((size_t)k) - cd.BlankTime)));
 		}
 	}
-	ImGui::BeginDisabled(!TransformUsable());
+	ui_->BeginDisabled(!TransformUsable());
 	const double timeUnit = TransformTimeUnit(primary->bpm);
 	PropertyStyle style;
 	DrawLerpProperties();
 
 	// ---- 動き ----
-	if (tmg && ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("判定の位置"), "hitHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("##hit")) {
+	if (tmg && ui_->CollapsingHeader(EditorUi::Label(lang.Tr("判定の位置"), "hitHeader"), true) && BeginProperties(*ui_, "##hit")) {
 		style = PropertyStyle();
 		style.step = t.settings.positionSnap > 0 ? t.settings.positionSnap : 1;
 		style.tip = lang.Tr("判定枠からの位置 (px。#JUDGEDELAY の Pos)");
@@ -409,22 +398,22 @@ void ChartEditor::DrawPropertiesPanel() {
 		style.tip = lang.Tr("見た目の上で、判定の位置に着く時刻をずらす (秒。正なら遅れる。#JUDGEDELAY の Sec)。タイムラインの帯でも変えられる");
 		if (t.settings.timeByMeasure && timeUnit > 0 && edited != nullptr) { style.tip += "\n" + lang.Format("今は 1 小節の {0} / {1}", EditorUi::Short(edited->delaySec / timeUnit), t.settings.timeDivision); }
 		PropertyNumber(lang.Tr("判定のずれ (秒)"), "delay", Group::Delay, TransformField::Of(&NoteTransform::delaySec), style);
-		ImGui::EndTable();
+		ui_->EndTable();
 	}
-	if (ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("スクロール"), "scrollHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) { DrawScrollProperties(); }
+	if (ui_->CollapsingHeader(EditorUi::Label(lang.Tr("スクロール"), "scrollHeader"), true)) { DrawScrollProperties(); }
 	DrawLookProperties(*primary);
-	if (ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("見える区間 (判定の何秒前)"), "spanHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) { DrawSpanProperties(); }
-	if (tmg && !primary->OnlyBarline() && ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("判定"), "judgeHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("##judge")) {
+	if (ui_->CollapsingHeader(EditorUi::Label(lang.Tr("見える区間 (判定の何秒前)"), "spanHeader"), true)) { DrawSpanProperties(); }
+	if (tmg && !primary->OnlyBarline() && ui_->CollapsingHeader(EditorUi::Label(lang.Tr("判定"), "judgeHeader"), true) && BeginProperties(*ui_, "##judge")) {
 		PropertyCheck(lang.Tr("ダミー (判定しない)"), "dummy", Group::Dummy, &NoteTransform::dummy, lang.Tr("判定しない・不可にならない・オートも叩かない音符にする (#DUMMYSTART 〜 #DUMMYEND)"));
-		ImGui::EndTable();
+		ui_->EndTable();
 	}
 	DrawJposProperties(*primary);
 	DrawTempoProperties(*primary);
 	DrawExtraProperties(*primary);
 	if (tmg) { DrawGradationProperties(); }
-	ImGui::EndDisabled();
+	ui_->EndDisabled();
 	DrawLerpPopup();
-	ImGui::End();
+	ui_->End();
 }
 
 void ChartEditor::DrawScrollProperties() {
@@ -433,21 +422,21 @@ void ChartEditor::DrawScrollProperties() {
 	const Localization& lang = ctx_.lang;
 	const bool tmg = ctx_.session.chart.TMGChartFlag;
 	if (ctx_.session.chart.ScrollType == SCROLLType::BMScroll) {
-		ImGui::TextDisabled("%s", lang.Tr("(#BMSCROLL の譜面は、スクロールが効きません)").c_str());
+		EditorDraw::Note(*ui_, lang.Tr("(#BMSCROLL の譜面は、スクロールが効きません)"));
 		return;
 	}
 	if (tmg) {
 		// 同じ値を両方の形で出し、書く形だけを選ぶ
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(lang.Tr("書く形").c_str());
-		ImGui::SameLine();
-		if (ImGui::RadioButton(EditorUi::Label(lang.Tr("複素数"), "propComplex").c_str(), !s.polar)) { s.polar = false; }
-		Tip(lang.Tr("#SCROLL(実部, 虚部) の形で書く (刻みも実部・虚部)"));
-		ImGui::SameLine();
-		if (ImGui::RadioButton(EditorUi::Label(lang.Tr("極座標"), "propPolar").c_str(), s.polar)) { s.polar = true; }
-		Tip(lang.Tr("#SCROLL(半径, 分割数, 角度) の形で書く (刻みも半径・角度)"));
+		ui_->AlignText();
+		ui_->Text(lang.Tr("書く形"));
+		ui_->SameLine();
+		if (ui_->RadioButton(EditorUi::Label(lang.Tr("複素数"), "propComplex"), !s.polar)) { s.polar = false; }
+		ui_->ItemTooltip(lang.Tr("#SCROLL(実部, 虚部) の形で書く (刻みも実部・虚部)"));
+		ui_->SameLine();
+		if (ui_->RadioButton(EditorUi::Label(lang.Tr("極座標"), "propPolar"), s.polar)) { s.polar = true; }
+		ui_->ItemTooltip(lang.Tr("#SCROLL(半径, 分割数, 角度) の形で書く (刻みも半径・角度)"));
 	}
-	if (!BeginProperties("##scroll")) { return; }
+	if (!BeginProperties(*ui_, "##scroll")) { return; }
 	PropertyStyle style;
 	// この時刻の位置で決める
 	const TransformEntry* primary = PrimaryEntry();
@@ -473,15 +462,15 @@ void ChartEditor::DrawScrollProperties() {
 		style.step = 1;
 		style.tip = lang.Tr("1 回転を分割数で割った角度 (譜面に書く数)");
 		PropertyNumber(lang.Tr("角度 (1 / 分割数)"), "theta", Group::Scroll, TransformField::ScrollDirection(s.polarDiv), style);
-		ImGui::TableNextRow();
-		ImGui::TableNextColumn();
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(lang.Tr("分割数").c_str());
-		ImGui::TableNextColumn();
-		ImGui::SetNextItemWidth(-FLT_MIN);
-		if (ImGui::InputDouble("##polarDiv", &s.polarDiv, 0, 0, "%.6g")) { s.polarDiv = (std::max)(s.polarDiv, 1.0); }
+		ui_->TableNextRow();
+		ui_->TableNextColumn();
+		ui_->AlignText();
+		ui_->Text(lang.Tr("分割数"));
+		ui_->TableNextColumn();
+		ui_->NextItemWidth(-FLT_MIN);
+		if (ui_->InputDouble("##polarDiv", &s.polarDiv, 0, 0, "{:.6g}")) { s.polarDiv = (std::max)(s.polarDiv, 1.0); }
 	}
-	ImGui::EndTable();
+	ui_->EndTable();
 }
 
 void ChartEditor::DrawLookProperties(const TransformEntry& primary) {
@@ -500,19 +489,18 @@ void ChartEditor::DrawLookProperties(const TransformEntry& primary) {
 		style.tip = lang.Tr("時計回りが正 (度)");
 		PropertyNumber(lang.Tr("角度 (度)"), "angle", Group::Angle, TransformField::Of(&NoteTransform::angle), style);
 		// 色と不透明度を 1 つの欄に
-		ImGui::TableNextRow();
-		ImGui::TableNextColumn();
+		ui_->TableNextRow();
+		ui_->TableNextColumn();
 		PropertyLabel(lang.Tr("色・不透明度"), "color", GroupChanged(Group::Alpha) ? Group::Alpha : Group::Color, nullptr, 0);
-		ImGui::EndTable(); // (色の欄は、幅をいっぱいに使う)
-		ImGui::SetNextItemWidth(-FLT_MIN);
+		ui_->EndTable(); // (色の欄は、幅をいっぱいに使う)
+		ui_->NextItemWidth(-FLT_MIN);
 		const NoteTransform* edited = EditedTransform(Group::Color);
 		if (edited == nullptr) { return; }
 		const bool locked = GroupLocked(Group::Color) || GroupLocked(Group::Alpha);
 		float color[4] = { (float)(edited->colorR / 255), (float)(edited->colorG / 255), (float)(edited->colorB / 255), (float)(edited->alpha / 255) };
 		const double before[] = { edited->colorR, edited->colorG, edited->colorB, edited->alpha };
-		ImGui::BeginDisabled(locked);
-		const ImGuiColorEditFlags flags = ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreviewHalf | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Uint8 | ImGuiColorEditFlags_NoLabel;
-		if (ImGui::ColorEdit4("##colorEdit", color, flags)) {
+		ui_->BeginDisabled(locked);
+		if (ui_->ColorEdit("##colorEdit", color)) {
 			constexpr double NoteTransform::* fields[] = { &NoteTransform::colorR, &NoteTransform::colorG, &NoteTransform::colorB, &NoteTransform::alpha };
 			const TransformDraft start = t.draft;
 			for (int i = 0; i < 4; ++i) {
@@ -520,8 +508,8 @@ void ChartEditor::DrawLookProperties(const TransformEntry& primary) {
 				if (value != before[i]) { ApplyTransformField(TransformField::Of(fields[i]), value, t.settings.combine == TransformCombine::Lerp ? TransformCombine::Same : t.settings.combine, start); }
 			}
 		}
-		ImGui::EndDisabled();
-		Tip(lang.Tr("255 で元の色。小さいとその色を引き、大きいとその色を足す (511 まで)。四角を押すと、色を選ぶ窓が出る"));
+		ui_->EndDisabled();
+		ui_->ItemTooltip(lang.Tr("255 で元の色。小さいとその色を引き、大きいとその色を足す (511 まで)。四角を押すと、色を選ぶ窓が出る"));
 	};
 	auto barline = [&] {
 		PropertyCheck(lang.Tr("小節線を出す"), "barlineShown", Group::BarlineShow, &NoteTransform::barlineShown, lang.Tr("#BARLINEON・#BARLINEOFF"));
@@ -532,13 +520,13 @@ void ChartEditor::DrawLookProperties(const TransformEntry& primary) {
 		style.step = 10;
 		PropertyNumber(lang.Tr("長さ (px)"), "barlineH", Group::Barline, TransformField::Of(&NoteTransform::barlineH), style);
 	};
-	if (bar && ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("小節線"), "barHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("##bar")) {
+	if (bar && ui_->CollapsingHeader(EditorUi::Label(lang.Tr("小節線"), "barHeader"), true) && BeginProperties(*ui_, "##bar")) {
 		barline();
 		if (tmg && only) { look(); }
-		else { ImGui::EndTable(); }
+		else { ui_->EndTable(); }
 	}
-	if (tmg && !only && ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("見た目"), "lookHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("##look")) { look(); }
-	if (!tmg && !bar) { ImGui::TextDisabled("%s", lang.Tr("(.tja には、判定の位置・大きさ・角度・色を書けません)").c_str()); }
+	if (tmg && !only && ui_->CollapsingHeader(EditorUi::Label(lang.Tr("見た目"), "lookHeader"), true) && BeginProperties(*ui_, "##look")) { look(); }
+	if (!tmg && !bar) { EditorDraw::Note(*ui_, lang.Tr("(.tja には、判定の位置・大きさ・角度・色を書けません)")); }
 }
 
 TransformField ChartEditor::SpanField(std::optional<double> VisibleSpan::* member) {
@@ -576,20 +564,20 @@ void ChartEditor::DrawSpanProperties() {
 	const Localization& lang = ctx_.lang;
 	const bool tmg = ctx_.session.chart.TMGChartFlag;
 	const TransformEntry* primary = PrimaryEntry();
-	if (primary == nullptr || !BeginProperties("##span")) { return; }
+	if (primary == nullptr || !BeginProperties(*ui_, "##span")) { return; }
 	const VisibleSpan span = VisibleSpan::Of(primary->desired);
 	auto row = [&](const std::string& label, const char* id, std::optional<double> VisibleSpan::* member, double initial, bool enabled, const std::string& tip) {
 		// (まとまりは SUDDEN と NOTESPAWN のどちらかが変わっていれば色を付ける)
 		const Group group = GroupChanged(Group::Spawn) ? Group::Spawn : Group::Sudden;
-		ImGui::TableNextRow();
-		ImGui::TableNextColumn();
-		ImGui::BeginDisabled(!enabled);
+		ui_->TableNextRow();
+		ui_->TableNextColumn();
+		ui_->BeginDisabled(!enabled);
 		bool on = (span.*member).has_value();
-		if (ImGui::Checkbox((std::string("##on") + id).c_str(), &on)) { SetSpan(member, on ? std::optional<double>(initial) : std::nullopt); }
-		ImGui::SameLine();
+		if (ui_->Checkbox(std::string("##on") + id, &on)) { SetSpan(member, on ? std::optional<double>(initial) : std::nullopt); }
+		ui_->SameLine();
 		const TransformField field = SpanField(member);
 		PropertyLabel(label, id, group, on ? &field : nullptr, TransformTimeUnit(primary->bpm) > 0 ? TransformTimeUnit(primary->bpm) : 0.1);
-		ImGui::TableNextColumn();
+		ui_->TableNextColumn();
 		if (on) {
 			PropertyStyle style;
 			style.digits = 6;
@@ -597,15 +585,15 @@ void ChartEditor::DrawSpanProperties() {
 			style.tip = tip;
 			PropertyValue(id, group, field, style);
 		}
-		ImGui::EndDisabled();
+		ui_->EndDisabled();
 	};
 	row(lang.Tr("出る"), "appear", &VisibleSpan::appear, 1, true, lang.Tr("判定の何秒前に出るか (入れなければ、初めから出ている)"));
 	row(lang.Tr("動き出す"), "motion", &VisibleSpan::move, 0.5, true, lang.Tr("判定の何秒前に動き出すか (それまでは、動き出す位置で止まっている。入れなければ止まらない)"));
 	row(lang.Tr("消える"), "vanish", &VisibleSpan::vanish, 0.5, tmg, lang.Tr("判定の何秒前に消えるか (負なら判定の後。入れなければ消えない)"));
-	ImGui::EndTable();
+	ui_->EndTable();
 	if (t.picks.size() > 1) {
-		ImGui::Checkbox(EditorUi::Label(lang.Tr("時刻でそろえる"), "spanByTime").c_str(), &t.settings.spanByTime);
-		Tip(lang.Tr("入れると、選んだ音符を同じ時刻に出す・消す。入れなければ、それぞれの判定から同じ秒数にする"));
+		ui_->Checkbox(EditorUi::Label(lang.Tr("時刻でそろえる"), "spanByTime"), &t.settings.spanByTime);
+		ui_->ItemTooltip(lang.Tr("入れると、選んだ音符を同じ時刻に出す・消す。入れなければ、それぞれの判定から同じ秒数にする"));
 	}
 	// 書く命令
 	std::string command;
@@ -613,14 +601,14 @@ void ChartEditor::DrawSpanProperties() {
 	if (v.suddenSpawn > 0 || v.suddenMotion > 0) { command = "#SUDDEN"; }
 	if (v.spawn) { command += (command.empty() ? "" : " + ") + std::string("#NOTESPAWN(Spawn)"); }
 	if (v.vanish) { command += (command.empty() ? "" : " + ") + std::string("#NOTESPAWN(Vanish)"); }
-	if (!command.empty()) { ImGui::TextDisabled("%s", lang.Format("(書く命令: {0})", command).c_str()); }
+	if (!command.empty()) { EditorDraw::Note(*ui_, lang.Format("(書く命令: {0})", command)); }
 }
 
 // 数の欄 (名前は別に置いたもの)
 bool ChartEditor::PropertyValue(const char* id, Group group, const TransformField& field, const PropertyStyle& style) {
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
-	ImGui::SetNextItemWidth(-FLT_MIN);
+	ui_->NextItemWidth(-FLT_MIN);
 	const NoteTransform* edited = EditedTransform(group);
 	if (edited == nullptr) { return false; }
 	const std::optional<double> value = field.Get(*edited, PrimaryEntry());
@@ -634,17 +622,17 @@ bool ChartEditor::PropertyValue(const char* id, Group group, const TransformFiel
 	}
 	const bool editing = t.fieldId == id;
 	std::string shown = editing ? t.fieldText : mixed ? kMixed : value ? NumberParse::ToTrimmed(*value, style.digits) : std::string();
-	ImGui::BeginDisabled(GroupLocked(group));
-	ImGui::PushStyleColor(ImGuiCol_Text, FieldChanged(group, field) ? kChangedColor : ImGui::GetColorU32(ImGuiCol_Text));
-	ImGui::InputText((std::string("##") + id).c_str(), &shown, ImGuiInputTextFlags_AutoSelectAll);
-	ImGui::PopStyleColor();
-	ImGui::EndDisabled();
-	const bool deactivated = ImGui::IsItemDeactivated(), edit = ImGui::IsItemDeactivatedAfterEdit();
-	if (ImGui::IsItemActive()) {
+	ui_->BeginDisabled(GroupLocked(group));
+	ui_->PushTextColor(FieldChanged(group, field) ? kChangedColor : EditorDraw::LabelColor);
+	ui_->InputText(std::string("##") + id, &shown, gui::InputSelectAll);
+	ui_->PopTextColor();
+	ui_->EndDisabled();
+	const bool deactivated = ui_->IsItemDeactivated(), edit = ui_->IsItemDeactivatedAfterEdit();
+	if (ui_->IsItemActive()) {
 		t.fieldId = id;
 		t.fieldText = shown;
 	}
-	Tip(style.tip);
+	ui_->ItemTooltip(style.tip);
 	if (!deactivated) { return false; }
 	t.fieldId.clear();
 	return edit && TypeValue(shown, group, field, style);
@@ -724,7 +712,7 @@ void ChartEditor::TypeTestValue(const std::string& name, const std::string& text
 void ChartEditor::DrawJposProperties(const TransformEntry& primary) {
 	const Localization& lang = ctx_.lang;
 	const bool tmg = ctx_.session.chart.TMGChartFlag;
-	if (!ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("判定枠を動かす"), "jposHeader").c_str(), primary.desired.jpos ? ImGuiTreeNodeFlags_DefaultOpen : 0) || !BeginProperties("##jpos")) { return; }
+	if (!ui_->CollapsingHeader(EditorUi::Label(lang.Tr("判定枠を動かす"), "jposHeader"), true) || !BeginProperties(*ui_, "##jpos")) { return; }
 	PropertyCheck(lang.Tr("この音符で動かす"), "jpos", Group::Jpos, &NoteTransform::jpos, lang.Tr("この音符の時刻から何秒かけて、判定枠をどれだけ動かすか (#JPOSSCROLL)。画面のひし形をつまんでも決められる。後ろの音符には続かない"));
 	if (primary.desired.jpos) {
 		PropertyStyle style;
@@ -741,35 +729,35 @@ void ChartEditor::DrawJposProperties(const TransformEntry& primary) {
 			PropertyCheck(lang.Tr("元の位置へ戻す"), "jposDefault", Group::Jpos, &NoteTransform::jposDefault, lang.Tr("それまでに動かした分を打ち消して、判定枠を元の位置へ戻す (Default)"));
 		}
 	}
-	ImGui::EndTable();
+	ui_->EndTable();
 }
 
 void ChartEditor::DrawGradationProperties() {
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
-	if (!ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("時刻で変わる動き (GRADATION)"), "gradationHeader").c_str(), t.activeGrad >= 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) { return; }
+	if (!ui_->CollapsingHeader(EditorUi::Label(lang.Tr("時刻で変わる動き (GRADATION)"), "gradationHeader"), true)) { return; }
 	GradationEdit* grad = ActiveGradation();
 	bool on = grad != nullptr;
-	if (ImGui::Checkbox(EditorUi::Label(lang.Tr("値を時刻で変える"), "gradation").c_str(), &on)) {
+	if (ui_->Checkbox(EditorUi::Label(lang.Tr("値を時刻で変える"), "gradation"), &on)) {
 		SetTransformGradation(on);
 		grad = ActiveGradation();
 	}
-	Tip(lang.Tr("選んだ音符 (いくつか選んだら、最初から最後まで) の値を、時刻で変える (#GRADATION)。キーを選んで、それぞれの値を決める。キーの時刻は、タイムラインの帯でも動かせる"));
+	ui_->ItemTooltip(lang.Tr("選んだ音符 (いくつか選んだら、最初から最後まで) の値を、時刻で変える (#GRADATION)。キーを選んで、それぞれの値を決める。キーの時刻は、タイムラインの帯でも動かせる"));
 	const TransformEntry* primary = PrimaryEntry();
 	if (grad == nullptr) {
 		const bool inside = primary != nullptr && std::any_of(primary->locked.begin(), primary->locked.end(), [](bool locked) { return locked; });
-		if (inside) { ImGui::TextWrapped("%s", lang.Tr("この音符は、書いてある GRADATION の区間の中です。区間の始めの音符を選ぶと、キーの値を変えられます").c_str()); }
+		if (inside) { ui_->TextWrapped(lang.Tr("この音符は、書いてある GRADATION の区間の中です。区間の始めの音符を選ぶと、キーの値を変えられます")); }
 		return;
 	}
 	if (grad->fromChart) {
-		ImGui::TextDisabled("%s", lang.Tr("(譜面に書いてあった GRADATION です)").c_str());
-		if (grad->approximate) { ImGui::TextColored(ImVec4(1, 0.7f, 0.4f, 1), "%s", lang.Tr("※ 命令ごとに値の数が違うので、キーの値を見積もりました (適用すると、どの命令も同じ数の値になります)").c_str()); }
+		EditorDraw::Note(*ui_, lang.Tr("(譜面に書いてあった GRADATION です)"));
+		if (grad->approximate) { EditorDraw::Note(*ui_, lang.Tr("※ 命令ごとに値の数が違うので、キーの値を見積もりました (適用すると、どの命令も同じ数の値になります)"), Rgba(255, 178, 102)); }
 	}
 	// 区間
-	ImGui::TextDisabled("%s", lang.Format("区間: 小節 {0} の {1} 文字目 〜 小節 {2} の {3} 文字目", grad->first.barline, grad->first.slot + 1, grad->last.barline, grad->last.slot + 1).c_str());
+	EditorDraw::Note(*ui_, lang.Format("区間: 小節 {0} の {1} 文字目 〜 小節 {2} の {3} 文字目", grad->first.barline, grad->first.slot + 1, grad->last.barline, grad->last.slot + 1));
 	const std::vector<TransformEntry*> picked = PickedEntries();
 	if (picked.size() > 1 && picked.back()->key != grad->last) {
-		if (ImGui::SmallButton(EditorUi::Label(lang.Tr("終わりを、選んだ音符までにする"), "gradRange").c_str())) {
+		if (ui_->SmallButton(EditorUi::Label(lang.Tr("終わりを、選んだ音符までにする"), "gradRange"))) {
 			grad->last = picked.back()->key;
 			grad->lastNote = picked.back()->note;
 			TouchTransform();
@@ -777,14 +765,14 @@ void ChartEditor::DrawGradationProperties() {
 	}
 	GradationSetting& g = grad->setting;
 	const double unit = TransformTimeUnit(grad->bpm);
-	if (BeginProperties("##grad")) {
-		auto name = [](const std::string& text) {
-			ImGui::TableNextRow();
-			ImGui::TableNextColumn();
-			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted(text.c_str());
-			ImGui::TableNextColumn();
-			ImGui::SetNextItemWidth(-FLT_MIN);
+	if (BeginProperties(*ui_, "##grad")) {
+		auto name = [this](const std::string& text) {
+			ui_->TableNextRow();
+			ui_->TableNextColumn();
+			ui_->AlignText();
+			ui_->Text(text);
+			ui_->TableNextColumn();
+			ui_->NextItemWidth(-FLT_MIN);
 		};
 		// 進み方・曲線 (区間ごとに決めるなら、動かすキーから次のキーまでのもの)
 		const int segments = (int)grad->keys.size() - 1;
@@ -795,9 +783,9 @@ void ChartEditor::DrawGradationProperties() {
 		int mode = (int)ease.mode, curve = (int)ease.curve;
 		auto easeName = [&](const std::string& text) { return each ? lang.Format("{0} ({1}〜{2})", text, segment + 1, segment + 2) : text; };
 		name(easeName(lang.Tr("進み方")));
-		bool easeChanged = ImGui::Combo("##gradMode", &mode, GradationSetting::ModeNames, (int)std::size(GradationSetting::ModeNames));
+		bool easeChanged = ui_->Combo("##gradMode", &mode, GradationSetting::ModeNames);
 		name(easeName(lang.Tr("曲線")));
-		easeChanged |= ImGui::Combo("##gradCurve", &curve, GradationSetting::CurveNames, (int)std::size(GradationSetting::CurveNames));
+		easeChanged |= ui_->Combo("##gradCurve", &curve, GradationSetting::CurveNames);
 		if (easeChanged) {
 			g.SetEase((size_t)segment, GradationEase{ (EaseMode)mode, (EaseCurve)curve });
 			TouchTransform();
@@ -805,23 +793,23 @@ void ChartEditor::DrawGradationProperties() {
 		if (segments > 1 || each) {
 			name(lang.Tr("区間ごとに決める"));
 			bool on = each;
-			if (ImGui::Checkbox("##gradEach", &on)) {
+			if (ui_->Checkbox("##gradEach", &on)) {
 				g.SetEach(on, (size_t)segments, (size_t)segment);
 				TouchTransform();
 			}
-			Tip(lang.Tr("進み方・曲線を、キーとキーの間ごとに決める (#GRADATION(Set, In~Out, …))。動かすキーから次のキーまでのものを、上の欄で選ぶ"));
+			ui_->ItemTooltip(lang.Tr("進み方・曲線を、キーとキーの間ごとに決める (#GRADATION(Set, In~Out, …))。動かすキーから次のキーまでのものを、上の欄で選ぶ"));
 		}
 		name(lang.Tr("始める (判定の何秒前)"));
-		if (ImGui::InputDouble("##gradOffset", &g.offsetSec, unit > 0 ? unit : 0.1, 1, "%.4f")) { TouchTransform(); }
-		Tip(lang.Tr("最初の音符の判定の、この秒数だけ前から変わり始める"));
+		if (ui_->InputDouble("##gradOffset", &g.offsetSec, unit > 0 ? unit : 0.1, 1, "{:.4f}")) { TouchTransform(); }
+		ui_->ItemTooltip(lang.Tr("最初の音符の判定の、この秒数だけ前から変わり始める"));
 		name(lang.Tr("掛ける秒数"));
-		if (ImGui::InputDouble("##gradTime", &g.motionSec, unit > 0 ? unit : 0.1, 1, "%.4f")) {
+		if (ui_->InputDouble("##gradTime", &g.motionSec, unit > 0 ? unit : 0.1, 1, "{:.4f}")) {
 			g.motionSec = (std::max)(g.motionSec, 0.001);
 			TouchTransform();
 		}
 		if (t.settings.polar) {
 			name(lang.Tr("回る数 (反時計回り)"));
-			if (ImGui::InputInt("##gradTurns", &g.polarTurns, 1, 1)) { TouchTransform(); }
+			if (ui_->InputInt("##gradTurns", &g.polarTurns, 1, 1)) { TouchTransform(); }
 		}
 		// キー
 		const int count = (int)grad->keys.size();
@@ -829,58 +817,58 @@ void ChartEditor::DrawGradationProperties() {
 		name(lang.Format("キー {0} の時刻 (%)", t.editKey + 1));
 		if (g.times.size() != grad->keys.size()) { g.SpreadTimes(grad->keys.size()); }
 		double percent = g.times[(size_t)t.editKey] * 100;
-		ImGui::BeginDisabled(t.editKey == 0 || t.editKey == count - 1);
-		if (ImGui::InputDouble("##gradKeyTime", &percent, 1, 10, "%.3f")) {
+		ui_->BeginDisabled(t.editKey == 0 || t.editKey == count - 1);
+		if (ui_->InputDouble("##gradKeyTime", &percent, 1, 10, "{:.3f}")) {
 			g.times[(size_t)t.editKey] = std::clamp(percent / 100, g.times[(size_t)t.editKey - 1], g.times[(size_t)t.editKey + 1]);
 			TouchTransform();
 		}
-		ImGui::EndDisabled();
-		Tip(lang.Tr("掛ける秒数の中の、このキーの時刻 (等しい間隔でなければ、#GRADATION(Set, …) の 6 つ目に書く)。タイムラインの帯のひし形をドラッグしても動かせる"));
-		ImGui::EndTable();
+		ui_->EndDisabled();
+		ui_->ItemTooltip(lang.Tr("掛ける秒数の中の、このキーの時刻 (等しい間隔でなければ、#GRADATION(Set, …) の 6 つ目に書く)。タイムラインの帯のひし形をドラッグしても動かせる"));
+		ui_->EndTable();
 	}
-	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("キーを足す"), "addKey").c_str())) { AddGradationKey(*grad, -1); }
-	Tip(lang.Tr("選んでいるキーの後ろに、キーを足す (値は、その時刻の値)"));
-	ImGui::SameLine();
-	ImGui::BeginDisabled(t.editKey == 0 || t.editKey == (int)grad->keys.size() - 1);
-	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("このキーを消す"), "removeKey").c_str())) { RemoveGradationKey(*grad, t.editKey); }
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	ImGui::BeginDisabled(g.EvenTimes());
-	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("等しい間隔に"), "evenKeys").c_str())) {
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("キーを足す"), "addKey"))) { AddGradationKey(*grad, -1); }
+	ui_->ItemTooltip(lang.Tr("選んでいるキーの後ろに、キーを足す (値は、その時刻の値)"));
+	ui_->SameLine();
+	ui_->BeginDisabled(t.editKey == 0 || t.editKey == (int)grad->keys.size() - 1);
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("このキーを消す"), "removeKey"))) { RemoveGradationKey(*grad, t.editKey); }
+	ui_->EndDisabled();
+	ui_->SameLine();
+	ui_->BeginDisabled(g.EvenTimes());
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("等しい間隔に"), "evenKeys"))) {
 		g.SpreadTimes(grad->keys.size());
 		TouchTransform();
 	}
-	ImGui::EndDisabled();
+	ui_->EndDisabled();
 	// 値の変わり方のグラフ
-	ImGui::SetNextItemWidth(-FLT_MIN);
+	ui_->NextItemWidth(-FLT_MIN);
 	const int shown = ShownGradField(*grad);
-	if (ImGui::BeginCombo("##gradField", lang.Tr(GradFieldLabel(shown)).c_str())) {
+	if (ui_->BeginCombo("##gradField", lang.Tr(GradFieldLabel(shown)))) {
 		for (int i = 0; i < GradFieldCount(); ++i) {
-			if (ImGui::Selectable((lang.Tr(GradFieldLabel(i)) + "###gradField" + std::to_string(i)).c_str(), i == shown)) { t.gradField = i; }
+			if (ui_->Selectable(lang.Tr(GradFieldLabel(i)) + "###gradField" + std::to_string(i), i == shown)) { t.gradField = i; }
 		}
-		ImGui::EndCombo();
+		ui_->EndCombo();
 	}
-	const float width = (std::max)(ImGui::GetContentRegionAvail().x, 40.0f), height = ImGui::GetFontSize() * 7;
-	const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1(p0.x + width, p0.y + height);
-	ImGui::InvisibleButton("##gradGraph", ImVec2(width, height));
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(p0, p1, EditorDraw::Background);
+	const float width = (std::max)(ui_->Avail().x, 40.0f), height = ui_->FontSize() * 7;
+	const Vec2 p0 = ui_->CursorPos(), p1(p0.x + width, p0.y + height);
+	ui_->InvisibleButton("##gradGraph", Vec2(width, height));
+	gui::DrawList* draw = &ui_->Draw();
+	draw->Fill(p0, p1, EditorDraw::Background);
 	const double start = grad->KeyTime(0), end = grad->KeyTime(grad->keys.size() - 1);
 	DrawGradationCurve(*grad, shown, p0, p1, start, end);
 	const double now = ctx_.session.chart.NowTime;
 	if (end > start && now >= start && now <= end) {
 		const float x = p0.x + (float)((now - start) / (end - start)) * width;
-		draw->AddLine(ImVec2(x, p0.y), ImVec2(x, p1.y), EditorDraw::PlayheadColor);
+		draw->Line(Vec2(x, p0.y), Vec2(x, p1.y), EditorDraw::PlayheadColor);
 	}
-	if (ImGui::IsItemHovered() && end > start) {
-		const double at = start + (ImGui::GetIO().MousePos.x - p0.x) / width * (end - start);
-		ImGui::SetTooltip("%s", lang.Format("{0} 秒: {1}", EditorUi::Seconds(at - ctx_.session.chart.BlankTime), NumberParse::ToTrimmed(GradFieldValue(shown, grad->ValueAt(at)), 4)).c_str());
+	if (ui_->IsItemHovered() && end > start) {
+		const double at = start + (ui_->Io().mouse.x - p0.x) / width * (end - start);
+		ui_->SetTooltip(lang.Format("{0} 秒: {1}", EditorUi::Seconds(at - ctx_.session.chart.BlankTime), NumberParse::ToTrimmed(GradFieldValue(shown, grad->ValueAt(at)), 4)));
 	}
 }
 
 // GRADATION の値の線 (p0〜p1 に、時刻 start〜end の分を描く) とキー
-void ChartEditor::DrawGradationCurve(const GradationEdit& grad, int field, const ImVec2& p0, const ImVec2& p1, double start, double end) const {
-	ImDrawList* draw = ImGui::GetWindowDrawList();
+void ChartEditor::DrawGradationCurve(const GradationEdit& grad, int field, const Vec2& p0, const Vec2& p1, double start, double end) const {
+	gui::DrawList* draw = &ui_->Draw();
 	if (end <= start || grad.keys.empty()) { return; }
 	// 値の範囲 (はみ出す曲線もあるので、細かく見て決める)
 	constexpr int kSamples = 120;
@@ -897,12 +885,12 @@ void ChartEditor::DrawGradationCurve(const GradationEdit& grad, int field, const
 	}
 	const float pad = 6;
 	auto y = [&](double value) { return p1.y - pad - (float)((value - low) / (high - low)) * (p1.y - p0.y - pad * 2); };
-	std::vector<ImVec2> points;
+	std::vector<Vec2> points;
 	for (int i = 0; i <= kSamples; ++i) { points.emplace_back(p0.x + (p1.x - p0.x) * (float)i / kSamples, y(values[(size_t)i])); }
-	draw->AddPolyline(points.data(), (int)points.size(), IM_COL32(120, 220, 220, 230), 0, 1.5f);
+	draw->Polyline(points, Rgba(120, 220, 220, 230), 1.5f);
 	for (size_t k = 0; k < grad.keys.size(); ++k) {
 		const float x = p0.x + (float)((grad.KeyTime(k) - start) / (end - start)) * (p1.x - p0.x);
-		draw->AddCircleFilled(ImVec2(x, y(GradFieldValue(field, grad.keys[k]))), 3.5f, (int)k == transform_.editKey ? IM_COL32(255, 210, 60, 255) : IM_COL32(255, 255, 255, 220));
+		draw->Disc(Vec2(x, y(GradFieldValue(field, grad.keys[k]))), 3.5f, (int)k == transform_.editKey ? Rgba(255, 210, 60) : Rgba(255, 255, 255, 220));
 	}
 }
 
@@ -944,7 +932,7 @@ void ChartEditor::DrawTempoProperties(const TransformEntry& primary) {
 	const Localization& lang = ctx_.lang;
 	const bool tmg = ctx_.session.chart.TMGChartFlag;
 	const bool changed = GroupChanged(Group::Bpm) || GroupChanged(Group::HiSpeed) || GroupChanged(Group::Measure);
-	if (!ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("BPM・拍子"), "tempoHeader").c_str(), changed ? ImGuiTreeNodeFlags_DefaultOpen : 0) || !BeginProperties("##tempo")) { return; }
+	if (!ui_->CollapsingHeader(EditorUi::Label(lang.Tr("BPM・拍子"), "tempoHeader"), true) || !BeginProperties(*ui_, "##tempo")) { return; }
 	PropertyStyle style;
 	style.digits = 6;
 	style.enabled = ctx_.config.ConstantBPM == 0;
@@ -960,7 +948,7 @@ void ChartEditor::DrawTempoProperties(const TransformEntry& primary) {
 	style.step = 0.25;
 	style.tip = lang.Tr("#MEASURE (4/4 なら 1、3/4 なら 0.75。3/4 とも書ける。小節の頭の音符・小節線だけ)");
 	PropertyNumber(lang.Tr("拍子"), "measure", Group::Measure, TransformField::Measure(), style);
-	ImGui::EndTable();
+	ui_->EndTable();
 }
 
 namespace {
@@ -1040,90 +1028,88 @@ void ChartEditor::DrawLerpProperties() {
 	const std::vector<TransformEntry*> picked = PickedEntries();
 	// (1 つだけ選んでいるときは、変える相手が無いので出さない)
 	if (picked.size() < 2 && ActiveGradation() == nullptr) { return; }
-	ImGui::SetNextItemOpen(s.lerpOpen);
-	if (const bool open = ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("命令を少しずつ変える (Lerp)"), "lerpHeader").c_str()); open != s.lerpOpen) {
+	ui_->NextItemOpen(s.lerpOpen);
+	if (const bool open = ui_->CollapsingHeader(EditorUi::Label(lang.Tr("命令を少しずつ変える (Lerp)"), "lerpHeader")); open != s.lerpOpen) {
 		s.lerpOpen = open;
-		ImGui::MarkIniSettingsDirty();
+		ui_->MarkDirty();
 	}
 	if (!s.lerpOpen) { return; }
 	// (選び直したら、進み方を変えても、前に選んでいたものは変え直さない)
 	if (t.lerpPicks != t.picks) { t.lerpApplied = false; }
-	ImGui::SetNextItemWidth(-FLT_MIN);
-	if (ImGui::BeginCombo("##lerpTemplate", lang.Tr("命令を入れる...").c_str())) {
+	ui_->NextItemWidth(-FLT_MIN);
+	if (ui_->BeginCombo("##lerpTemplate", lang.Tr("命令を入れる..."))) {
 		for (int i = 0; i < (int)std::size(kLerpTemplates); ++i) {
 			if (kLerpTemplates[i].tmg && !tmg) { continue; }
-			if (ImGui::Selectable((lang.Tr(kLerpTemplates[i].label) + "###lerpTemplate" + std::to_string(i)).c_str())) { InsertLerpTemplate(i); }
+			if (ui_->Selectable(lang.Tr(kLerpTemplates[i].label) + "###lerpTemplate" + std::to_string(i))) { InsertLerpTemplate(i); }
 		}
-		ImGui::EndCombo();
+		ui_->EndCombo();
 	}
-	Tip(lang.Tr("選んだ始めの音符と、選んだものの次の音符の今の値で、命令を入れる。値を書き換えて「変える」を押す"));
-	const bool typed = ImGui::InputTextMultiline("##lerpText", &t.lerpText, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4 + ImGui::GetStyle().FramePadding.y * 2));
+	ui_->ItemTooltip(lang.Tr("選んだ始めの音符と、選んだものの次の音符の今の値で、命令を入れる。値を書き換えて「変える」を押す"));
+	const bool typed = ui_->InputTextMultiline("##lerpText", &t.lerpText, Vec2(-FLT_MIN, ui_->LineHeight() * 4 + ui_->Style().framePadding.y * 2));
 	if (typed) { t.lerpApplied = false; }
-	Tip(lang.Tr("1 行に 1 つの命令 (どの命令でもよい)。変えたい値を 1~2 (1~3~2 のように並べてもよい) と書くと、選んだ音符の始めから終わりへ少しずつ変える (終わりの値になるのは、選んだものの次の音符の時刻)"));
+	ui_->ItemTooltip(lang.Tr("1 行に 1 つの命令 (どの命令でもよい)。変えたい値を 1~2 (1~3~2 のように並べてもよい) と書くと、選んだ音符の始めから終わりへ少しずつ変える (終わりの値になるのは、選んだものの次の音符の時刻)"));
 	bool again = false;
-	ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
-	again |= ImGui::Combo("##lerpTextMode", &s.lerpMode, GradationSetting::ModeNames, (int)std::size(GradationSetting::ModeNames));
-	ImGui::SameLine(0, 4);
-	ImGui::SetNextItemWidth(-FLT_MIN);
-	again |= ImGui::Combo("##lerpTextCurve", &s.lerpCurve, GradationSetting::CurveNames, (int)std::size(GradationSetting::CurveNames));
-	again |= ImGui::Checkbox(EditorUi::Label(lang.Tr("時刻で割り振る"), "lerpTextTime").c_str(), &s.lerpByTime);
-	Tip(lang.Tr("音符の時刻に合わせて、始めから終わりまでの値を割り振る (入れなければ、順番で等しく)"));
+	ui_->NextItemWidth(ui_->Avail().x * 0.45f);
+	again |= ui_->Combo("##lerpTextMode", &s.lerpMode, GradationSetting::ModeNames);
+	ui_->SameLine(0, 4);
+	ui_->NextItemWidth(-FLT_MIN);
+	again |= ui_->Combo("##lerpTextCurve", &s.lerpCurve, GradationSetting::CurveNames);
+	again |= ui_->Checkbox(EditorUi::Label(lang.Tr("時刻で割り振る"), "lerpTextTime"), &s.lerpByTime);
+	ui_->ItemTooltip(lang.Tr("音符の時刻に合わせて、始めから終わりまでの値を割り振る (入れなければ、順番で等しく)"));
 	again |= DrawLerpEndCheck("lerpTextEnd");
-	if (again) { ImGui::MarkIniSettingsDirty(); }
+	if (again) { ui_->MarkDirty(); }
 	// 曲線と、選んだ音符の割合
-	const float width = (std::max)(ImGui::GetContentRegionAvail().x, 40.0f), height = ImGui::GetFontSize() * 4;
-	const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1(p0.x + width, p0.y + height);
-	ImGui::Dummy(ImVec2(width, height));
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	draw->AddRectFilled(p0, p1, EditorDraw::Background);
+	const float width = (std::max)(ui_->Avail().x, 40.0f), height = ui_->FontSize() * 4;
+	const Vec2 p0 = ui_->CursorPos(), p1(p0.x + width, p0.y + height);
+	ui_->Dummy(Vec2(width, height));
+	gui::DrawList* draw = &ui_->Draw();
+	draw->Fill(p0, p1, EditorDraw::Background);
 	auto at = [&](double rate) {
 		const double eased = rate <= 0 ? 0 : rate >= 1 ? 1 : Easing::Rate(rate, (EaseMode)s.lerpMode, (EaseCurve)s.lerpCurve);
-		return ImVec2(p0.x + 6 + (float)rate * (width - 12), p1.y - 8 - (float)eased * (height - 16));
+		return Vec2(p0.x + 6 + (float)rate * (width - 12), p1.y - 8 - (float)eased * (height - 16));
 	};
-	draw->PushClipRect(p0, p1, true);
-	std::vector<ImVec2> points;
+	draw->PushClip(p0, p1);
+	std::vector<Vec2> points;
 	for (int i = 0; i <= 60; ++i) { points.push_back(at(i / 60.0)); }
-	draw->AddPolyline(points.data(), (int)points.size(), IM_COL32(120, 220, 220, 230), 0, 1.5f);
+	draw->Polyline(points, Rgba(120, 220, 220, 230), 1.5f);
 	if (ActiveGradation() == nullptr && picked.size() > 1) {
-		for (const double rate : TransformRates(picked)) { draw->AddCircleFilled(at(rate), 3, IM_COL32(255, 210, 90, 255)); }
+		for (const double rate : TransformRates(picked)) { draw->Disc(at(rate), 3, Rgba(255, 210, 90)); }
 		// (選んだものの次。終わりの値も書くなら塗る)
-		if (s.lerpEnd && TransformAfter(picked)) { draw->AddCircleFilled(at(1), 3, IM_COL32(120, 220, 120, 255)); }
-		else { draw->AddCircle(at(1), 3, IM_COL32(255, 210, 90, 160)); }
+		if (s.lerpEnd && TransformAfter(picked)) { draw->Disc(at(1), 3, Rgba(120, 220, 120)); }
+		else { draw->Circle(at(1), 3, Rgba(255, 210, 90, 160)); }
 	}
-	draw->PopClipRect();
-	ImGui::BeginDisabled(Text::Trim(t.lerpText).empty());
-	const bool pressed = ImGui::Button(EditorUi::Label(lang.Tr("変える"), "lerpTextApply").c_str());
-	ImGui::EndDisabled();
-	Tip(lang.Tr("選んだ音符の値を変える (まだ書かない。変えた後に進み方・曲線を変えると、変え直す)"));
+	draw->PopClip();
+	ui_->BeginDisabled(Text::Trim(t.lerpText).empty());
+	const bool pressed = ui_->Button(EditorUi::Label(lang.Tr("変える"), "lerpTextApply"));
+	ui_->EndDisabled();
+	ui_->ItemTooltip(lang.Tr("選んだ音符の値を変える (まだ書かない。変えた後に進み方・曲線を変えると、変え直す)"));
 	if (pressed || (again && t.lerpApplied)) {
 		t.lerpApplied = ApplyLerpText();
 		t.lerpPicks = t.picks;
 	}
-	ImGui::SameLine();
-	if (ImGui::Button(EditorUi::Label(lang.Tr("消す"), "lerpTextClear").c_str())) {
+	ui_->SameLine();
+	if (ui_->Button(EditorUi::Label(lang.Tr("消す"), "lerpTextClear"))) {
 		t.lerpText.clear();
 		t.lerpError.clear();
 		t.lerpApplied = false;
 	}
 	if (!t.lerpError.empty()) {
-		ImGui::PushTextWrapPos(0);
-		ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", t.lerpError.c_str());
-		ImGui::PopTextWrapPos();
+		EditorDraw::Note(*ui_, t.lerpError, Rgba(255, 153, 102));
 	}
 }
 
 // 音符に足す命令 (値として持っていないもの)
 void ChartEditor::DrawExtraProperties(const TransformEntry& primary) {
 	const Localization& lang = ctx_.lang;
-	if (primary.extra.empty() || !ImGui::CollapsingHeader(EditorUi::Label(lang.Tr("足す命令 (元には戻さない)"), "extraHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) { return; }
+	if (primary.extra.empty() || !ui_->CollapsingHeader(EditorUi::Label(lang.Tr("足す命令 (元には戻さない)"), "extraHeader"), true)) { return; }
 	std::string removed;
 	for (const std::string& line : primary.extra) {
-		ImGui::PushID(line.c_str());
-		if (ImGui::SmallButton("x")) { removed = NoteEditing::CommandNameOf(line); }
-		Tip(lang.Tr("選んだ音符から、この命令を取り除く"));
-		ImGui::PopID();
-		ImGui::SameLine();
-		ImGui::TextUnformatted(line.c_str());
+		ui_->PushID(line);
+		if (ui_->SmallButton("x")) { removed = NoteEditing::CommandNameOf(line); }
+		ui_->ItemTooltip(lang.Tr("選んだ音符から、この命令を取り除く"));
+		ui_->PopID();
+		ui_->SameLine();
+		ui_->Text(line);
 	}
 	if (removed.empty()) { return; }
 	for (TransformEntry* entry : PickedEntries()) {
@@ -1135,9 +1121,9 @@ void ChartEditor::DrawExtraProperties(const TransformEntry& primary) {
 // 終わりの値も書くか (変えたら true)
 bool ChartEditor::DrawLerpEndCheck(const char* id) {
 	const Localization& lang = ctx_.lang;
-	const bool changed = ImGui::Checkbox(EditorUi::Label(lang.Tr("次の音符に、終わりの値も書く"), id).c_str(), &transform_.settings.lerpEnd);
-	if (changed) { ImGui::MarkIniSettingsDirty(); }
-	Tip(lang.Tr("選んだものの次の音符の前に、終わりの値の命令を書く (入れなければ、次の音符は変えない。次の音符が無ければ書かない)"));
+	const bool changed = ui_->Checkbox(EditorUi::Label(lang.Tr("次の音符に、終わりの値も書く"), id), &transform_.settings.lerpEnd);
+	if (changed) { ui_->MarkDirty(); }
+	ui_->ItemTooltip(lang.Tr("選んだものの次の音符の前に、終わりの値の命令を書く (入れなければ、次の音符は変えない。次の音符が無ければ書かない)"));
 	return changed;
 }
 
@@ -1146,23 +1132,23 @@ void ChartEditor::DrawLerpPopup() {
 	TransformSettings& s = t.settings;
 	const Localization& lang = ctx_.lang;
 	if (t.lerpOpen) {
-		ImGui::OpenPopup("##lerp");
+		ui_->OpenPopup("##lerp");
 		t.lerpOpen = false;
 	}
-	if (!ImGui::BeginPopup("##lerp")) { return; }
-	ImGui::TextUnformatted(lang.Format("{0}: 始めから終わりへ少しずつ", t.lerpLabel).c_str());
-	ImGui::InputDouble(EditorUi::Label(lang.Tr("始めの値"), "lerpFrom").c_str(), &t.lerpFrom, 0, 0, "%.6g");
-	ImGui::InputDouble(EditorUi::Label(lang.Tr("終わりの値"), "lerpTo").c_str(), &t.lerpTo, 0, 0, "%.6g");
-	Tip(lang.Tr("選んだものの次の音符の時刻での値 (選んだ音符は、その手前まで)"));
-	ImGui::Combo(EditorUi::Label(lang.Tr("進み方"), "lerpMode").c_str(), &s.lerpMode, GradationSetting::ModeNames, (int)std::size(GradationSetting::ModeNames));
-	ImGui::Combo(EditorUi::Label(lang.Tr("曲線"), "lerpCurve").c_str(), &s.lerpCurve, GradationSetting::CurveNames, (int)std::size(GradationSetting::CurveNames));
-	ImGui::Checkbox(EditorUi::Label(lang.Tr("時刻で割り振る"), "lerpByTime").c_str(), &s.lerpByTime);
+	if (!ui_->BeginPopup("##lerp")) { return; }
+	ui_->Text(lang.Format("{0}: 始めから終わりへ少しずつ", t.lerpLabel));
+	ui_->InputDouble(EditorUi::Label(lang.Tr("始めの値"), "lerpFrom"), &t.lerpFrom, 0, 0, "{:.6g}");
+	ui_->InputDouble(EditorUi::Label(lang.Tr("終わりの値"), "lerpTo"), &t.lerpTo, 0, 0, "{:.6g}");
+	ui_->ItemTooltip(lang.Tr("選んだものの次の音符の時刻での値 (選んだ音符は、その手前まで)"));
+	ui_->Combo(EditorUi::Label(lang.Tr("進み方"), "lerpMode"), &s.lerpMode, GradationSetting::ModeNames);
+	ui_->Combo(EditorUi::Label(lang.Tr("曲線"), "lerpCurve"), &s.lerpCurve, GradationSetting::CurveNames);
+	ui_->Checkbox(EditorUi::Label(lang.Tr("時刻で割り振る"), "lerpByTime"), &s.lerpByTime);
 	DrawLerpEndCheck("lerpEnd");
-	if (ImGui::Button(EditorUi::Label(lang.Tr("変える"), "lerpApply").c_str())) {
+	if (ui_->Button(EditorUi::Label(lang.Tr("変える"), "lerpApply"))) {
 		LerpTransformField(t.lerpField, t.lerpFrom, t.lerpTo);
-		ImGui::CloseCurrentPopup();
+		ui_->ClosePopup();
 	}
-	ImGui::EndPopup();
+	ui_->EndPopup();
 }
 
 // ------------------------------------------------------------
@@ -1195,78 +1181,75 @@ void ChartEditor::DrawNearbyList(float height) {
 	int noteCount = 0;
 	cd.ForEachNoteList([&](const auto& notes) { noteCount = (int)notes.size(); });
 	std::erase_if(items, [noteCount](const NearbyQuery::Item& item) { return item.note < 0 || item.note >= noteCount; });
-	ImGui::AlignTextToFramePadding();
-	ImGui::TextUnformatted((nearbyQuery_.answered ? lang.Format("近くに {0} 個", (int)items.size()) : lang.Format("出ているもの {0} 個", (int)items.size())).c_str());
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
-	if (ImGui::InputDouble("##nearbyRadius", &t.settings.nearbyRadius, 0, 0, "%.0f px")) {
+	ui_->AlignText();
+	ui_->Text(nearbyQuery_.answered ? lang.Format("近くに {0} 個", (int)items.size()) : lang.Format("出ているもの {0} 個", (int)items.size()));
+	ui_->SameLine();
+	ui_->NextItemWidth(ui_->FontSize() * 4);
+	if (ui_->InputDouble("##nearbyRadius", &t.settings.nearbyRadius, 0, 0, "{:.0f} px")) {
 		t.settings.nearbyRadius = std::clamp(t.settings.nearbyRadius, 1.0, 2000.0);
-		ImGui::MarkIniSettingsDirty();
+		ui_->MarkDirty();
 		if (nearbyQuery_.answered) { AskNearby(nearbyQuery_.x, nearbyQuery_.y); }
 	}
-	Tip(lang.Tr("近くとみなす半径 (px)。トランスフォームの画面を右クリックした位置から探す"));
-	ImGui::SameLine();
-	ImGui::BeginDisabled(!usable || items.empty());
-	if (ImGui::SmallButton(EditorUi::Label(lang.Tr("全部選ぶ"), "pickNearby").c_str())) {
+	ui_->ItemTooltip(lang.Tr("近くとみなす半径 (px)。トランスフォームの画面を右クリックした位置から探す"));
+	ui_->SameLineIfFits(EditorDraw::ButtonWidth(*ui_, lang.Tr("全部選ぶ")), 6);
+	ui_->BeginDisabled(!usable || items.empty());
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("全部選ぶ"), "pickNearby"))) {
 		std::vector<int> lives;
 		for (const NearbyQuery::Item& item : items) { lives.push_back(item.note); }
-		PickTransformNotes(lives, ImGui::GetIO().KeyCtrl);
+		PickTransformNotes(lives, ui_->Io().ctrl);
 	}
-	ImGui::EndDisabled();
+	ui_->EndDisabled();
 	if (nearbyQuery_.answered) {
-		ImGui::SameLine();
-		if (ImGui::SmallButton(EditorUi::Label(lang.Tr("位置をやめる"), "clearNearby").c_str())) { nearbyQuery_ = NearbyQuery(); }
-		Tip(lang.Tr("決めた位置をやめて、今出ているものを並べる"));
+		ui_->SameLineIfFits(EditorDraw::ButtonWidth(*ui_, lang.Tr("位置をやめる")), 6);
+		if (ui_->SmallButton(EditorUi::Label(lang.Tr("位置をやめる"), "clearNearby"))) { nearbyQuery_ = NearbyQuery(); }
+		ui_->ItemTooltip(lang.Tr("決めた位置をやめて、今出ているものを並べる"));
 	}
 	const NoteLocator locator = LiveLocator();
-	constexpr ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp;
-	if (!ImGui::BeginTable("##nearby", 4, flags, ImVec2(0, height))) { return; }
-	ImGui::TableSetupScrollFreeze(0, 1);
-	ImGui::TableSetupColumn(lang.Tr("小節:文字").c_str(), ImGuiTableColumnFlags_WidthStretch, 2.0f);
-	ImGui::TableSetupColumn(lang.Tr("行").c_str(), ImGuiTableColumnFlags_WidthStretch, 0.7f);
-	ImGui::TableSetupColumn(lang.Tr("判定まで").c_str(), ImGuiTableColumnFlags_WidthStretch, 1.2f);
-	ImGui::TableSetupColumn(lang.Tr("距離").c_str(), ImGuiTableColumnFlags_WidthStretch, 0.9f);
-	ImGui::TableHeadersRow();
+	constexpr int flags = gui::TableStripes | gui::TableScroll | gui::TableLinesV;
+	if (!ui_->BeginTable("##nearby", 4, flags, height)) { return; }
+	ui_->TableColumn(lang.Tr("小節:文字"), gui::ColumnStretch, 2.0f);
+	ui_->TableColumn(lang.Tr("行"), gui::ColumnStretch, 0.7f);
+	ui_->TableColumn(lang.Tr("判定まで"), gui::ColumnStretch, 1.2f);
+	ui_->TableColumn(lang.Tr("距離"), gui::ColumnStretch, 0.9f);
+	ui_->TableHeaders();
 	int clicked = -1;
 	cd.ForEachNoteList([&](const auto& notes) {
-		ImGuiListClipper clipper;
-		clipper.Begin((int)items.size());
-		while (clipper.Step()) {
-			for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-				const NearbyQuery::Item& item = items[(size_t)row];
-				const auto& note = notes[(size_t)item.note];
-				ImGui::TableNextRow();
-				ImGui::TableNextColumn();
-				ImGui::PushID(item.note);
-				if (!item.drawn) { ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)); }
-				int barline = 0, slot = 0;
-				ChartSourceMap::Slot at;
-				const bool placed = locator.SlotOf(notes, (size_t)item.note, barline, slot);
-				const std::string text = (placed ? std::to_string(barline) + ":" + std::to_string(slot + 1) + "  " : std::string()) + TransformTypeName(note.Type) + (item.drawn ? "" : " " + lang.Tr("(出ていない)"));
-				if (ImGui::Selectable(text.c_str(), IsPickedLive(item.note), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_NoAutoClosePopups) && usable) { clicked = row; }
-				if (ImGui::IsItemHovered()) {
-					t.hoverLive = item.note;
-					ImGui::SetTooltip("%s", (DescribeLive(item.note) + (item.drawn ? "" : "\n" + lang.Tr("今は出ていません (見える区間の外か、描く範囲の外)"))).c_str());
-				}
-				if (!item.drawn) { ImGui::PopStyleColor(); }
-				ImGui::PopID();
-				ImGui::TableNextColumn();
-				if (placed && BaseLocator().Position(barline, slot, at)) { ImGui::TextDisabled("%s", ChartLineLabel(mapSource_, at.line).c_str()); }
-				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(lang.Format("{0} 秒", NumberParse::ToTrimmed(note.AbsTime - cd.NowTime, 3)).c_str());
-				ImGui::TableNextColumn();
-				if (nearbyQuery_.answered) { ImGui::TextDisabled("%.0f px", item.distance); }
+		const gui::RowRange rows = ui_->BeginRows((int)items.size());
+		for (int row = rows.first; row < rows.last; ++row) {
+			const NearbyQuery::Item& item = items[(size_t)row];
+			const auto& note = notes[(size_t)item.note];
+			ui_->TableNextRow();
+			ui_->TableNextColumn();
+			ui_->PushID(item.note);
+			if (!item.drawn) { ui_->PushTextColor(EditorDraw::DimTextColor); }
+			int barline = 0, slot = 0;
+			ChartSourceMap::Slot at;
+			const bool placed = locator.SlotOf(notes, (size_t)item.note, barline, slot);
+			const std::string text = (placed ? std::to_string(barline) + ":" + std::to_string(slot + 1) + "  " : std::string()) + TransformTypeName(note.Type) + (item.drawn ? "" : " " + lang.Tr("(出ていない)"));
+			if (ui_->Selectable(text, IsPickedLive(item.note), gui::SelectAllColumns | gui::SelectKeepPopup) && usable) { clicked = row; }
+			if (ui_->IsItemHovered()) {
+				t.hoverLive = item.note;
+				ui_->SetTooltip(DescribeLive(item.note) + (item.drawn ? "" : "\n" + lang.Tr("今は出ていません (見える区間の外か、描く範囲の外)")));
 			}
+			if (!item.drawn) { ui_->PopTextColor(); }
+			ui_->PopID();
+			ui_->TableNextColumn();
+			if (placed && BaseLocator().Position(barline, slot, at)) { ui_->TextDisabled(ChartLineLabel(mapSource_, at.line)); }
+			ui_->TableNextColumn();
+			ui_->Text(lang.Format("{0} 秒", NumberParse::ToTrimmed(note.AbsTime - cd.NowTime, 3)));
+			ui_->TableNextColumn();
+			if (nearbyQuery_.answered) { ui_->TextDisabled(std::format("{:.0f} px", item.distance)); }
 		}
+		ui_->EndRows();
 	});
-	ImGui::EndTable();
+	ui_->EndTable();
 	if (clicked >= 0) { PickNearbyRow(items, clicked); }
 }
 
 // 一覧の行をクリックした: 選び直す。Ctrl で足す・外す、Shift でそこまでをまとめて (Ctrl + Shift なら足す)
 void ChartEditor::PickNearbyRow(const std::vector<NearbyQuery::Item>& items, int row) {
 	const TransformState& t = transform_;
-	const ImGuiIO& io = ImGui::GetIO();
+	const gui::Io& io = ui_->Io();
 	const NoteLocator locator = LiveLocator();
 	auto keyOf = [&](int live) {
 		std::optional<TransformKey> found;
@@ -1277,7 +1260,7 @@ void ChartEditor::PickNearbyRow(const std::vector<NearbyQuery::Item>& items, int
 		return found;
 	};
 	const int live = items[(size_t)row].note;
-	if (io.KeyShift && !t.picks.empty()) {
+	if (io.shift && !t.picks.empty()) {
 		// 始まり: Shift を押さずに最後にクリックしたもの (外した・ほかで選び直したなら、最後に選んだもの)
 		const bool kept = std::find(t.picks.begin(), t.picks.end(), nearbyAnchor_) != t.picks.end();
 		const TransformKey anchor = kept ? nearbyAnchor_ : t.picks.back();
@@ -1287,24 +1270,23 @@ void ChartEditor::PickNearbyRow(const std::vector<NearbyQuery::Item>& items, int
 			const int from = (int)(start - items.begin());
 			std::vector<int> lives;
 			for (int i = (std::min)(from, row); i <= (std::max)(from, row); ++i) { lives.push_back(items[(size_t)i].note); }
-			PickTransformNotes(lives, io.KeyCtrl, live);
+			PickTransformNotes(lives, io.ctrl, live);
 			return;
 		}
 	}
-	PickTransformNote(live, io.KeyCtrl);
+	PickTransformNote(live, io.ctrl);
 	if (const std::optional<TransformKey> key = keyOf(live)) { nearbyAnchor_ = *key; }
 }
 
 void ChartEditor::DrawNearbyPanel() {
-	DockBesideOnFirstUse(Panel::Inspector);
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Nearby).c_str(), &panelOpen_[(size_t)Panel::Nearby])) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Nearby), &panelOpen_[(size_t)Panel::Nearby])) {
+		ui_->End();
 		return;
 	}
-	if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) { transform_.focusedNow = true; }
-	if (!ctx_.scene.Is(SceneId::Playing) || ctx_.session.chart.BarlineDatas.empty()) { ImGui::TextDisabled("%s", ctx_.lang.Tr("譜面を読み込んでいません").c_str()); }
+	if (ui_->IsWindowFocused()) { transform_.focusedNow = true; }
+	if (!ctx_.scene.Is(SceneId::Playing) || ctx_.session.chart.BarlineDatas.empty()) { ui_->TextDisabled(ctx_.lang.Tr("譜面を読み込んでいません")); }
 	else { DrawNearbyList(0); }
-	ImGui::End();
+	ui_->End();
 }
 
 // ------------------------------------------------------------
@@ -1314,70 +1296,70 @@ void ChartEditor::DrawNearbyPanel() {
 void ChartEditor::DrawDiffRows(const TransformOutput& output) {
 	const Localization& lang = ctx_.lang;
 	if (output.diff.empty()) {
-		ImGui::TextDisabled("%s", lang.Tr("(変えた値がありません)").c_str());
+		ui_->TextDisabled(lang.Tr("(変えた値がありません)"));
 		return;
 	}
-	ImDrawList* draw = ImGui::GetWindowDrawList();
-	const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
-	const float numberWidth = ImGui::CalcTextSize("000000").x;
-	ImGuiListClipper clipper;
-	clipper.Begin((int)output.diff.size(), lineHeight);
-	while (clipper.Step()) {
-		for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-			const LineDiff::Row& row = output.diff[(size_t)i];
-			const ImVec2 at = ImGui::GetCursorScreenPos();
-			const ImVec2 to(at.x + (std::max)(ImGui::GetContentRegionAvail().x, 1.0f), at.y + lineHeight);
-			ImU32 color = EditorDraw::DimTextColor;
-			const char* mark = " ";
-			if (row.kind == LineDiff::Kind::Added) {
-				draw->AddRectFilled(at, to, IM_COL32(30, 80, 40, 120));
-				color = IM_COL32(150, 230, 160, 255);
-				mark = "+";
-			}
-			else if (row.kind == LineDiff::Kind::Removed) {
-				draw->AddRectFilled(at, to, IM_COL32(100, 30, 30, 120));
-				color = IM_COL32(255, 150, 150, 255);
-				mark = "-";
-			}
-			ImGui::PushID(i);
-			ImGui::InvisibleButton("##row", ImVec2((std::max)(to.x - at.x, 1.0f), lineHeight));
-			// クリック: テキストのその行へ (足す行は、その後ろの元の行)
-			if (ImGui::IsItemClicked()) {
-				int line = row.oldLine;
-				for (size_t k = (size_t)i; line < 0 && k < output.diff.size(); ++k) { line = output.diff[k].oldLine; }
-				if (line >= 0) { JumpToChartLine(mapSource_, line); }
-			}
-			ImGui::PopID();
-			if (row.kind == LineDiff::Kind::Gap) {
-				draw->AddText(ImVec2(at.x + numberWidth, at.y), color, "...");
-				continue;
-			}
-			const int number = row.kind == LineDiff::Kind::Removed ? row.oldLine : row.newLine;
-			draw->AddText(ImVec2(at.x, at.y), EditorDraw::DimTextColor, std::to_string(number + 1).c_str());
-			draw->AddText(ImVec2(at.x + numberWidth, at.y), color, mark);
-			draw->AddText(ImVec2(at.x + numberWidth + ImGui::GetFontSize(), at.y), color, row.text.c_str());
+	gui::DrawList* draw = &ui_->Draw();
+	const float lineHeight = ui_->LineStep();
+	const float numberWidth = ui_->TextSize("000000").x;
+	const Vec2 start = ui_->CursorPos();
+	const gui::RowRange rows = ui_->BeginRows((int)output.diff.size(), lineHeight);
+	for (int i = rows.first; i < rows.last; ++i) {
+		const LineDiff::Row& row = output.diff[(size_t)i];
+		const Vec2 at(start.x, start.y + lineHeight * (float)i);
+		ui_->SetCursorPos(at);
+		const Vec2 to(at.x + (std::max)(ui_->Avail().x, 1.0f), at.y + lineHeight);
+		ColorA color = EditorDraw::DimTextColor;
+		const char* mark = " ";
+		if (row.kind == LineDiff::Kind::Added) {
+			draw->Fill(at, to, Rgba(30, 80, 40, 120));
+			color = Rgba(150, 230, 160);
+			mark = "+";
 		}
+		else if (row.kind == LineDiff::Kind::Removed) {
+			draw->Fill(at, to, Rgba(100, 30, 30, 120));
+			color = Rgba(255, 150, 150);
+			mark = "-";
+		}
+		ui_->PushID(i);
+		ui_->InvisibleButton("##row", Vec2((std::max)(to.x - at.x, 1.0f), lineHeight));
+		// クリック: テキストのその行へ (足す行は、その後ろの元の行)
+		if (ui_->IsItemClicked()) {
+			int line = row.oldLine;
+			for (size_t k = (size_t)i; line < 0 && k < output.diff.size(); ++k) { line = output.diff[k].oldLine; }
+			if (line >= 0) { JumpToChartLine(mapSource_, line); }
+		}
+		ui_->PopID();
+		const float y = at.y + (lineHeight - ui_->FontSize()) / 2;
+		if (row.kind == LineDiff::Kind::Gap) {
+			draw->Text(Vec2(at.x + numberWidth, y), color, "...");
+			continue;
+		}
+		const int number = row.kind == LineDiff::Kind::Removed ? row.oldLine : row.newLine;
+		draw->Text(Vec2(at.x, y), EditorDraw::DimTextColor, std::to_string(number + 1));
+		draw->Text(Vec2(at.x + numberWidth, y), color, mark);
+		draw->Text(Vec2(at.x + numberWidth + ui_->FontSize(), y), color, row.text);
 	}
+	ui_->EndRows();
 }
 
 void ChartEditor::DrawDiffPanel() {
-	DockBesideOnFirstUse(Panel::Inspector);
-	if (!ImGui::Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Diff).c_str(), &panelOpen_[(size_t)Panel::Diff])) {
-		ImGui::End();
+	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Diff), &panelOpen_[(size_t)Panel::Diff])) {
+		ui_->End();
 		return;
 	}
 	const Localization& lang = ctx_.lang;
-	if (!ctx_.scene.Is(SceneId::Playing) || ctx_.session.chart.BarlineDatas.empty()) { ImGui::TextDisabled("%s", lang.Tr("譜面を読み込んでいません").c_str()); }
+	if (!ctx_.scene.Is(SceneId::Playing) || ctx_.session.chart.BarlineDatas.empty()) { ui_->TextDisabled(lang.Tr("譜面を読み込んでいません")); }
 	else {
 		const TransformOutput& output = TransformResult();
-		if (output.error == NoteEditing::Error::TextChanged) { ImGui::TextDisabled("%s", lang.Tr("譜面の文が読み込んだときと違うので、書き換えられません").c_str()); }
+		if (output.error == NoteEditing::Error::TextChanged) { EditorDraw::Note(*ui_, lang.Tr("譜面の文が読み込んだときと違うので、書き換えられません")); }
 		else {
-			if (!output.diff.empty()) { ImGui::TextDisabled("%s", lang.Format("適用すると、{0} か所に命令を書きます (クリックでテキストのその行へ)", output.notes).c_str()); }
-			if (ImGui::BeginChild("##diffRows")) { DrawDiffRows(output); }
-			ImGui::EndChild();
+			if (!output.diff.empty()) { EditorDraw::Note(*ui_, lang.Format("適用すると、{0} か所に命令を書きます (クリックでテキストのその行へ)", output.notes)); }
+			if (ui_->BeginChild("##diffRows")) { DrawDiffRows(output); }
+			ui_->EndChild();
 		}
 	}
-	ImGui::End();
+	ui_->End();
 }
 
 // ------------------------------------------------------------
@@ -1389,60 +1371,60 @@ void ChartEditor::DrawTransformSettings() {
 	TransformSettings& s = t.settings;
 	const Localization& lang = ctx_.lang;
 	bool changed = false;
-	auto row = [](const std::string& label) {
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(label.c_str());
-		ImGui::SameLine(ImGui::GetFontSize() * 17);
-		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+	auto row = [this](const std::string& label) {
+		ui_->AlignText();
+		ui_->Text(label);
+		ui_->SameLine(ui_->FontSize() * 17);
+		ui_->NextItemWidth(ui_->FontSize() * 8);
 	};
 	auto number = [&](const std::string& label, const char* id, double& value, double step, const char* format, double low, double high, const std::string& tip = {}) {
 		row(label);
-		if (ImGui::InputDouble(id, &value, step, step * 10, format)) {
+		if (ui_->InputDouble(id, &value, step, step * 10, format)) {
 			value = std::clamp(value, low, high);
 			changed = true;
 		}
-		Tip(tip);
+		ui_->ItemTooltip(tip);
 	};
-	ImGui::SeparatorText(lang.Tr("スナップ (0 なら合わせない)").c_str());
-	number(lang.Tr("座標 (px)"), "##setPos", s.positionSnap, 1, "%.1f", 0, 1000);
+	ui_->SeparatorText(lang.Tr("スナップ (0 なら合わせない)"));
+	number(lang.Tr("座標 (px)"), "##setPos", s.positionSnap, 1, "{:.1f}", 0, 1000);
 	row(lang.Tr("座標の原点"));
 	const std::string grids[] = { lang.Tr("判定枠"), lang.Tr("画面の左上"), lang.Tr("画面の真ん中"), lang.Tr("操作の起点") };
-	if (ImGui::BeginCombo("##setGrid", grids[(size_t)std::clamp(s.grid, 0, 3)].c_str())) {
+	if (ui_->BeginCombo("##setGrid", grids[(size_t)std::clamp(s.grid, 0, 3)])) {
 		for (int i = 0; i < 4; ++i) {
-			if (ImGui::Selectable((grids[(size_t)i] + "###grid" + std::to_string(i)).c_str(), s.grid == i)) {
+			if (ui_->Selectable(grids[(size_t)i] + "###grid" + std::to_string(i), s.grid == i)) {
 				s.grid = i;
 				changed = true;
 			}
 		}
-		ImGui::EndCombo();
+		ui_->EndCombo();
 	}
-	Tip(lang.Tr("座標の刻みを数え始める点 (画面の格子も、ここから引く)"));
-	number(lang.Tr("スクロール (複素数)"), "##setScroll", s.scrollSnap, 0.1, "%.3f", 0, 100);
-	number(lang.Tr("スクロール (極座標の半径)"), "##setRadius", s.radiusSnap, 0.1, "%.3f", 0, 100);
-	number(lang.Tr("角度 (度)"), "##setAngle", s.angleSnap, 5, "%.2f", 0, 360);
-	number(lang.Tr("大きさ"), "##setSize", s.sizeSnap, 0.1, "%.3f", 0, 10);
-	changed |= ImGui::Checkbox(EditorUi::Label(lang.Tr("秒数を、小節の比で合わせる"), "setTimeMeasure").c_str(), &s.timeByMeasure);
-	Tip(lang.Tr("秒数を 1 小節 (240 ÷ BPM 秒) の何分のいくつかに合わせて、.tmg では式 (240/BPM*k/分割数) で書く"));
+	ui_->ItemTooltip(lang.Tr("座標の刻みを数え始める点 (画面の格子も、ここから引く)"));
+	number(lang.Tr("スクロール (複素数)"), "##setScroll", s.scrollSnap, 0.1, "{:.3f}", 0, 100);
+	number(lang.Tr("スクロール (極座標の半径)"), "##setRadius", s.radiusSnap, 0.1, "{:.3f}", 0, 100);
+	number(lang.Tr("角度 (度)"), "##setAngle", s.angleSnap, 5, "{:.2f}", 0, 360);
+	number(lang.Tr("大きさ"), "##setSize", s.sizeSnap, 0.1, "{:.3f}", 0, 10);
+	changed |= ui_->Checkbox(EditorUi::Label(lang.Tr("秒数を、小節の比で合わせる"), "setTimeMeasure"), &s.timeByMeasure);
+	ui_->ItemTooltip(lang.Tr("秒数を 1 小節 (240 ÷ BPM 秒) の何分のいくつかに合わせて、.tmg では式 (240/BPM*k/分割数) で書く"));
 	if (s.timeByMeasure) {
-		number(lang.Tr("BPM (0 なら音符の BPM)"), "##setTimeBpm", s.timeBpm, 1, "%.2f", 0, 100000);
+		number(lang.Tr("BPM (0 なら音符の BPM)"), "##setTimeBpm", s.timeBpm, 1, "{:.2f}", 0, 100000);
 		row(lang.Tr("1 小節の分割数"));
-		if (ImGui::InputInt("##setTimeDivision", &s.timeDivision, 1, 4)) {
+		if (ui_->InputInt("##setTimeDivision", &s.timeDivision, 1, 4)) {
 			s.timeDivision = std::clamp(s.timeDivision, 1, 9600);
 			changed = true;
 		}
 	}
-	else { number(lang.Tr("秒数 (秒)"), "##setTime", s.timeSnap, 0.05, "%.3f", 0, 60); }
-	ImGui::SeparatorText(lang.Tr("画面").c_str());
-	number(lang.Tr("コマ送り (1 秒のコマ数)"), "##setFrame", s.frameRate, 1, "%.2f", 1, 1000);
-	number(lang.Tr("向きの矢印の先 (秒前)"), "##setLead", s.leadSec, 0.1, "%.3f", 0.001, 60);
-	number(lang.Tr("近くのものの半径 (px)"), "##setNearby", s.nearbyRadius, 5, "%.0f", 1, 2000);
-	ImGui::SeparatorText(lang.Tr("書く").c_str());
-	changed |= ImGui::Checkbox(EditorUi::Label(lang.Tr("変えている値を、すぐゲームに映す"), "setLive").c_str(), &s.livePreview);
-	Tip(lang.Tr("変えるたびに、書いた後の譜面を裏で読んで、ゲームに映す。重い譜面で遅いときは外す"));
-	changed |= ImGui::Checkbox(EditorUi::Label(lang.Tr("適用の前に、書く行 (差分) を確かめる"), "setConfirm").c_str(), &s.confirmDiff);
-	Tip(lang.Tr("入れると、適用する前に、書く行をテキストの差分で見せて確かめる。パネル「書く行の差分」(表示メニュー) でもいつも見られる"));
-	changed |= ImGui::Checkbox(EditorUi::Label(lang.Tr("変えた値を、後ろの音符にも続ける"), "setCarry").c_str(), &s.carryAll);
-	if (changed) { ImGui::MarkIniSettingsDirty(); }
+	else { number(lang.Tr("秒数 (秒)"), "##setTime", s.timeSnap, 0.05, "{:.3f}", 0, 60); }
+	ui_->SeparatorText(lang.Tr("画面"));
+	number(lang.Tr("コマ送り (1 秒のコマ数)"), "##setFrame", s.frameRate, 1, "{:.2f}", 1, 1000);
+	number(lang.Tr("向きの矢印の先 (秒前)"), "##setLead", s.leadSec, 0.1, "{:.3f}", 0.001, 60);
+	number(lang.Tr("近くのものの半径 (px)"), "##setNearby", s.nearbyRadius, 5, "{:.0f}", 1, 2000);
+	ui_->SeparatorText(lang.Tr("書く"));
+	changed |= ui_->Checkbox(EditorUi::Label(lang.Tr("変えている値を、すぐゲームに映す"), "setLive"), &s.livePreview);
+	ui_->ItemTooltip(lang.Tr("変えるたびに、書いた後の譜面を裏で読んで、ゲームに映す。重い譜面で遅いときは外す"));
+	changed |= ui_->Checkbox(EditorUi::Label(lang.Tr("適用の前に、書く行 (差分) を確かめる"), "setConfirm"), &s.confirmDiff);
+	ui_->ItemTooltip(lang.Tr("入れると、適用する前に、書く行をテキストの差分で見せて確かめる。パネル「書く行の差分」(表示メニュー) でもいつも見られる"));
+	changed |= ui_->Checkbox(EditorUi::Label(lang.Tr("変えた値を、後ろの音符にも続ける"), "setCarry"), &s.carryAll);
+	if (changed) { ui_->MarkDirty(); }
 }
 
 } // namespace tmg

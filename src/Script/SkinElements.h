@@ -98,7 +98,11 @@ public:
 	// ゲームのウィンドウが前に無い・しまってある・録画の書き出し中は、動かさずに false
 	bool SetMouse(double x, double y);
 	ScriptResources& Resources() { return *resources_; }
-	// 描いている要素が開いているレイヤー (SkinDraw::BeginLayer。要素の draw の後に、残っていれば閉じる)
+	// 今、読んでいるか描いている要素の画面 (重ねて描く画面 (Pause) も)
+	SkinScreen CurrentScreen() const { return currentScreen_; }
+	// 録画の書き出し中か (時刻は書き出しが 1 フレームずつ進める)
+	bool IsExporting() const;
+	// 描いている要素が開いているレイヤー・キャンバス (SkinDraw::BeginLayer など。要素の draw の後に、残っていれば閉じる)
 	std::vector<SkinLayer>& Layers() { return layers_; }
 	// 今、要素の draw を呼んでいるところか (描く関数はこの間だけ使える)
 	bool IsDrawing() const { return drawing_; }
@@ -151,7 +155,8 @@ private:
 	const ScreenView* view_ = nullptr;  // 描いている画面のもの (描いている間だけ)
 	NoteLook noteLook_;
 	std::vector<ClickArea> clickAreas_; // 最後に描いた画面のもの
-	std::vector<SkinLayer> layers_;     // 描いている要素が開いているレイヤー
+	std::vector<SkinLayer> layers_;     // 描いている要素が開いているレイヤー・キャンバス
+	SkinScreen currentScreen_ = SkinScreen::Title; // 読んでいるか描いている要素の画面
 	std::optional<SkinScreen> screen_; // 前に描いた画面 (重ねて描く画面 (Pause) は除く)
 	double screenStart_ = 0;           // その画面に入った時刻 (Clock::NowSec)
 	// 重ねて描く画面 (一時停止の画面。演奏画面の上に、毎フレーム続けて描く): 出ているか・出した時刻・前のフレームの時刻

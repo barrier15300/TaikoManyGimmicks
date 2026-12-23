@@ -365,6 +365,7 @@ void Shutdown() {
 	EditorShutdown();
 	NoticeShutdown(); // (知らせのフォント: フォントと画像の後始末より前に)
 	AudioShutdown();
+	UiShutdown(); // (フォントと画像の後始末より前に)
 	FontShutdown();
 	InputShutdown();
 	GraphicsShutdown();
@@ -403,6 +404,7 @@ bool PumpEvents(bool mainLoop) {
 	//  (ドラッグの終わりなど) を横から取ってしまうので。たまったイベントは、モーダルループを抜けた後に取り出す)
 	if (sys.inModalFrame) { return !sys.quitRequested; }
 	sys.modalFrameAllowed = mainLoop;
+	RunTestInput();
 	SDL_Event event;
 	bool keepRunning = true;
 	while (SDL_PollEvent(&event)) {
@@ -561,6 +563,10 @@ std::string ExecutablePath() {
 }
 
 bool MoveToTrash(const std::string& path, std::string& error) {
+	if (Rehearsal("trash " + path)) {
+		error = "TMG_TEST_INPUT";
+		return false;
+	}
 #ifdef _WIN32
 	// 絶対パスで渡す: 相対パス (既定の "Songs\…" など) だと、SHFileOperation は FOF_ALLOWUNDO を無視して、
 	// ごみ箱へ入れずに消してしまう
@@ -590,6 +596,7 @@ bool MoveToTrash(const std::string& path, std::string& error) {
 }
 
 void OpenWithDefaultApp(const std::string& path) {
+	if (Rehearsal("open " + path)) { return; }
 #ifdef _WIN32
 	ShellExecuteW(nullptr, L"open", PathOf(path).wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #else
@@ -599,6 +606,7 @@ void OpenWithDefaultApp(const std::string& path) {
 }
 
 void RevealInFileManager(const std::string& path, bool select) {
+	if (Rehearsal("reveal " + path)) { return; }
 #ifdef _WIN32
 	// (エクスプローラーには、絶対パスを \ の区切りで渡す。相対パスや / の区切りだと、別のフォルダが開くことがある)
 	const std::filesystem::path absolute = AbsolutePathOf(path);

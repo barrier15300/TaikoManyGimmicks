@@ -19,4 +19,6 @@ sol2 はヘッダーだけで、CMake の `tmg_sol2`（インクルードの場�
 
 ライセンスの全文は各ファイルの先頭か末尾にあります（ufbx は `ufbx/LICENSE`、sol2 は `sol2/LICENSE.txt`）。
 
-SDL3 (3.4.20) と FreeType (2.13.3) はここには入れていません。SDL3 は CMake (FetchContent) がビルドのときに取ってきます。FreeType は Windows では取ってきて、Linux ではシステムのものを使います (`CMakeLists.txt`)。
+`ImGuiColorTextEdit/LICENSE` はライセンスの文だけです。譜面エディターのテキスト欄（`src/Gui/TextEditor`）は、ImGuiColorTextEdit（BalazsJako。https://github.com/BalazsJako/ImGuiColorTextEdit 。MIT）を元に書き直したものなので、残しています（ライブラリそのものは使っていません）。
+
+SDL3 (3.4.20)・FreeType (2.13.3)・RmlUi (6.3。設定画面と譜面エディターの見た目・文字の入力。MIT) などはここには入れていません。SDL3・RmlUi などは CMake (FetchContent) が初めてのビルドのときに取ってきます。FreeType は Windows では取ってきて、Linux ではシステムのものを使います (`CMakeLists.txt`)。
