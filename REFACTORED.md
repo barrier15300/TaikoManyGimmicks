@@ -18,6 +18,7 @@
   - `tmg_util`（`src/Util/`）: 文字列・数・文字コード・ファイル・zip・SHA-256・外部のプログラム・数式など。SDL を使わない（`Platform.h` ではなく、標準ライブラリと OS のヘッダだけの `PlatformBase.h` を読む）
   - `tmg_thirdparty`（`src/ThirdParty/ThirdParty.cpp`）: 1 ファイルで完結するライブラリ（stb_image・stb_vorbis・dr_libs・cgltf）の本体
   - どれも同じ設定（インクルードの場所・マクロ・コンパイラーのオプション）でコンパイルします（INTERFACE のターゲット `tmg_common`）。プリコンパイルヘッダー（`src/Pch.h`）は、ライブラリ・exe ごとに作ります
+  - 取ってくるライブラリのうち、自分のプリコンパイルヘッダーを使うもの（SDL3・RmlUi）は、MSVC では `/utf-8` を付けてコンパイルします。プリコンパイルヘッダーには、ライブラリを置いた場所の絶対パスが UTF-8 で書かれるので、付いていないと、日本語の入ったフォルダ（「デスクトップ」など）の中ではコンパイルできません（C1083）。SDL3 は自分で付けていて、RmlUi には CMakeLists.txt で付けています
 
 ## ビルドと SDL3 のラッパー（src/Sdl）
 

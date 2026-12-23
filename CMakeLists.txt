@@ -122,7 +122,11 @@ FetchContent_Declare(rmlui
 	DOWNLOAD_EXTRACT_TIMESTAMP OFF)
 FetchContent_MakeAvailable(rmlui)
 set_target_properties(rmlui_debugger PROPERTIES EXCLUDE_FROM_ALL ON) # (使わない)
-if(NOT MSVC)
+if(MSVC)
+	# (プリコンパイルヘッダーには、RmlUi を置いた場所の絶対パスが UTF-8 で書かれる。これが無いと Shift-JIS として読まれて、
+	#  日本語の入ったフォルダ (「デスクトップ」など) の中ではコンパイルできない (C1083))
+	target_compile_options(rmlui_core PRIVATE /utf-8)
+else()
 	target_compile_options(rmlui_core PRIVATE -w) # (GCC 13 が、中の std::string の使い方に間違った警告を出す)
 endif()
 
