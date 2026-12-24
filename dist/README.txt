@@ -486,7 +486,8 @@ TJAPlayer3 に近い命令が使えます。
                #BPMCHANGE・#MEASURE は行の先頭 18 文字まで・#DELAY は 16 文字までしか読まない、など）
 - TJAPlayer    TJAPlayer3（複素数のスクロールの向き、#SUDDEN の出方、小節線の回り方、JPOSSCROLL の動きなど）
 - OpenTaiko    OpenTaiko（#SUDDEN の 0 の意味、小節線・連打への #SUDDEN の効き方、#JPOSSCROLL が重なったときの動き）
-- Taikodaijiro 太鼓さん大次郎（分岐の決め方、分岐のまとまりの重なり、判定枠を過ぎてから消える位置など）
+- Taikodaijiro 太鼓さん大次郎（分岐の決め方、叩けないダミー・見えない透明ノーツ・残像、分岐のまとまりの重なり、
+               判定枠を過ぎてから消える位置、#SCROLL の無い譜面での途中出現、1 打の点数など）
 
 #### 0.6α より前の .tmg の命令が入った .tja
 

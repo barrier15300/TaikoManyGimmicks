@@ -24,6 +24,7 @@ void PlayField::UpdateOrigin(const Skin& skin, const ChartData& chart) {
 	// 1 小節の長さ: スクロール枠の幅。太鼓さん大次郎の再現では、それに大次郎の側で掛かる倍速を掛ける (DaijiroEnvironment)
 	const bool daijiro = chart.Environment == GameEnvironment::Taikodaijiro && chart.TJAChartFlag;
 	noteDrawRate_ = daijiro ? lane.width * DaijiroEnvironment::NoteDistribution : lane.width;
+	daijiroVanishTravel_ = skin.ScreenX / noteDrawRate_;
 }
 
 double PlayField::NotePosition(const TJANoteData& data, const ChartData& chart, double nowtime, double nowbpm) {

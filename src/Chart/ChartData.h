@@ -50,6 +50,9 @@ public:
 	// EnvironmentMode = Taikodaijiro の重なり (DaijiroEnvironment)
 	std::vector<DaijiroSlot> DaijiroSlots;
 	std::vector<int> DaijiroMemberNotes; // 重なりに関わるノーツ (添字の小さい順。描く候補に必ず入れる)
+	std::vector<DaijiroRange> DaijiroRanges; // 見えるかがまとめて決まる範囲 (書かれた順。TJANoteData::DaijiroRange)
+	// #SCROLL を 1 つも書いていない譜面の、消していない小節線のあるノーツ (時刻の順。書いてあれば空。PlayingRenderer::DaijiroAppearLimit)
+	std::vector<int> DaijiroBarlineNotes;
 	// EnvironmentMode = Taikojiro で読んだ .tja: BMSCROLL/HBSCROLL の位置を、太鼓さん次郎と同じく区間ごとに px で切り捨てる (JiroEnvironment)
 	bool JiroScrollRounding = false;
 	std::vector<JiroScrollStop> JiroScrollStops; // 譜面に書かれた順
@@ -260,10 +263,19 @@ public:
 		if (TMGChartFlag) { f(TMGNoteDatas); }
 	}
 
-	// 今の分岐で叩ける (表示する) ノーツか (旧実装の onBranch = IsBranch == NowBranchFlag || IsBranch == Null)
+	// 今の分岐で叩けるノーツか (描くかは Shows。旧実装の onBranch = IsBranch == NowBranchFlag || IsBranch == Null)
 	template<class Note>
 	bool OnPlayableBranch(const Note& note) const {
 		return note.IsBranch == NowBranchFlag || note.IsBranch == BranchType::Null;
+	}
+
+	// 描くノーツか。太鼓さん大次郎の再現では、判定できるか (OnPlayableBranch) とは別に、書かれている範囲で決まる (DaijiroRange)
+	template<class Note>
+	bool Shows(const Note& note) const {
+		if constexpr (std::is_same_v<Note, TJANoteData>) {
+			if (note.DaijiroRange >= 0) { return DaijiroRanges[(size_t)note.DaijiroRange].Shows(NowBranchFlag); }
+		}
+		return OnPlayableBranch(note);
 	}
 
 	// ノーツ型に応じた配列

@@ -173,6 +173,16 @@ private:
 		bool openRoll = false; // このまとまりで始まった連打の途中 (終点は始点と 1 個に数える)
 	};
 	std::vector<std::vector<DaijiroBlock>> daijiroGroups_;
+	int daijiroRange_ = -1;              // 今の範囲 (ChartData::DaijiroRanges の添字。切れていれば -1)
+	bool daijiroBaseBarlineOff_ = false; // #BRANCHSTART の時点の nowbarlineoffflag_ (#N/#E/#M で戻す)
+	bool scrollWritten_ = false;         // #SCROLL を書いてあったか
+	bool scoreInitWritten_ = false;      // SCOREINIT: を書いてあったか
+	int commonNoteCount_ = 0;            // 分岐の外の音符の数
+	int masterNoteCount_ = 0;            // 達人譜面の音符の数 (ダミーも数える)
+	// 1 打の点を決める音符の数 (DaijiroEnvironment の「点数」)
+	int DaijiroScoreNotes() const;
+	// #SCROLL の無い譜面の小節線を、時刻の順に並べる (ChartData::DaijiroBarlineNotes)
+	void ListDaijiroBarlines();
 	// 置いたノーツ (添字 index) をまとまりの要素として覚える。rollStart / rollEnd: そのノーツが連打の始点・終点か
 	void RecordDaijiroElements(int index, bool rollStart, bool rollEnd);
 	void BuildDaijiroSlots();

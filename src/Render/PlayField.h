@@ -49,6 +49,8 @@ public:
 	double NoteDrawRate() const { return noteDrawRate_; }
 	// 譜面の px (エミュレート解像度の px) → 画面の px の倍率 (Skin::ChartScale)
 	double ChartScale() const { return chartScale_; }
+	// 太鼓さん大次郎の再現: ノーツが消える所までの、判定枠からの道のり (小節。NoteTravel と同じ測り方。画面の幅 1 つ分。DaijiroEnvironment の「消える位置」)
+	double DaijiroVanishTravel() const { return daijiroVanishTravel_; }
 
 	// 判定枠の画面座標 (演奏画面の描画開始時に毎フレーム更新。描画スレッドのみが使う)
 	void UpdateOrigin(const Skin& skin, const ChartData& chart);
@@ -72,6 +74,7 @@ private:
 	double rangeD_ = 0; // 描画範囲の下端 (y の大きい側)
 	double noteDrawRate_ = 0; // 4/4 の 1 小節 (スクロール 1) の長さ (px。レーンの長さ)
 	double chartScale_ = 1;   // 譜面の px → 画面の px
+	double daijiroVanishTravel_ = 0;
 
 	double originX_ = 0;
 	double originY_ = 0;

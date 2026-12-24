@@ -22,10 +22,8 @@ private:
 	template<class Note> void SettleNotesBefore(int group);
 	// 太鼓さん大次郎 (EnvironmentMode = Taikodaijiro): この #BRANCHSTART に書かれたノーツだけを確定する (DaijiroEnvironment)
 	void SettleDaijiroGroup(int group, double startTime, BranchType chosen);
-	// 太鼓さん大次郎の再現: 切り替え元の段のダミーを、段と一緒に抜けさせる
-	void LeaveWithPreviousLane(int group);
-	// 太鼓さん大次郎の再現: 同じ段をもう一度選んだとき、それより前の #BRANCHSTART でその段に書かれたダミーを共通にする (抜けていかない)
-	void KeepDummiesOnLane(int group, BranchType lane);
+	// 太鼓さん大次郎の再現: 段が切り替わるとき、見える範囲を決め直す (今の NowBranchFlag → next。DaijiroEnvironment の「見えるか」)
+	void SwitchDaijiroLane(int group, double startTime, BranchType next);
 
 	// 条件値から行き先の分岐を決める
 	static BranchType Decide(double value, const BranchData& branch);

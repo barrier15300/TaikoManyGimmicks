@@ -127,7 +127,7 @@ void PlayingRenderer::AnswerNearbyQuery(double ox, double oy) {
 	// (出ていないものも含めて、位置が近いものを番号の順 = 記述順に)
 	for (int i = 0; cd.TJAChartFlag && i < (int)cd.TJANoteDatas.size(); ++i) {
 		const TJANoteData& note = cd.TJANoteDatas[(size_t)i];
-		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.OnPlayableBranch(note)) { continue; }
+		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.Shows(note)) { continue; }
 		const auto [x, y] = ctx_.field.NoteOffsets(note, cd, timeline_.TjaDrawTime(now), cd.NowBPM);
 		consider(i, x, y);
 	}
@@ -249,6 +249,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	const auto& notes = cd.TJANoteDatas;
 	const TJANoteData& item = notes[index];
 	if (!item.Barline && (item.Type == '0' || item.Type == ',' || item.Type == '8')) { return std::nullopt; }
+	if (item.AbsTime > daijiroAppearLimit_) { return std::nullopt; } // (太鼓さん大次郎の途中出現)
 	// 出現前の SUDDEN は描かれない (後の判定でも除かれる。位置を計算する前に除いておく)。
 	// TJAPlayer3 の再現では、小節線は SUDDEN と関係なく描く (TJAPlayer3 の小節線は SUDDEN の値を持たず、隠れも止まりもしない)
 	const bool suddenHidden = !(item.SuddenFlag == 0 || item.SuddenFlag == 1);
@@ -311,8 +312,9 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	}
 	// (ノーツを描かず小節線だけ描くときは、小節線の位置で見る)
 	bool inRange = showNote || !showBarline ? field.InRange(ox + x, oy + y) : field.InRange(ox + barlineX, oy + barlineY);
-	bool onBranch = cd.OnPlayableBranch(item);
-	const bool judgeableBalloon = IsBalloonType(item.Type) && !item.DummyFlag;
+	bool shown = cd.Shows(item);
+	// (太鼓さん大次郎の再現では、見えていても判定しない風船がある)
+	const bool judgeableBalloon = IsBalloonType(item.Type) && !item.DummyFlag && (cd.Environment != GameEnvironment::Taikodaijiro || cd.OnPlayableBranch(item));
 
 	// 連打は始点か終点が見えていれば描く
 	// (太鼓さん大次郎の再現では、叩いている時間かどうかではなく、始点から終点までの胴体が描画範囲を通るかで決める。
@@ -337,33 +339,23 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 		}
 	}
 
-	// 太鼓さん大次郎の再現では、分岐を決めた時点で選んだ段のノーツを分岐なし (Null) に確定する (BranchDirector::SettleDaijiroGroup)。
-	// 段の切り替えのアニメーションでは、それらも書かれている段 (切り替え先) と一緒に下りてくる。
-	// 逆に、その #BRANCHSTART で選ばれなかった切り替え元の段のノーツ (表示しないにした) は、アニメーションが終わるまで
-	// 切り替え元の段と一緒に抜けていく (始まった瞬間に消さない)。
-	// ただし、切り替えが始まる前に判定枠を過ぎていたもの (連打・風船は終点まで) は、切り替え先の段と一緒に動かさない
-	// (それまで描いていた位置から段 1 つ分ずれて飛んでしまう。Wavetapper を叩かずに流したときの 7.9 秒。
-	//  本家はスクロール枠より左を描かないので、そこは見えない所)
+	// 段の切り替えのアニメーション。太鼓さん大次郎の再現では、この切り替えで見えるかが変わった範囲だけを動かす:
+	// 見えるようになったものは切り替え先の段と一緒に入ってきて、見えなくなったものはアニメーションが終わるまで切り替え元の段と一緒に抜けていく。
+	// ほかは動かさない (前から見えていて残るダミーなど)
 	BranchType slideBranch = item.IsBranch;
-	if (cd.Environment == GameEnvironment::Taikodaijiro && item.WrittenBranch != BranchType::Null) {
-		if (const auto ends = BranchTransition::Ends(cd.NowBranchAnimation)) {
-			const double lastTime = IsRollType(item.Type) || IsBalloonType(item.Type) ? end.AbsTime : item.AbsTime;
-			const bool passedBeforeSlide = lastTime < ctx_.session.anim[Anim::Branch];
-			if (item.IsBranch == BranchType::Null && item.WrittenBranch == ends->second && !passedBeforeSlide) { slideBranch = ends->second; }
-			else if (item.IsBranch == BranchType::NotDisplay && item.WrittenBranch == ends->first &&
-				(cd.BranchGroupOf(item) == cd.DaijiroAnimationGroup || item.DaijiroLeaveGroup == cd.DaijiroAnimationGroup)) {
-				slideBranch = ends->first;
-			}
-		}
+	if (item.DaijiroRange >= 0) {
+		const auto ends = BranchTransition::Ends(cd.NowBranchAnimation);
+		const bool changed = ends && cd.DaijiroRanges[(size_t)item.DaijiroRange].ChangedBy == cd.DaijiroAnimationGroup;
+		slideBranch = !changed ? BranchType::Null : shown ? ends->second : ends->first;
 	}
 	double slideY = 0;
 	if (auto slide = BranchSlideOffset(slideBranch)) {
-		onBranch = true;
+		shown = true;
 		slideY = *slide;
 		y += slideY;
 	}
 
-	if (!inRange || !onBranch) { return std::nullopt; }
+	if (!inRange || !shown) { return std::nullopt; }
 
 	CullCheck::Planned planned;
 	planned.x = x;
@@ -421,12 +413,22 @@ bool PlayingRenderer::DaijiroVanished(const DaijiroMember& member, double nowTim
 		note.RollEndIndex > (unsigned)member.note && note.RollEndIndex < notes.size();
 	// 連打・風船は終点が消える位置を過ぎたら消える
 	const TJANoteData& tail = hasEnd ? notes[note.RollEndIndex] : note;
-	return PlayField::NoteTravel(tail, cd, nowTime, cd.NowBPM) <= -DaijiroEnvironment::VanishTravel;
+	return PlayField::NoteTravel(tail, cd, nowTime, cd.NowBPM) <= -ctx_.field.DaijiroVanishTravel();
 }
 
 bool PlayingRenderer::DaijiroNear(const DaijiroMember& member, double nowTime) const {
 	const ChartData& cd = ctx_.session.chart;
-	return PlayField::NoteTravel(cd.TJANoteDatas[member.note], cd, nowTime, cd.NowBPM) < DaijiroEnvironment::VanishTravel;
+	return PlayField::NoteTravel(cd.TJANoteDatas[member.note], cd, nowTime, cd.NowBPM) < ctx_.field.DaijiroVanishTravel();
+}
+
+double PlayingRenderer::DaijiroAppearLimit(double nowTime) const {
+	const ChartData& cd = ctx_.session.chart;
+	const auto& bars = cd.DaijiroBarlineNotes;
+	const auto timeOf = [&](int index) { return cd.TJANoteDatas[(size_t)index].AbsTime; };
+	for (auto it = std::partition_point(bars.begin(), bars.end(), [&](int index) { return timeOf(index) <= nowTime; }); it != bars.end(); ++it) {
+		if (cd.Shows(cd.TJANoteDatas[(size_t)*it]) && !DaijiroNear(DaijiroMember{ *it, true }, nowTime)) { return timeOf(*it); }
+	}
+	return std::numeric_limits<double>::infinity();
 }
 
 bool PlayingRenderer::DaijiroAlive(const DaijiroMember& member, double nowTime) const {
@@ -469,7 +471,7 @@ void PlayingRenderer::UpdateDaijiroOverlap(double nowTime) {
 		const DaijiroMember& target = members.back();
 		const bool targetHit = !target.barline && cd.TJANoteDatas[target.note].Type == '0';
 
-		// 消えたもの (判定枠を 1.47 小節過ぎた・叩かれた) があれば、書かれた順でその次にある、出ているものが見える
+		// 消えたもの (消える位置を過ぎた・叩かれた) があれば、書かれた順でその次にある、出ているものが見える
 		for (size_t o = 0; o < order.size(); ++o) {
 			const size_t k = (size_t)order[o];
 			const char nowGone = DaijiroVanished(members[k], nowTime) ? 1 : 0;
@@ -502,7 +504,7 @@ std::optional<std::pair<double, double>> PlayingRenderer::DaijiroShift(int slot,
 	if (visible.note != index || visible.barline != barline) { return std::nullopt; }
 	const DaijiroMember& target = members.back();
 	if (target.note == index && target.barline == barline) { return std::pair{ 0.0, 0.0 }; }
-	// 重なり先がまだ出ていない (判定枠の 1.47 小節手前より遠い) 間は、自分の位置に描く
+	// 重なり先がまだ出ていない間は、自分の位置に描く
 	if (!DaijiroNear(target, nowTime)) { return std::pair{ 0.0, 0.0 }; }
 	const auto [targetX, targetY] = ctx_.field.NoteOffsets(cd.TJANoteDatas[target.note], cd, nowTime, cd.NowBPM);
 	return std::pair{ targetX - ownX, targetY - ownY };
@@ -573,6 +575,7 @@ void PlayingRenderer::PlanTjaNotes() {
 	{
 		const long long startNs = Clock::NowNs();
 		candidates = &CullCandidates(nowTime, ox, oy);
+		daijiroAppearLimit_ = DaijiroAppearLimit(nowTime);
 		if (cd.Environment == GameEnvironment::Taikodaijiro && !cd.DaijiroSlots.empty()) {
 			// 太鼓さん大次郎の重なり: 重なっているものは重なり先の位置に描くので、自分の位置で除かれないように必ず候補に入れる
 			UpdateDaijiroOverlap(nowTime);

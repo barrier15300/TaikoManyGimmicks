@@ -15,6 +15,7 @@ public:
 	int course = kDefaultCourse;           // 0:Easy 1:Normal 2:Hard 3:Oni 4:Edit
 	int level = 0;                         // LEVEL: (0 以下なら 10 として表示)
 	std::vector<int> balloon;              // BALLOON: (このコースの風船・くす玉の打数)
+	bool scoreInit = false;                // SCOREINIT: に数を書いてあるか (値は使わない。DaijiroEnvironment の「点数」)
 	SCROLLType scrollType = SCROLLType::Normal; // #BMSCROLL / #HBSCROLL
 
 	int startLine = 0; // "#START" の行 (ChartSource::Lines の添字)
@@ -83,6 +84,7 @@ private:
 	ChartResult<void> Course(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
 	ChartResult<void> Level(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
 	ChartResult<void> Balloon(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
+	ChartResult<void> ScoreInit(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
 
 	// 数値として読む。空なら nullopt、読めなければエラー
 	static ChartResult<std::optional<double>> Number(const std::string& value, const ChartDiagnosis& at);

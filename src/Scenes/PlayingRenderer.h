@@ -74,14 +74,16 @@ private:
 	// 太鼓さん大次郎の再現 (EnvironmentMode = Taikodaijiro。DaijiroEnvironment)
 	// 要素 (ノーツか小節線) が消えたか: 叩かれたか、自分の位置が消える位置を過ぎたか (連打は終点で見る)
 	bool DaijiroVanished(const DaijiroMember& member, double nowTime) const;
-	// 要素 (の始点) が判定枠の VanishTravel 手前より近くに来たか。重なり先が来るまでは、見えているものを自分の位置に描く
+	// 要素 (の始点) が、判定枠の、消える所までと同じ距離だけ手前より近くに来たか。重なり先が来るまでは、見えているものを自分の位置に描く
 	bool DaijiroNear(const DaijiroMember& member, double nowTime) const;
-	// 要素が出ているか: 判定枠の VanishTravel 手前より近くに来ていて、まだ消えていない
+	// 要素が出ているか: 上の距離より近くに来ていて、まだ消えていない
 	bool DaijiroAlive(const DaijiroMember& member, double nowTime) const;
 	// 重なりの組ごとに、今見えている要素 (daijiroVisible_) を求める (DaijiroEnvironment の「見えるもの」)。前のコマから引き継ぐ
 	void UpdateDaijiroOverlap(double nowTime);
 	// 重なりの組 slot の要素 (index, barline) を描く位置のずれ (重なり先の位置 - 自分の位置)。見えていなければ nullopt
 	std::optional<std::pair<double, double>> DaijiroShift(int slot, int index, bool barline, double nowTime, double ownX, double ownY) const;
+	// 途中出現: #SCROLL の無い譜面で、この時刻 (秒) より後ろの要素は描かない (近くに来ていない、いちばん前の小節線の時刻。無ければ無限大)
+	double DaijiroAppearLimit(double nowTime) const;
 	void DrawEditPosition();
 	FixedText<128> EditPositionText() const;
 	void DrawDebugInfo();
@@ -112,6 +114,7 @@ private:
 	double daijiroOverlapTime_ = 0;                      // daijiroVisible_ を求めた時刻
 	int daijiroRevision_ = -1;                           // daijiroVisible_ を作ったときの譜面 (NoteIndex::BuildRevision)
 	std::vector<int> daijiroCandidates_;   // 描く候補に重なりの要素を足したもの
+	double daijiroAppearLimit_ = std::numeric_limits<double>::infinity(); // このフレームの DaijiroAppearLimit
 	CullCheck cullCheck_;     // noteRenderer_ より後に置く (コンストラクタで参照する)
 
 	double branchMotion_ = 0; // 分岐切り替えアニメの進み (px)

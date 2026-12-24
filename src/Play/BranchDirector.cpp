@@ -48,13 +48,10 @@ void BranchDirector::UpdateFor() {
 		if (next) {
 			if (restartAnimation) {
 				if constexpr (!std::is_same_v<Note, TMGNoteData>) {
-					if (daijiro) { LeaveWithPreviousLane((int)group); }
+					if (daijiro) { SwitchDaijiroLane((int)group, branch.StartTime, *next); }
 				}
 				cd.NowBranchAnimation = TransitionOf(cd.NowBranchFlag, *next);
 				cd.DaijiroAnimationGroup = daijiro ? (int)group : -1;
-			}
-			else if constexpr (!std::is_same_v<Note, TMGNoteData>) {
-				if (daijiro) { KeepDummiesOnLane((int)group, *next); }
 			}
 			cd.NowBranchFlag = *next;
 		}
@@ -101,39 +98,26 @@ void BranchDirector::SettleNotesBefore(int group) {
 	}
 }
 
-// 太鼓さん大次郎: 分岐を決めたときの確定 (group はこの #BRANCHSTART の添字、chosen は選んだ分岐、直前の分岐は今の NowBranchFlag)
+void BranchDirector::SwitchDaijiroLane(int group, double startTime, BranchType next) {
+	const BranchType previous = session_.chart.NowBranchFlag;
+	for (DaijiroRange& range : session_.chart.DaijiroRanges) {
+		const bool shown = range.Shows(previous);
+		if (range.LastTime < startTime - DaijiroEnvironment::RangeTimeEpsilon) {
+			range.Kept = shown;
+			continue;
+		}
+		range.Kept.reset();
+		if (range.Shows(next) != shown) { range.ChangedBy = group; }
+	}
+}
+
+// 太鼓さん大次郎: 分岐を決めたときの、判定できるかの確定 (group はこの #BRANCHSTART の添字、chosen は選んだ分岐、直前の分岐は今の NowBranchFlag)。
+// 見えるかはここでは決めない (SwitchDaijiroLane)
 //   この #BRANCHSTART に書かれたノーツ:
-//     - 開始より前に置かれたもの (負の #DELAY で前へ出たもの): 直前の分岐と同じ記号なら判定する (共通にする)。
-//       選んだ分岐の記号で直前と違えば、表示するが判定しないダミー。どちらでもなければ表示しない
-//     - 開始から後のもの: 選んだ分岐のものは判定する (共通にする。後の #BRANCHSTART で分岐が変わっても判定する)。
-//       ただし重なりに使う 8 は、表示している分岐のときだけ表示する (共通にすると、いつも重なって手前のノーツを隠す)。ほかは表示しない
-//   ほかの #BRANCHSTART に書かれたノーツ・分岐の外のノーツで、この #BRANCHSTART の開始より前にあるもの:
-//     - 直前の分岐と同じ記号なら判定する (共通にする。大次郎の再現でないときと同じ)
-//     - 違う記号なら判定しない。表示は消さずに、そのノーツの #BRANCHSTART で分岐を決めるときに決める
-//       (時刻で区切って表示を消すと、後の #BRANCHSTART でダミーとして見えるはずの絵が消える)
-// 太鼓さん大次郎の再現: 段が切り替わるとき、切り替え元の段に書かれたダミー (時刻を過ぎても見えているノーツ。
-// 前の #BRANCHSTART で DummyFlag にしたもの) は、切り替え元の段と一緒に抜けていき、その後は見えない
-// (切り替えの後も新しい段に残すと、ノーツが二重に見える)
-// ただし、間の #BRANCHSTART が同じ段をもう一度選んで共通にしたダミー (KeepDummiesOnLane) は抜けていかず、そのまま見えている
-// (止まって見える大きな音符の組が、段を選び直すたびに入れ替わる譜面がある)
-void BranchDirector::LeaveWithPreviousLane(int group) {
-	ChartData& cd = session_.chart;
-	const BranchType previous = cd.NowBranchFlag;
-	for (TJANoteData& note : cd.TJANoteDatas) {
-		if (!note.DummyFlag || note.DaijiroKeptDummy || note.IsBranch != BranchType::Null || note.WrittenBranch != previous || cd.BranchGroupOf(note) == group) { continue; }
-		note.SetBranch(BranchType::NotDisplay);
-		note.DaijiroLeaveGroup = group;
-	}
-}
-
-void BranchDirector::KeepDummiesOnLane(int group, BranchType lane) {
-	ChartData& cd = session_.chart;
-	for (TJANoteData& note : cd.TJANoteDatas) {
-		if (!note.DummyFlag || note.IsBranch != BranchType::Null || note.WrittenBranch != lane || cd.BranchGroupOf(note) < 0 || cd.BranchGroupOf(note) >= group) { continue; }
-		note.DaijiroKeptDummy = true;
-	}
-}
-
+//     - 開始より前に置かれたもの (負の #DELAY で前へ出たもの): 直前の分岐と同じ記号なら判定する (共通にする)。違えば判定しない
+//     - 開始から後のもの: 選んだ分岐のものは判定する (共通にする。後の #BRANCHSTART で分岐が変わっても判定する)。ほかは判定しない
+//   ほかの #BRANCHSTART に書かれたノーツで、この #BRANCHSTART の開始より前にあるもの:
+//     - 直前の分岐と同じ記号なら判定する (共通にする。大次郎の再現でないときと同じ)。違えば判定しない
 void BranchDirector::SettleDaijiroGroup(int group, double startTime, BranchType chosen) {
 	ChartData& cd = session_.chart;
 	const BranchType previous = cd.NowBranchFlag;

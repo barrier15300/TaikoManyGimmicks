@@ -32,6 +32,7 @@ ChartInfoReader::ChartInfoReader() {
 		{ "COURSE", &ChartInfoReader::Course },
 		{ "LEVEL", &ChartInfoReader::Level },
 		{ "BALLOON", &ChartInfoReader::Balloon },
+		{ "SCOREINIT", &ChartInfoReader::ScoreInit },
 	};
 }
 
@@ -50,6 +51,7 @@ ChartResult<ChartInfo> ChartInfoReader::Read(const ChartSource& source) const {
 				info.courses.push_back(pending);
 				// COURSE: と LEVEL: は引き継ぎ、コース固有の値は戻す
 				pending.balloon.clear();
+				pending.scoreInit = false;
 				pending.scrollType = SCROLLType::Normal;
 				inside = false;
 			}
@@ -221,6 +223,12 @@ ChartResult<void> ChartInfoReader::Level(const std::string& value, CourseInfo& c
 	auto number = Number(value, at);
 	if (!number) { return number.Error(); }
 	if (*number && **number >= 0 && **number <= 100) { course.level = (int)**number; } // (8.9 なら 8)
+	return {};
+}
+
+// "SCOREINIT:1000" ("SCOREINIT:1000,1200" のこともある)
+ChartResult<void> ChartInfoReader::ScoreInit(const std::string& value, CourseInfo& course, const ChartDiagnosis&) const {
+	course.scoreInit = std::any_of(value.begin(), value.end(), [](char c) { return c >= '0' && c <= '9'; });
 	return {};
 }
 

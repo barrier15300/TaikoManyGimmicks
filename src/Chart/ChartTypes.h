@@ -278,14 +278,11 @@ public:
 	// 書かれている #N/#E/#M のまとまり (ChartData::BranchBlocks の添字。分岐の外なら -1)。IsBranch と違い、分岐を決めても書き換えない。
 	// 分岐の中のノーツの流れをたどる (NoteIndex::Flow) のと、大次郎の再現で、どの #BRANCHSTART に書かれたノーツかを見る (BranchDirector) のに使う
 	int BranchBlock = -1;
-	// 太鼓さん大次郎の再現: 段の切り替えで、切り替え元の段と一緒に抜けていくダミーにした #BRANCHSTART の添字 (BranchDirector)
-	int DaijiroLeaveGroup = -1;
+	// EnvironmentMode = Taikodaijiro: 見えるかがまとめて決まる範囲 (ChartData::DaijiroRanges の添字。分岐の外なら -1)
+	int DaijiroRange = -1;
 
 	// ---- 1 バイト ----
 	BranchType IsBranch = BranchType::Null;
-	// 書かれている分岐 (#N/#E/#M。分岐の外なら Null)。IsBranch と違い、分岐を決めても書き換えない。
-	// 大次郎の再現で、分岐を決めて Null に確定したノーツも、段の切り替えのアニメーションでは書かれている段と一緒に動かすのに使う
-	BranchType WrittenBranch = BranchType::Null;
 	GOGOTime GOGOFlag = GOGOTime::Null;
 	std::uint8_t WrittenEvents = 0; // 譜面に書いてあった命令 (WrittenEvent の印。演奏中は書き換えない)
 
@@ -308,9 +305,6 @@ public:
 	bool HitFlag = false;
 
 	bool Barline = false;
-
-	// 太鼓さん大次郎の再現: 後の #BRANCHSTART が同じ段をもう一度選んで、共通になったダミー (段が切り替わっても抜けていかない。BranchDirector)
-	bool DaijiroKeptDummy = false;
 
 	// (重ねる #LAYERSTART は .tmg だけなので、いつも元の流れ。TMGNoteData::Layer)
 	static constexpr int Layer = 0;

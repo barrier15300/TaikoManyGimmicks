@@ -173,9 +173,12 @@ void MarkWrittenEvents(std::vector<Note>& notes) {
 	}
 }
 
+// 良 1 回の点
+inline int ScorePerNote(int noteCount) { return noteCount > 0 ? (int)std::round(100000. / noteCount) : 0; }
+
 // 解析の終わり: 点数 (良 1 回の点)・魂ゲージの最大・最初の分岐 (#BRANCHSTART があれば普通譜面から)
 inline void ApplyScoring(ChartData& chart, int noteCount, bool branchFound) {
-	chart.AddScore = noteCount > 0 ? (int)std::round(100000. / noteCount) : 0;
+	chart.AddScore = ScorePerNote(noteCount);
 	chart.SoulMaxProgress = noteCount * 100;
 	chart.NowBranchFlag = branchFound ? BranchType::Normal : BranchType::Null;
 }
