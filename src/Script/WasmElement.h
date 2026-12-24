@@ -74,6 +74,8 @@ public:
 	SkinElements& Elements() const { return elements_; }
 	const std::string& Name() const { return name_; }
 	bool IsLoading() const { return loading_; }
+	// 読み込みの時間の上限 (LoadLimit) の残り。本体の関数の中にいた時間 (画像・シェーダーを読む間など。今戻る関数の分が hostTime) は数えない
+	std::chrono::milliseconds LoadTimeLeft(std::chrono::steady_clock::duration hostTime);
 	std::vector<std::string>& LoadProblems() { return *problems_; }
 	// 読んだもの (画像・フォントなど) の並び。.wasm には番号 (0 から) で渡す
 	template<class T>
@@ -121,6 +123,8 @@ private:
 	std::string name_;
 	std::unique_ptr<Impl> impl_; // (wasmtime のもの: ストア・書いた関数・メモリ。呼ぶ処理も Impl)
 	bool loading_ = false;
+	std::chrono::steady_clock::time_point loadStart_;    // 読み込みの関数を呼んだ時刻
+	std::chrono::steady_clock::duration loadHostTime_{}; // そのうち、本体の関数の中にいた時間
 	std::vector<std::string>* problems_ = nullptr; // (読み込みの間だけ)
 	Handles<ScriptImage> images_;
 	Handles<ScriptFont> fonts_;

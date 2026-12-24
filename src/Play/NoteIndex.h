@@ -71,6 +71,32 @@ public:
 		double since = 0; // base の時刻から、そのノーツの時刻まで (秒)
 	};
 	const std::vector<OverlayNote>& OverlayNotes() const { return overlayNotes_; } // 配列の順
+	// ノーツの流れのひと続き。BMSCROLL/HBSCROLL の位置は、ノーツを前から順につないで、間の時間と速さから決める。
+	// 配列は書かれた順なので、譜面分岐があると、配列で 1 つ前にあるのは別の段のノーツのことがある。そこで流れを #N/#E/#M のまとまりごと・分岐の外ごとに
+	// 分けて、それぞれの始まりが、どのノーツの続きかを決めておく:
+	//   - まとまりの始まりは、#BRANCHSTART の手前のノーツの続き (どの段も同じ所から流れる)
+	//   - #BRANCHEND の後 (続けて書いた次の #BRANCHSTART も) は、流れる段 (ChartData::FlowBranchOf) のまとまりの終わりの続き。
+	//     TJAPlayer3 の再現では、いつも最後に書いたまとまりの続き (そのソフトがそうしている)
+	// 譜面分岐の無い譜面では、全部で 1 つ
+	class FlowRun {
+	public:
+		int first = 0;       // 始めと終わりのノーツ番号 (この間は配列の順につながる。間にある #LAYERSTART で重ねたノーツは数えない)
+		int last = 0;
+		int before = -1;     // 前のひと続き (Flow の添字。先頭は -1)。その終わりのノーツから、first へつながる
+		double gap = 0;      // その間の時間 (秒)
+		bool direct = false; // 配列でもすぐ前のノーツからつながっている (間の時間は、そのノーツの RelaTime + DelayTime)
+	};
+	const std::vector<FlowRun>& Flow() const { return flow_; } // 配列の順
+
+	// 段ごとに、流れているノーツをたどる道筋 (NoteTimeline::UpdateBpmSpawn が「次の BPMCHANGE」を探すのに使う)。
+	// 普通・玄人・達人の段 (分岐の外と、その段のまとまり) と、最後に今の流れ (分岐の外と、流れる段のまとまり)。譜面分岐の無い譜面では、今の流れだけ
+	class FlowLane {
+	public:
+		std::vector<int> runs; // Flow の添字
+		bool current = false;  // 今の流れか (分岐の外のノーツは、今の流れで決める)
+	};
+	const std::vector<FlowLane>& Lanes() const { return lanes_; }
+
 	// 重ねたノーツのある譜面か
 	bool Layered() const { return layered_; }
 	// ノーツ a が b より先か: 普通は配列の順 (旧実装と同じ)、重ねた譜面では時刻の順 (同じ時刻なら配列の順)
@@ -96,6 +122,7 @@ private:
 	template<class Note> void BuildFrom(const std::vector<Note>& notes, const ChartData& chart);
 	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, BranchType now);
 	void BuildOverlayNotes(const std::vector<TMGNoteData>& notes, BranchType now);
+	template<class Note> void BuildFlow(const std::vector<Note>& notes, const ChartData& chart);
 	bool Matches(const ChartData& chart) const;
 
 	// 作ったときの譜面 (別の譜面になっていたら作り直す)
@@ -121,6 +148,8 @@ private:
 	std::vector<int> eventNotes_;
 	bool layered_ = false;
 	std::vector<OverlayNote> overlayNotes_;
+	std::vector<FlowRun> flow_;
+	std::vector<FlowLane> lanes_;
 	TimeList lyricNotes_;
 };
 

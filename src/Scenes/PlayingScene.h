@@ -38,6 +38,8 @@ public:
 	void Draw() override;
 	// 録画を書き出している (この画面が演奏せず、書き出しだけをしている) か
 	bool IsExporting() const { return exporting_; }
+	// スキンを読み直した: 譜面が決めた効果音の音量 (#CHANGESEVOL) を、次の処理で掛け直す
+	void OnSkinReloaded() { appliedSeVolume_.reset(); }
 
 private:
 	void UpdateEditMode();   // 譜面制作モードで停止中

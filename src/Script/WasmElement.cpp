@@ -1057,6 +1057,9 @@ std::int32_t WasiSchedYield(Host&) { return kWasiSuccess; }
 // 本体の関数を wasmtime に渡す形にする (Wasmtime の C++ の API。wasmtime.hh)
 // ============================================================
 
+// エポックの数 (時間 limit の分)
+std::uint64_t Ticks(std::chrono::milliseconds limit) { return (std::uint64_t)(limit / WasmRuntime::kEpochTick) + 1; }
+
 // 本体の関数 F (R F(Host&, 引数…)) を、wasmtime が呼ぶ形 (Caller と引数を受け取り、戻り値か trap を返す関数) にする。
 // 引数・戻り値の C++ の型 (std::int32_t・std::uint32_t・std::int64_t・double) から、wasmtime が WebAssembly の関数の形を作り、
 // 値をその型のまま受け渡す (Linker::func_wrap。値の並び (wasmtime_val_t) を作らない、速い呼び方)
@@ -1068,11 +1071,14 @@ public:
 	using Returns = std::conditional_t<std::is_void_v<R>, std::monostate, R>;
 	static wasmtime::Result<Returns, wasmtime::Trap> Call(wasmtime::Caller caller, Args... args) {
 		// (呼んだ要素は、ストアに持たせてある: WasmElement::Instantiate)
-		Host host(*std::any_cast<WasmElement*>(caller.context().get_data()));
+		WasmElement& element = *std::any_cast<WasmElement*>(caller.context().get_data());
+		Host host(element);
+		const auto start = element.IsLoading() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 		Returns result{};
 		if constexpr (std::is_void_v<R>) { F(host, args...); }
 		else { result = F(host, args...); }
 		if (host.failed) { return wasmtime::Trap(kHostError); }
+		if (element.IsLoading()) { caller.context().set_epoch_deadline(Ticks(element.LoadTimeLeft(std::chrono::steady_clock::now() - start))); }
 		return result;
 	}
 };
@@ -1138,9 +1144,6 @@ wasmtime::Config EngineConfig() {
 	config.cranelift_opt_level(wasmtime::OptLevel::Speed);
 	return config;
 }
-
-// エポックの数 (時間 limit の分)
-std::uint64_t Ticks(std::chrono::milliseconds limit) { return (std::uint64_t)(limit / WasmRuntime::kEpochTick) + 1; }
 
 // 呼び出しが失敗したときの理由 (hostError: 本体の関数で見つけた間違い。あれば、その文)
 std::string Describe(const wasmtime::TrapError& failure, const std::string& hostError, const Localization& lang) {
@@ -1308,6 +1311,8 @@ bool WasmElement::Instantiate(std::span<const std::uint8_t> bytes, std::vector<s
 		}
 		if (!function) { continue; }
 		context.set_epoch_deadline(Ticks(LoadLimit));
+		loadStart_ = std::chrono::steady_clock::now();
+		loadHostTime_ = {};
 		hostError_.clear();
 		if (auto result = function->call(context, std::monostate()); !result) {
 			problems.push_back(name_ + " " + name + ": " + Describe(result.err(), hostError_, lang));
@@ -1318,6 +1323,12 @@ bool WasmElement::Instantiate(std::span<const std::uint8_t> bytes, std::vector<s
 	loading_ = false;
 	problems_ = nullptr;
 	return ok;
+}
+
+std::chrono::milliseconds WasmElement::LoadTimeLeft(std::chrono::steady_clock::duration hostTime) {
+	loadHostTime_ += hostTime;
+	const auto used = std::chrono::steady_clock::now() - loadStart_ - loadHostTime_;
+	return (std::max)(std::chrono::duration_cast<std::chrono::milliseconds>(LoadLimit - used), std::chrono::milliseconds{ 0 });
 }
 
 bool WasmElement::Has(Export which) const {

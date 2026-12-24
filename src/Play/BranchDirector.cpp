@@ -35,9 +35,9 @@ void BranchDirector::UpdateFor() {
 			if (daijiro) {
 				if (next) { SettleDaijiroGroup((int)group, branch.StartTime, *next); }
 			}
-			else { SettleNotesBefore<Note>(branch.StartTime); }
+			else { SettleNotesBefore<Note>((int)group); }
 		}
-		else { SettleNotesBefore<Note>(branch.StartTime); }
+		else { SettleNotesBefore<Note>((int)group); }
 		if (next) { branch.Chosen = *next; }
 		++cd.BranchRevision; // ノーツの IsBranch が書き換わった
 
@@ -68,9 +68,10 @@ void BranchDirector::UpdateFor() {
 void BranchDirector::SkipBefore(double time) {
 	ChartData& cd = session_.chart;
 	if (cd.NowBranchFlag == BranchType::Null) { return; }
-	for (auto& branch : cd.BranchDatas) {
+	for (size_t group = 0; group < cd.BranchDatas.size(); ++group) {
+		BranchData& branch = cd.BranchDatas[group];
 		if (!(branch.AbsTime < time && branch.Start)) { continue; }
-		cd.ForEachNoteList([&]<class Note>(std::vector<Note>&) { SettleNotesBefore<Note>(branch.StartTime); });
+		cd.ForEachNoteList([&]<class Note>(std::vector<Note>&) { SettleNotesBefore<Note>((int)group); });
 		++cd.BranchRevision;
 		branch.BranchFlag = false;
 		branch.Start = false;
@@ -79,10 +80,17 @@ void BranchDirector::SkipBefore(double time) {
 
 // 分岐区間より前のノーツを確定させる: 選ばれなかった分岐は非表示、選ばれた分岐は共通扱い
 template<class Note>
-void BranchDirector::SettleNotesBefore(double startTime) {
+void BranchDirector::SettleNotesBefore(int group) {
 	ChartData& cd = session_.chart;
+	const double startTime = cd.BranchDatas[(size_t)group].StartTime;
+	// 前の分岐の段の終わりに置いた、命令だけの空白の音符 (パーサーの EnterBranch)。段の終わりの時刻は、この分岐の始まりの時刻と同じ
+	constexpr double kSameTime = 1e-6; // (秒。段ごとに足した時刻の丸めの分)
+	const auto closesEarlierBranch = [&](const Note& note) {
+		const int own = cd.BranchGroupOf(note);
+		return own >= 0 && own < group && note.Type == '0' && !note.Barline && note.AbsTime <= startTime + kSameTime;
+	};
 	for (auto& note : cd.Notes<Note>()) {
-		if (note.AbsTime >= startTime) { continue; }
+		if (note.AbsTime >= startTime && !closesEarlierBranch(note)) { continue; }
 		if (!cd.OnPlayableBranch(note)) {
 			note.HitFlag = true;
 			note.SetBranch(BranchType::NotDisplay);
@@ -112,7 +120,7 @@ void BranchDirector::LeaveWithPreviousLane(int group) {
 	ChartData& cd = session_.chart;
 	const BranchType previous = cd.NowBranchFlag;
 	for (TJANoteData& note : cd.TJANoteDatas) {
-		if (!note.DummyFlag || note.DaijiroKeptDummy || note.IsBranch != BranchType::Null || note.WrittenBranch != previous || note.BranchGroup == group) { continue; }
+		if (!note.DummyFlag || note.DaijiroKeptDummy || note.IsBranch != BranchType::Null || note.WrittenBranch != previous || cd.BranchGroupOf(note) == group) { continue; }
 		note.SetBranch(BranchType::NotDisplay);
 		note.DaijiroLeaveGroup = group;
 	}
@@ -121,7 +129,7 @@ void BranchDirector::LeaveWithPreviousLane(int group) {
 void BranchDirector::KeepDummiesOnLane(int group, BranchType lane) {
 	ChartData& cd = session_.chart;
 	for (TJANoteData& note : cd.TJANoteDatas) {
-		if (!note.DummyFlag || note.IsBranch != BranchType::Null || note.WrittenBranch != lane || note.BranchGroup < 0 || note.BranchGroup >= group) { continue; }
+		if (!note.DummyFlag || note.IsBranch != BranchType::Null || note.WrittenBranch != lane || cd.BranchGroupOf(note) < 0 || cd.BranchGroupOf(note) >= group) { continue; }
 		note.DaijiroKeptDummy = true;
 	}
 }
@@ -131,7 +139,7 @@ void BranchDirector::SettleDaijiroGroup(int group, double startTime, BranchType 
 	const BranchType previous = cd.NowBranchFlag;
 	for (TJANoteData& note : cd.TJANoteDatas) {
 		if (note.IsBranch == BranchType::Null || note.IsBranch == BranchType::NotDisplay) { continue; }
-		if (note.BranchGroup != group) {
+		if (cd.BranchGroupOf(note) != group) {
 			if (note.AbsTime >= startTime) { continue; }
 			if (note.IsBranch == previous) { note.SetBranch(BranchType::Null); }
 			else { note.DummyFlag = true; }

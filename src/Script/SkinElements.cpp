@@ -45,6 +45,7 @@ void SkinElements::Load(bool quiet) {
 	state_.reset();
 	resources_ = std::make_unique<ScriptResources>();
 	screen_.reset();
+	overlayShown_ = overlayDrawn_ = false; // (出ている一時停止の画面でも、読み直した要素の start を呼ぶ)
 	hiddenFrom_.reset();
 	log_.close();
 	logStarted_ = false;
@@ -255,7 +256,7 @@ void SkinElements::BeginFrame(SkinScreen id) {
 	// (重ねて描く画面を、前のフレームで描かなかった: 閉じた)
 	if (!overlayDrawn_) { overlayShown_ = false; }
 	overlayDrawn_ = false;
-	const double previous = source_.now;
+	const double previous = screenNow_;
 	const bool entered = screen_ != id || (id == SkinScreen::Playing && restarted_);
 	if (entered) {
 		screen_ = id;
@@ -275,6 +276,7 @@ void SkinElements::BeginFrame(SkinScreen id) {
 	}
 	// (画面に入った・時刻が戻ったときは 0)
 	source.delta = entered ? 0 : std::clamp(source.now - previous, 0.0, kMaxDelta);
+	screenNow_ = source.now;
 	source_ = source;
 
 	if (entered) {

@@ -19,7 +19,7 @@ public:
 
 private:
 	template<class Note> void UpdateFor();
-	template<class Note> void SettleNotesBefore(double startTime);
+	template<class Note> void SettleNotesBefore(int group);
 	// 太鼓さん大次郎 (EnvironmentMode = Taikodaijiro): この #BRANCHSTART に書かれたノーツだけを確定する (DaijiroEnvironment)
 	void SettleDaijiroGroup(int group, double startTime, BranchType chosen);
 	// 太鼓さん大次郎の再現: 切り替え元の段のダミーを、段と一緒に抜けさせる

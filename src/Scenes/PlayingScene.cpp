@@ -75,7 +75,7 @@ void PlayingScene::Update() {
 	// Esc: 演奏中なら一時停止。譜面制作モードなら選曲画面へ
 	if (ctx_.input.Triggered(Key::Escape)) {
 		if (!ctx_.config.ChartCreateMode && !cd.ChartCreateMode) {
-			Pause();
+			if (!ctx_.scene.IsTransitioning()) { Pause(); } // (曲が終わって結果画面へ移る途中なら、止めない)
 			return;
 		}
 		cd.ChartCreateMode = false;
@@ -436,7 +436,7 @@ void PlayingScene::UpdateExport() {
 			ctx_.skin.SetSeLog(nullptr);
 			cd.Song.sound.Reset();
 		}
-		if (resultHold_.Elapsed() > 2.5 || ctx_.input.Triggered(Key::Return) || ctx_.input.Triggered(Key::Escape)) {
+		if (resultHold_.Elapsed() > 2.5 || ctx_.input.Triggered(Key::Return) || ctx_.input.Triggered(Key::NumpadEnter) || ctx_.input.Triggered(Key::Escape)) {
 			ctx_.scene.FadeTo(SceneId::Result);
 		}
 		return;
@@ -446,7 +446,7 @@ void PlayingScene::UpdateExport() {
 			recorder_.WriteHistory();
 		}
 		ctx_.skin.SetSeLog(nullptr);
-		if (ctx_.input.Triggered(Key::Return) || ctx_.input.Triggered(Key::Escape)) {
+		if (ctx_.input.Triggered(Key::Return) || ctx_.input.Triggered(Key::NumpadEnter) || ctx_.input.Triggered(Key::Escape)) {
 			exporting_ = false;
 			LeaveToSongSelect();
 		}

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 namespace tmg::sdl {
@@ -99,6 +100,8 @@ struct InputState {
 	std::array<int, SDL_SCANCODE_COUNT> keyOf{};      // スキャンコード → キーコード
 	bool japanese = false;
 	bool mapped = false;
+	std::array<bool, SDL_SCANCODE_COUNT> tapped{}; // 前に KeyboardState を読んでから、ゲームのウィンドウで押したキー
+	int clicked = 0;          // 前に MouseButtons(true) を読んでから、ゲームのウィンドウで押したボタン
 	int wheel = 0;
 	float wheelRemainder = 0; // 回した量のうち、まだ 1 に満たない分 (タッチパッドなどは、細かい量を何度も送ってくる)
 	std::weak_ptr<TextBox> active;
@@ -170,6 +173,18 @@ void InsertText(TextBox& box, std::string typed) {
 bool DebugInput() {
 	static const bool debug = std::getenv("TMG_DEBUG_INPUT") != nullptr;
 	return debug;
+}
+
+// ゲームのウィンドウへのイベントか (どのウィンドウへのものか分からない (0) ときも: OtherWindowHasKeyboard と同じく、ほかのウィンドウのときだけ外す)
+bool IsGameEvent(SDL_WindowID id) { return Window() != nullptr && (id == 0 || SDL_GetWindowID(Window()) == id); }
+
+// SDL のマウスのボタン → Mouse::Left などの OR
+int ButtonsOf(SDL_MouseButtonFlags buttons) {
+	int result = 0;
+	if (buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)) { result |= Mouse::Left; }
+	if (buttons & SDL_BUTTON_MASK(SDL_BUTTON_RIGHT)) { result |= Mouse::Right; }
+	if (buttons & SDL_BUTTON_MASK(SDL_BUTTON_MIDDLE)) { result |= Mouse::Middle; }
+	return result;
 }
 
 void StopTextInput() {
@@ -255,7 +270,11 @@ void InputHandleEvent(const SDL_Event& event) {
 		if (auto box = in.active.lock()) { box->composition = event.edit.text != nullptr ? event.edit.text : ""; }
 		break;
 	}
+	case SDL_EVENT_MOUSE_BUTTON_DOWN:
+		if (IsGameEvent(event.button.windowID)) { in.clicked |= ButtonsOf(SDL_BUTTON_MASK(event.button.button)); }
+		break;
 	case SDL_EVENT_KEY_DOWN: {
+		if (!event.key.repeat && event.key.scancode < in.tapped.size() && IsGameEvent(event.key.windowID)) { in.tapped[(size_t)event.key.scancode] = true; }
 		auto box = in.active.lock();
 		if (box && box->state == TextInput::Status::Editing) { HandleKeyForBox(*box, event.key); }
 		break;
@@ -295,13 +314,14 @@ namespace input {
 
 void KeyboardState(std::array<char, Key::Count>& state) {
 	state.fill(0);
+	const auto tapped = std::exchange(I().tapped, {});
 	if (OtherWindowHasKeyboard()) { return; } // 譜面エディターで打っているキーはゲームに渡さない
 	int count = 0;
 	const bool* pressed = SDL_GetKeyboardState(&count);
 	const InputState& in = Mapped();
 	const auto& test = TestInputState().keys;
 	for (int scancode = 0; scancode < count && scancode < (int)in.keyOf.size(); ++scancode) {
-		if ((pressed[scancode] || test[(size_t)scancode]) && in.keyOf[(size_t)scancode] != Key::None) { state[(size_t)in.keyOf[(size_t)scancode]] = 1; }
+		if ((pressed[scancode] || tapped[(size_t)scancode] || test[(size_t)scancode]) && in.keyOf[(size_t)scancode] != Key::None) { state[(size_t)in.keyOf[(size_t)scancode]] = 1; }
 	}
 }
 
@@ -321,15 +341,11 @@ std::string KeyName(int key) {
 	return scancodeName != nullptr ? scancodeName : "";
 }
 
-int MouseButtons() {
+int MouseButtons(bool takeClicks) {
+	const int clicked = takeClicks ? std::exchange(I().clicked, 0) : 0;
 	if (const TestInput& test = TestInputState(); test.pointer) { return test.buttons; }
 	if (OtherWindowHasMouse()) { return 0; } // 譜面エディターのウィンドウの上のマウスはゲームに渡さない
-	const SDL_MouseButtonFlags buttons = SDL_GetMouseState(nullptr, nullptr);
-	int result = 0;
-	if (buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)) { result |= Mouse::Left; }
-	if (buttons & SDL_BUTTON_MASK(SDL_BUTTON_RIGHT)) { result |= Mouse::Right; }
-	if (buttons & SDL_BUTTON_MASK(SDL_BUTTON_MIDDLE)) { result |= Mouse::Middle; }
-	return result;
+	return ButtonsOf(SDL_GetMouseState(nullptr, nullptr)) | clicked;
 }
 
 namespace {

@@ -46,7 +46,7 @@ public:
 		bool ensureSlots = false; // notes の位置に文字が無ければ、'0' でも小節の文字を増やして作る (命令をその位置に入れるため)
 	};
 
-	// lines: 文 (map を作ったときと同じもの)。changes: 文の順 (前の小節から)。結果は edit に入れる
+	// lines: 文 (map を作ったときと同じもの)。changes: 1 つの小節 (同じ行) は 1 回だけ。結果は edit に入れる
 	static Error Apply(const std::vector<std::string>& lines, std::span<const MeasureChange> changes, Edit& edit);
 	// 音符 1 つ
 	static Error SetNote(const std::vector<std::string>& lines, const ChartSourceMap::Measure& measure, int grid, int position, char type, Edit& edit);

@@ -85,6 +85,12 @@ ChartResult<ChartInfo> ChartInfoReader::Read(const ChartSource& source) const {
 		pending.endLine = source.LineCount();
 		info.courses.push_back(pending);
 	}
+	// 知らないコース (COURSE:Tower など) は Oni として読む。Oni がほかに書いてあれば、取り違えないように外す
+	const bool hasDefault = info.FindCourse(CourseInfo::kDefaultCourse) != nullptr;
+	std::erase_if(info.courses, [&](const CourseInfo& course) { return hasDefault && course.course == CourseInfo::kUnknownCourse; });
+	for (CourseInfo& course : info.courses) {
+		if (course.course == CourseInfo::kUnknownCourse) { course.course = CourseInfo::kDefaultCourse; }
+	}
 	return info;
 }
 
@@ -199,11 +205,12 @@ ChartResult<void> ChartInfoReader::Course(const std::string& value, CourseInfo& 
 	if (value.empty()) { return {}; }
 	if (value[0] >= '0' && value[0] <= '9') {
 		int index = -1;
-		if (NumberParse::TryInt(value,index) && index >= 0 && index <= 4) { course.course = index; }
+		course.course = NumberParse::TryInt(value, index) && index >= 0 && index <= 4 ? index : CourseInfo::kUnknownCourse;
 		return {};
 	}
 	const std::string name = Text::ToLower(value);
 	constexpr const char* names[] = { "easy", "normal", "hard", "oni", "edit" };
+	course.course = CourseInfo::kUnknownCourse;
 	for (int i = 0; i < 5; ++i) {
 		if (name == names[i]) { course.course = i; }
 	}
@@ -213,7 +220,7 @@ ChartResult<void> ChartInfoReader::Course(const std::string& value, CourseInfo& 
 ChartResult<void> ChartInfoReader::Level(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const {
 	auto number = Number(value, at);
 	if (!number) { return number.Error(); }
-	if (*number && **number >= 0 && **number <= 100 && std::floor(**number) == **number) { course.level = (int)**number; }
+	if (*number && **number >= 0 && **number <= 100) { course.level = (int)**number; } // (8.9 なら 8)
 	return {};
 }
 

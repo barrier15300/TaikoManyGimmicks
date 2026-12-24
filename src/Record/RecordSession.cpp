@@ -73,6 +73,8 @@ void RecordSession::Reset(const GameConfig& config, const Skin& skin) {
 
 	width_ = skin.ScreenX;
 	height_ = skin.ScreenY;
+	calmPreview_ = RenderTarget(); // (前の録画の画と大きさを残さない)
+	calmStarted_ = false;
 	fps_ = std::clamp(config.RecordFps, 1, 240);
 	speed_ = config.SongPlaySpeed > 0 ? config.SongPlaySpeed : 1;
 	seSpeed_ = config.SePlaySpeed() > 0 ? config.SePlaySpeed() : 1;

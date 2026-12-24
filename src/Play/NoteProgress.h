@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Platform.h"
+#include "Play/NoteIndex.h"
 
 namespace tmg {
 
@@ -45,6 +46,7 @@ private:
 	// (演奏中は NoteTimeline::UpdateBpmSpawn が描画の時刻で行う。ここは譜面制作モードで停止中のときだけ)
 	// 譜面制作モード: BpmchangeFlag は下ろさず、displayTime までに通過した BPMCHANGE をはじめから処理し直す
 	void RebuildBpmSpawnForEdit(double displayTime);
+	void RebuildLaneBpmSpawn(const NoteIndex::FlowLane& lane, double displayTime);
 
 	PlaySession& session_;
 	const GameConfig& config_;

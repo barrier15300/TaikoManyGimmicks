@@ -153,7 +153,7 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 				rateHi = (std::max)(rateHi, hi);
 			}
 			for (const GradationTrack& track : g.Tracks) {
-				if (track.values.size() <= 1) { continue; }
+				if (!track.Moves()) { continue; }
 				Interval range = GradationInterval(track.values, rateLo, rateHi);
 				// 式の GRADATION は、入力 (v) の範囲を 256 等分して書く値の範囲を調べる (端の余白は付けない)
 				if (track.formula && std::isfinite(range.lo) && std::isfinite(range.hi)) {
@@ -181,7 +181,13 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 
 		const bool rollOrBalloon = IsRollOrBalloonType(note.Type);
 		if constexpr (!std::is_same_v<Note, TMGNoteData>) {
-			const auto kOf = [&](const TJANoteData& n) { return rate * std::abs(n.BPM) / 240 * std::hypot(n.Scroll, n.Scrolli); };
+			const auto speedOf = [&](const TJANoteData& n) {
+				if (n.JiroLaneScroll < 0) { return std::hypot(n.Scroll, n.Scrolli); }
+				// (演奏中の段で変わる #SCROLL は、いちばん遅い段のもので見る)
+				const JiroLaneScroll& lanes = chart.JiroLaneScrolls[(size_t)n.JiroLaneScroll];
+				return (std::min)({ std::hypot(lanes.x[0], lanes.y[0]), std::hypot(lanes.x[1], lanes.y[1]), std::hypot(lanes.x[2], lanes.y[2]) });
+			};
+			const auto kOf = [&](const TJANoteData& n) { return rate * std::abs(n.BPM) / 240 * speedOf(n); };
 			if (rollOrBalloon) {
 				// 始点か終点が描画範囲に入れば描かれる。叩いている間は位置に関係なく描かれる (旗を毎フレーム見る)。
 				// 太鼓さん大次郎の再現では、始点と終点の間 (胴体) が描画範囲を通れば描くので、いつも候補にする

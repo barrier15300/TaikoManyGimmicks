@@ -24,7 +24,7 @@ public:
 		wheelTotal_ += wheel_;
 		presses_.clear();
 
-		const int raw = input::MouseButtons();
+		const int raw = input::MouseButtons(true);
 		const bool blocking = Clock::NowNs() < blockUntilNs_;
 		for (auto& button : buttons_) {
 			button.flag.Update((raw & button.mask) != 0);

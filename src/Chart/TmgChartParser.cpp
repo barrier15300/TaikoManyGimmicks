@@ -571,7 +571,7 @@ void TmgChartParser::Assign(GradationParamType param, const std::string& text, d
 }
 
 bool TmgChartParser::GradateInSection(GradationParamType param, const std::string& text, double scale) {
-	if (!gradationActive_ || text.find('~') != std::string::npos || !scope_.HasDefinitions()) { return false; }
+	if (!gradation_.active || text.find('~') != std::string::npos || !scope_.HasDefinitions()) { return false; }
 	auto use = scope_.GradationOf(text);
 	if (!use || use->values.size() < 2) { return false; }
 	GradationData& gradation = pending_.gradation;
@@ -589,8 +589,8 @@ bool TmgChartParser::GradateInSection(GradationParamType param, const std::strin
 }
 
 GradationData TmgChartParser::ContinuedGradation() const {
-	if (gradationlatestindex_ < 0 || gradationlatestindex_ >= (int)chart_.TMGNoteDatas.size()) { return {}; }
-	const TMGNoteData& from = chart_.TMGNoteDatas[(size_t)gradationlatestindex_];
+	if (gradation_.latest < 0 || gradation_.latest >= (int)chart_.TMGNoteDatas.size()) { return {}; }
+	const TMGNoteData& from = chart_.TMGNoteDatas[(size_t)gradation_.latest];
 	const GradationData* gradation = chart_.GradationOf(from);
 	if (gradation == nullptr) { return {}; }
 	GradationData next = *gradation;
@@ -607,9 +607,42 @@ std::vector<double> TmgChartParser::GradationValues(const std::string& text) {
 	return result;
 }
 
+// 設定のスクロールの倍率 (AddSCROLL)・固定 (ConstantSCROLL)。音符にも GRADATION の値にも掛ける。
+// (読みながら掛けると、GRADATION の終わりの値や続きを、置いた音符から写すときに 2 重に掛かるので、最後に)
+void TmgChartParser::ApplyScrollSettings() {
+	using P = GradationParamType;
+	const double add = options_.AddSCROLL, constant = options_.ConstantSCROLL;
+	if (add == 1 && constant == 0) { return; }
+	for (TMGNoteData& note : chart_.TMGNoteDatas) {
+		note.Scroll *= add;
+		note.Scrolli *= add;
+		note.ScrollRadius *= add; // (極座標は、半径だけに掛ければ向きは変わらない)
+		if (constant != 0) {
+			note.Scroll = constant;
+			note.Scrolli = 0;
+			note.ScrollPolarFlag = false;
+		}
+	}
+	for (GradationData& gradation : chart_.Gradations) {
+		for (GradationTrack& track : gradation.Tracks) {
+			const bool speed = track.param == P::Scroll || track.param == P::Scrolli || track.param == P::ScrollRadius;
+			if (!speed && track.param != P::ScrollDivValue && track.param != P::ScrollTheta) { continue; }
+			track.fixed = constant != 0;
+			if (!speed || add == 1) { continue; }
+			if (track.formula) {
+				track.formula = std::make_shared<const std::function<double(double)>>([formula = track.formula, add](double input) { return (*formula)(input) * add; });
+			}
+			else {
+				for (double& value : track.values) { value *= add; }
+			}
+		}
+	}
+}
+
 void TmgChartParser::Finish() {
 	// 最後の音符の後 (#END() の前) に書いた #CHANGESEVOL・#FORCEEND は、譜面の終わり (最後の小節の後) に置く空白の音符に付ける
 	if (pending_.seVolume || pending_.forceEnd) { PlaceBlank('0'); }
+	ApplyScrollSettings();
 	// (音量は「過ぎたもののうち、並びでいちばん後ろのもの」が効くので、重ねた譜面では時刻の順に並べる。ChartData::SeVolumeAt)
 	if (layered_) {
 		std::stable_sort(chart_.SeVolumeChanges.begin(), chart_.SeVolumeChanges.end(), [this](const SeVolumeChangeData& a, const SeVolumeChangeData& b) {
@@ -643,8 +676,6 @@ constexpr SubstituteName kSubstitutes[] = {
 	{ "NowValue.Measure", Substitute::Measure },
 };
 
-} // namespace
-
 // NowValue.… (TMGVERSION:1 以上なら、置き換えずに式の中で読む)
 bool IsNowValue(Substitute kind) { return kind >= Substitute::Scroll; }
 
@@ -661,6 +692,8 @@ double NowValueOf(Substitute kind, const TMGNoteData& note) {
 	default: return 0;
 	}
 }
+
+} // namespace
 
 std::vector<std::string_view> TmgChartParser::SubstitutedNames() {
 	std::vector<std::string_view> names;
@@ -940,6 +973,7 @@ void TmgChartParser::LevelHold(const std::string&) {
 
 void TmgChartParser::BranchStart(const std::string& line) {
 	CheckBranchLayer();
+	if (nowbranchstartflag_ && branchcount_ > 0) { LeaveBranch(); } // (#BRANCHEND() を書かずに、次の分岐を始めた)
 	const auto args = ChartSyntax::Arguments(line);
 	BranchData item;
 	switch (args.at(0)[0]) {
@@ -979,26 +1013,62 @@ void TmgChartParser::BranchEnd(const std::string&) {
 	if (!nowbranchstartflag_) { return; }
 	CheckBranchLayer();
 	if (branchcount_ == 0) { current_.BranchStart = true; }
-	current_.SetBranch(BranchType::Null);
+	else { LeaveBranch(); }
 	nowbranchstartflag_ = false;
 	branchaddtime_ = 0;
 	branchcount_ = 0;
 }
 
-// #N() / #E() / #M() : 分岐開始時点の雛形に戻してから、その分岐のノーツを読み始める
+// #N() / #E() / #M() : 分岐開始時点の状態に戻してから、その分岐のノーツを読み始める
 void TmgChartParser::EnterBranch(BranchType branch) {
 	CheckBranchLayer();
-	if (branchcount_ == 0) {
-		branchBase_ = current_;
-		branchBasePending_ = pending_;
+	const bool first = branchcount_ == 0;
+	if (first) {
+		// (次の音符を待っている #GRADATION・#NOTESPAWN は、どの段の音符にも付けられるように、分岐の外に置いておく)
+		const GradationType waiting = pending_.gradation.Flag;
+		if (!pending_.spawns.empty() || waiting == GradationType::Start || waiting == GradationType::End) { PlaceWaitingEvents(); }
+		branchBase_.note = current_;
+		branchBase_.pending = pending_;
+		branchBase_.barlineOff = nowbarlineoffflag_;
+		branchBase_.gradation = gradation_;
+		branchBase_.gradations = scope_.Gradations();
+		branchBase_.spawn = spawn_;
+		branchBase_.firstNote = (int)chart_.TMGNoteDatas.size();
 	}
-	current_ = branchBase_;
-	pending_ = branchBasePending_;
-	if (branchcount_ != 0) { LastNote().RelaTime += -branchaddtime_; }
-	if (branchcount_ == 0) { current_.BranchStart = true; }
+	else {
+		PlaceWaitingEvents(); // (段の最後の音符の後に書いた命令は、その段のもの)
+		LastNote().RelaTime += -branchaddtime_;
+		current_ = branchBase_.note;
+		pending_ = branchBase_.pending;
+		nowbarlineoffflag_ = branchBase_.barlineOff;
+		gradation_ = branchBase_.gradation;
+		scope_.RestoreGradations(branchBase_.gradations);
+		spawn_ = branchBase_.spawn;
+		ForgetLaneEffects();
+	}
 	current_.SetBranch(branch);
+	current_.BranchBlock = (int)chart_.BranchBlocks.size();
+	chart_.BranchBlocks.push_back({ (int)chart_.BranchDatas.size() - 1, branch });
 	branchaddtime_ = 0;
 	++branchcount_;
+	if (first) { current_.BranchStart = true; }
+	else if (FlowHeadNeeded()) { PlaceFlowHead(); }
+}
+
+// 段の終わり (最後の段の後): 分岐の外の音符に戻る。状態は最後の段から続く
+void TmgChartParser::LeaveBranch() {
+	PlaceWaitingEvents(); // (段の最後の音符の後に書いた命令は、その段のもの)
+	current_.SetBranch(BranchType::Null);
+	current_.BranchBlock = -1;
+	ForgetLaneEffects();
+	if (FlowHeadNeeded()) { PlaceFlowHead(); }
+}
+
+// 分岐の中で段を移る: 段の中に付いている #GRADATION・#NOTESPAWN は、その段が流れているときしか働かない。
+// 今の状態が前の段に付けたものと同じでも、移った先の音符に付け直す (FlowHeadNeeded) ように、付けていないことにする
+void TmgChartParser::ForgetLaneEffects() {
+	if (gradation_.active && gradation_.latest >= branchBase_.firstNote) { openGradation_ = -1; }
+	if (lastSpawnNote_ >= branchBase_.firstNote && spawn_ == placedSpawn_) { placedSpawn_ = SpawnEffect(); }
 }
 
 // ------------------------------------------------------------
@@ -1049,9 +1119,11 @@ void TmgChartParser::JposScroll(const std::string& line) {
 	current_.JPOSFlag = 2;
 	const auto args = ChartSyntax::Arguments(line);
 	if (args.size() == 2 || args.size() == 3) {
+		current_.JPOSDefaultPosFlag = false; // (同じ音符に 2 つ書けば、後のもの)
 		current_.JPOSMotionSec = Evaluate(args[0]);
 		if (args[1] == "Default") { current_.JPOSDefaultPosFlag = true; }
 		else { current_.JPOSMotionPx_x = Evaluate(args[1]); }
+		current_.JPOSMotionPx_y = 0; // (y を書かなければ、縦には動かさない)
 	}
 	if (args.size() == 3) {
 		if (args[2] == "Default") { current_.JPOSDefaultPosFlag = true; }
@@ -1142,6 +1214,7 @@ void TmgChartParser::NoteSpawn(const std::string& line) {
 		item.Type = NoteSpawnType::Init;
 		item.Sec = 0;
 		current_.DisplayFlag = true;
+		pending_.spawns.clear(); // (同じ音符に先に書いた Spawn・Vanish もやめる)
 	}
 	if (args.at(0) == "Spawn" || args.at(0) == "1") {
 		item.Type = NoteSpawnType::Spawn;
@@ -1151,20 +1224,14 @@ void TmgChartParser::NoteSpawn(const std::string& line) {
 		item.Type = NoteSpawnType::Vanish;
 		item.Sec = Evaluate(args.at(1));
 	}
+	// 初めに出ているかは、同じ音符に書いた中の、最初の Spawn・Vanish で決まる。
+	// その前の Init は、前の音符からの Spawn・Vanish をここで止めるもの (NoteTimeline::ApplyNoteSpawn) なので、消さずに並べておく
 	auto& spawns = pending_.spawns;
-	if (spawns.size() == 1 && spawns[0].Type == NoteSpawnType::Init) {
+	if (std::all_of(spawns.begin(), spawns.end(), [](const NoteSpawnData& spawn) { return spawn.Type == NoteSpawnType::Init; })) {
 		if (item.Type == NoteSpawnType::Spawn) { current_.DisplayFlag = false; }
 		if (item.Type == NoteSpawnType::Vanish) { current_.DisplayFlag = true; }
-		spawns[0] = item;
 	}
-	else {
-		spawns.push_back(item);
-		if (spawns.size() == 1) {
-			if (spawns[0].Type == NoteSpawnType::Spawn) { current_.DisplayFlag = false; }
-			if (spawns[0].Type == NoteSpawnType::Vanish) { current_.DisplayFlag = true; }
-			if (spawns[0].Type == NoteSpawnType::Init) { current_.DisplayFlag = true; }
-		}
-	}
+	spawns.push_back(item);
 }
 
 void TmgChartParser::Angle(const std::string& line) {
@@ -1216,18 +1283,27 @@ void TmgChartParser::BarlineSize(const std::string& line) {
 	useDefault(GradationParamType::BarlineSizeH, defaultH);
 }
 
-// 雛形を初期状態に戻す (時刻とヘッダ BPM は維持)
+// 雛形を初期状態に戻す (時刻・譜面分岐の段と、次の音符で 1 度だけ起こること (ゴーゴー・判定枠の移動など) は残す。BPM はヘッダーの値)
 void TmgChartParser::ResetCommand(const std::string&) {
-	const double time = current_.AbsTime;
+	const TMGNoteData before = current_;
 	current_ = NewNote();
-	current_.AbsTime = time;
+	current_.AbsTime = before.AbsTime;
 	current_.BPM = headerBpm_;
-	pending_ = PendingEvents();
-	pending_.spawns.push_back(NoteSpawnData{ 0, NoteSpawnType::Init });
+	current_.SetBranch(before.IsBranch);
+	current_.BranchBlock = before.BranchBlock;
+	current_.BranchStart = before.BranchStart;
+	current_.Section = before.Section;
+	current_.LevelHold = before.LevelHold;
+	current_.GOGOFlag = before.GOGOFlag;
+	current_.JPOSFlag = before.JPOSFlag;
+	current_.JPOSDefaultPosFlag = before.JPOSDefaultPosFlag;
+	current_.JPOSMotionSec = before.JPOSMotionSec;
+	current_.JPOSMotionPx_x = before.JPOSMotionPx_x;
+	current_.JPOSMotionPx_y = before.JPOSMotionPx_y;
+	pending_.spawns.assign(1, NoteSpawnData{ 0, NoteSpawnType::Init });
+	pending_.gradation = GradationData();
 	pending_.gradation.Flag = GradationType::End;
-	gradationstartindex_ = -10000;
-	gradationlatestindex_ = -1;
-	gradationActive_ = false;
+	gradation_ = GradationState{ -10000 };
 	scope_.ClearGradations();
 	nowbarlineoffflag_ = false;
 }
@@ -1299,9 +1375,9 @@ void TmgChartParser::Gradation(const std::string& line) {
 		for (const GradationTrack& track : gradation.Tracks) {
 			CheckKeyCount(gradation, track.values.size()); // (Set を書き直す前に書いた値も)
 		}
-		gradationstartindex_ = (int)chart_.TMGNoteDatas.size();
-		gradationlatestindex_ = gradationstartindex_;
-		gradationActive_ = true; // (#VARIABLE(Write, v, a~b) の値の並びは End まで残す: 間の命令が v を使えば、同じに動かす)
+		gradation_.start = (int)chart_.TMGNoteDatas.size();
+		gradation_.latest = gradation_.start;
+		gradation_.active = true; // (#VARIABLE(Write, v, a~b) の値の並びは End まで残す: 間の命令が v を使えば、同じに動かす)
 		// 各パラメータを最初の値にしておく
 		for (const GradationTrack& track : gradation.Tracks) {
 			if (!track.values.empty()) {
@@ -1309,11 +1385,11 @@ void TmgChartParser::Gradation(const std::string& line) {
 			}
 		}
 	}
-	if (args.at(0) == "End" && gradationstartindex_ >= 0 && gradationstartindex_ < (int)chart_.TMGNoteDatas.size()) {
+	if (args.at(0) == "End" && gradation_.start >= 0 && gradation_.start < (int)chart_.TMGNoteDatas.size()) {
 		gradation.Flag = GradationType::End;
 		// 各パラメータを最後の値にしておく
 		// (一番新しい続きのもの。間の命令が足した値も入っている。複製しない)
-		const int latest = gradationlatestindex_ >= gradationstartindex_ && gradationlatestindex_ < (int)chart_.TMGNoteDatas.size() ? gradationlatestindex_ : gradationstartindex_;
+		const int latest = gradation_.latest >= gradation_.start && gradation_.latest < (int)chart_.TMGNoteDatas.size() ? gradation_.latest : gradation_.start;
 		if (const GradationData* started = chart_.GradationOf(chart_.TMGNoteDatas[(size_t)latest])) {
 			for (const GradationTrack& track : started->Tracks) {
 				if (!track.values.empty()) {
@@ -1321,9 +1397,7 @@ void TmgChartParser::Gradation(const std::string& line) {
 				}
 			}
 		}
-		gradationstartindex_ = -10000;
-		gradationlatestindex_ = -1;
-		gradationActive_ = false;
+		gradation_ = GradationState{ -10000 };
 		scope_.ClearGradations(); // #VARIABLE(Write, v, a~b) の値の並びは、この GRADATION だけ
 	}
 }
@@ -1407,7 +1481,7 @@ void TmgChartParser::BeginLayerRange() {
 	range.firstBranch = chart_.BranchDatas.size();
 	group.ranges.push_back(range);
 	// (前から続いている連打は、元の範囲の中で続く。重ねる範囲の音符では終わらない)
-	if (group.baseMeasured) { rollStartFlag_ = false; }
+	if (group.baseMeasured) { openRolls_.Clear(); }
 	PlaceFlowHead();
 }
 
@@ -1422,9 +1496,9 @@ void TmgChartParser::EndLayerRange() {
 	const bool base = !group.baseMeasured && (measured || group.base < 0);
 	PlaceWaitingEvents();
 	// この範囲で始めたまま閉じていない連打は、範囲の終わりまで (元の範囲のものは、重ねた後の音符まで続く)
-	if (!base && rollStartFlag_ && rollStartIndex_ >= (int)range.firstNote) {
+	if (!base && openRolls_.WaitingSince(chart_.TMGNoteDatas, (int)range.firstNote)) {
 		PlaceBlank('8');
-		chart_.TMGNoteDatas[(size_t)rollStartIndex_].RollEndIndex = (unsigned int)chart_.TMGNoteDatas.size() - 1;
+		openRolls_.CloseSince(chart_.TMGNoteDatas, (int)range.firstNote);
 	}
 	slotSpans_.Close(chart_.BarlineDatas.back()); // (時刻をずらす前に、最後の小節を閉じておく)
 	range.endNote = chart_.TMGNoteDatas.size();
@@ -1477,8 +1551,8 @@ void TmgChartParser::PlaceWaitingEvents() {
 
 void TmgChartParser::PlaceFlowHead() {
 	const PendingEvents waiting = std::exchange(pending_, PendingEvents()); // (残っているのは #GRADATION(Set, …) だけ)
-	if (gradationActive_) {
-		if (openGradation_ != gradationlatestindex_) { pending_.gradation = ContinuedGradation(); }
+	if (gradation_.active) {
+		if (openGradation_ != gradation_.latest) { pending_.gradation = ContinuedGradation(); }
 	}
 	else if (openGradation_ >= 0) { pending_.gradation.Flag = GradationType::End; }
 	const SpawnEffect spawn = spawn_;
@@ -1582,16 +1656,11 @@ void TmgChartParser::ReadNoteLine(const std::string& line) {
 		if (!(isNote || isBarEnd)) { continue; }
 		const bool emptyBar = barlinenote_ == 0;
 
-		if (isBarEnd && !emptyBar) {
-			readbarflag_ = false;
-			barlinenote_ = 0;
-			break;
-		}
-
-		CommitNote(c, emptyBar);
+		if (!isBarEnd || emptyBar) { CommitNote(c, emptyBar); }
 
 		if (isBarEnd) {
 			readbarflag_ = false;
+			barClosed_ = true;
 			barlinenote_ = 0;
 			break;
 		}
@@ -1607,6 +1676,7 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 	// 新しい小節の 1 個目なら小節線を置く
 	if (barlinecount_[0] != barlinecount_[1]) {
 		barlinecount_[1] = barlinecount_[0];
+		barClosed_ = false;
 		slotSpans_.Close(chart_.BarlineDatas.back());
 		BarlineData barline;
 		barline.AbsTime = current_.AbsTime;
@@ -1626,9 +1696,13 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 	if (placed) { PlaceNote(); }
 	else { LastNote().RelaTime += current_.RelaTime; }
 
-	slotSpans_.Add(current_.AbsTime, current_.AbsTime + step);
+	const double start = current_.AbsTime;
 	current_.AbsTime += step;
-	if (chart_.BarlineDatas.size() > 1) { chart_.BarlineDatas.back().Length = current_.AbsTime - chart_.BarlineDatas.back().AbsTime; } // (今の小節の長さ。譜面エディター用)
+	if (!barClosed_) {
+		// (今の小節の文字ごとの時刻と長さ。譜面エディター用)
+		slotSpans_.Add(start, start + step);
+		if (chart_.BarlineDatas.size() > 1) { chart_.BarlineDatas.back().Length = current_.AbsTime - chart_.BarlineDatas.back().AbsTime; }
+	}
 
 	if (nowbranchstartflag_) {
 		branchaddtime_ += current_.RelaTime * (current_.BPM > 0 ? 1 : -1);
@@ -1646,15 +1720,7 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 		last.Type = last.Type == '1' ? '2' : last.Type == '2' ? '1' : last.Type == '3' ? '4' : last.Type == '4' ? '3' : last.Type;
 	}
 
-	// 連打・風船の始点と終点を結ぶ (演算子の優先順位は旧実装どおり)
-	if ((!rollStartFlag_ && (current_.Type >= '5' && current_.Type <= '7')) || current_.Type == '9') {
-		rollStartIndex_ = (int)chart_.TMGNoteDatas.size() - 1;
-		rollStartFlag_ = !rollStartFlag_;
-	}
-	else if (rollStartFlag_ && current_.Type > '0' && current_.Type <= '9') {
-		chart_.TMGNoteDatas[rollStartIndex_].RollEndIndex = (unsigned int)chart_.TMGNoteDatas.size() - 1;
-		rollStartFlag_ = !rollStartFlag_;
-	}
+	if (placed) { openRolls_.Read(chart_.TMGNoteDatas); } // 連打・風船の始点と終点を結ぶ
 }
 
 void TmgChartParser::PlaceNote() {
@@ -1668,9 +1734,9 @@ void TmgChartParser::PlaceNote() {
 		const GradationType flag = chart_.Gradations.back().Flag;
 		if (flag == GradationType::Start) {
 			openGradation_ = index;
-			if (gradationActive_) { gradationlatestindex_ = index; }
-			if (!layers_.empty() && gradationstartindex_ != index) {
-				continued_.push_back({ ContinuedEvent::Kind::Gradation, chart_.Gradations.size() - 1, index, gradationstartindex_ });
+			if (gradation_.active) { gradation_.latest = index; }
+			if (!layers_.empty() && gradation_.start != index) {
+				continued_.push_back({ ContinuedEvent::Kind::Gradation, chart_.Gradations.size() - 1, index, gradation_.start });
 			}
 		}
 		else if (flag == GradationType::End) { openGradation_ = -1; }
@@ -1685,16 +1751,12 @@ void TmgChartParser::PlaceNote() {
 			if (spawn.Type == NoteSpawnType::Vanish) { spawn_.vanish = SpawnTime{ current_.AbsTime - spawn.Sec, index }; }
 		}
 		placedSpawn_ = spawn_;
+		lastSpawnNote_ = index;
 	}
 	AttachSoundEvents(index);
 
-	// 設定 (スクロールの倍率・BPM とスクロールの固定)
-	placed.Scroll *= options_.AddSCROLL;
+	// (スクロールの倍率・固定は、最後にまとめて。ApplyScrollSettings)
 	if (options_.ConstantBPM != 0) { placed.BPM = options_.ConstantBPM; }
-	if (options_.ConstantSCROLL != 0) {
-		placed.Scroll = options_.ConstantSCROLL;
-		placed.Scrolli = 0;
-	}
 }
 
 void TmgChartParser::PlaceBlank(char type) {
@@ -1724,6 +1786,7 @@ void TmgChartParser::ClearWaitingEvents() {
 	current_.JPOSFlag = 0;
 	current_.JPOSMotionSec = 0;
 	current_.JPOSMotionPx_x = 0;
+	current_.JPOSMotionPx_y = 0;
 	pending_.spawns.clear();
 	pending_.gradation = GradationData();
 }

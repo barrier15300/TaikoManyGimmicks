@@ -161,7 +161,7 @@ void SongSelectScene::Update() {
 		if (input.Triggered(Key::Home)) { JumpTo(0); }
 		if (input.Triggered(Key::End)) { JumpTo((int)boxes_.size() - 1); }
 	}
-	if (keys.FirstTriggered(ctx_.input, { DrumPad::LeftDon, DrumPad::RightDon }) || input.Triggered(Key::Return)) {
+	if (keys.FirstTriggered(ctx_.input, { DrumPad::LeftDon, DrumPad::RightDon }) || input.Triggered(Key::Return) || input.Triggered(Key::NumpadEnter)) {
 		Don();
 	}
 	RememberCursor();

@@ -727,6 +727,7 @@ void ConfigScene::RemoveFolder(const SettingInfo& info, const std::string& folde
 		joined += (joined.empty() ? "" : ";") + name;
 	}
 	ChangeSetting(info, joined, true);
+	if (statusError_) { return; } // (外せなかった: 最後の 1 つなど)
 	SetStatus(ctx_.lang.Format("{0} を外しました (設定画面を閉じるときに、曲の一覧を読み直します)", folder), false);
 }
 
@@ -749,6 +750,7 @@ void ConfigScene::AddFolder(const SettingInfo& info, const std::string& folder) 
 	}
 	const std::string current = ctx_.config.ValueOf(info);
 	ChangeSetting(info, current.empty() ? name : current + ";" + name, true);
+	if (statusError_) { return; }
 	SetStatus(ctx_.lang.Format("{0} を足しました (設定画面を閉じるときに、曲の一覧を読み直します)", name), false);
 }
 

@@ -403,7 +403,7 @@ void ChartEditor::PlayFromCursor() {
 		return;
 	}
 	ClearScrub();
-	if (SaveBeforePlay(line, -1, -1)) { return; }
+	if (SaveBeforePlay(line, -1, std::nullopt)) { return; }
 	RequestPlayAtLine(line >= 0 ? active->path : std::string(), line);
 #endif
 }
@@ -424,7 +424,7 @@ void ChartEditor::PlayFromTime(double songTime) {
 	SetStatus(ctx_.lang.Format("{0} 秒から再生します (F5 で止める)", EditorUi::Seconds(songTime)));
 }
 
-bool ChartEditor::SaveBeforePlay(int line, int barline, double songTime) {
+bool ChartEditor::SaveBeforePlay(int line, int barline, std::optional<double> songTime) {
 	// 未保存の変更があれば、保存して読み直してから再生する (UpdatePendingPlay。ノーツエディターで置いたものも、F5 で保存される)
 	Document* chart = ChartDocument();
 	if (chart == nullptr || !ChartDirty()) { return false; }
@@ -512,7 +512,7 @@ void ChartEditor::PlayFromBarline(int barline) {
 		return;
 	}
 	ClearScrub();
-	if (SaveBeforePlay(-1, barline, -1)) { return; }
+	if (SaveBeforePlay(-1, barline, std::nullopt)) { return; }
 	playRequest_ = std::clamp(barline, 0, (std::max)(0, (int)cd.BarlineDatas.size() - 1));
 	SetStatus(ctx_.lang.Format("小節 {0} から再生します (F5 で止める)", playRequest_));
 }
@@ -540,7 +540,7 @@ void ChartEditor::UpdatePendingPlay() {
 	// 読み直しが済んで、止めた演奏画面に戻ったら
 	if (reloadRequested_ || mapStale_ || !ctx_.scene.Is(SceneId::Playing) || !cd.ChartCreateMode) { return; }
 	playPending_ = false;
-	if (playPendingTime_ >= 0) { PlayFromTime(playPendingTime_); }
+	if (playPendingTime_) { PlayFromTime(*playPendingTime_); }
 	else if (playPendingBarline_ >= 0) { PlayFromBarline(playPendingBarline_); }
 	else { RequestPlayAtLine(playPendingPath_, playPendingLine_); }
 }
@@ -593,7 +593,12 @@ ChartEditor::Document* ChartEditor::FindDocument(const std::string& path) {
 }
 
 bool ChartEditor::IsChartFile(const std::string& path) const {
-	return path == ctx_.session.chart.SourcePath || mapSource_.FileIndex(path) >= 0 || draft_.source.FileIndex(path) >= 0;
+	return IsLoadedChart(path) || mapSource_.FileIndex(path) >= 0 || draft_.source.FileIndex(path) >= 0;
+}
+
+bool ChartEditor::IsLoadedChart(const std::string& path) const {
+	const std::string& chart = ctx_.session.chart.SourcePath;
+	return !chart.empty() && (path == chart || ChartSource::PathKey(path) == ChartSource::PathKey(chart));
 }
 
 bool ChartEditor::ChartDirty() const {
@@ -612,7 +617,7 @@ bool ChartEditor::ConfirmQuit() const {
 std::map<std::string, std::string> ChartEditor::ChartTexts(bool saved) const {
 	std::map<std::string, std::string> texts;
 	for (const auto& doc : docs_) {
-		if (doc->path != ctx_.session.chart.SourcePath && IsChartFile(doc->path)) { texts[ChartSource::PathKey(doc->path)] = saved ? doc->savedText : CurrentText(*doc); }
+		if (!IsLoadedChart(doc->path) && IsChartFile(doc->path)) { texts[ChartSource::PathKey(doc->path)] = saved ? doc->savedText : CurrentText(*doc); }
 	}
 	return texts;
 }
@@ -676,10 +681,9 @@ ChartEditor::Document* ChartEditor::ChartDocument() {
 const ChartEditor::Document* ChartEditor::ChartDocument() const {
 	const std::string& path = ctx_.session.chart.SourcePath;
 	if (path.empty()) { return nullptr; }
-	for (const auto& doc : docs_) {
-		if (doc->path == path) { return doc.get(); }
-	}
-	return nullptr;
+	auto it = std::find_if(docs_.begin(), docs_.end(), [&](const auto& doc) { return doc->path == path; });
+	if (it == docs_.end()) { it = std::find_if(docs_.begin(), docs_.end(), [&](const auto& doc) { return IsLoadedChart(doc->path); }); }
+	return it != docs_.end() ? it->get() : nullptr;
 }
 
 ChartEditor::Document* ChartEditor::CourseDocument() { return loadError_.active ? FindDocument(loadError_.chart) : ChartDocument(); }
@@ -754,7 +758,7 @@ bool ChartEditor::Save(Document& doc) {
 	const ProfileScope profile("save");
 	if (doc.path.empty()) { return false; }
 	// 読み込んでいる譜面を保存するときは、先に、取り込むファイルの保存していない変更も保存する (読み直すときに、それも読むように)
-	if (doc.path == ctx_.session.chart.SourcePath) {
+	if (IsLoadedChart(doc.path)) {
 		for (auto& other : docs_) {
 			if (other.get() != &doc && other->dirty && IsChartFile(other->path) && !Save(*other)) { return false; }
 		}

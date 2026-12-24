@@ -150,8 +150,11 @@ public:
 	// #VARIABLE(Write, v, a~b) の v を使った式 (Math.sin(v) など) の GRADATION: 書く値は、その時点の v で式を計算し直したもの
 	// (FormulaScope::GradationOf)。nullptr なら values の値をそのまま書く
 	std::shared_ptr<const std::function<double(double)>> formula;
+	bool fixed = false; // 設定 ConstantSCROLL でスクロールを固定しているので、演奏では変えない (譜面エディターは values を読む)
 	// values の値 (式があれば v の値) から、書く値にする
 	double Output(double input) const { return formula ? (*formula)(input) : input; }
+	// 演奏中に値が変わるか
+	bool Moves() const { return !fixed && values.size() > 1; }
 };
 
 // #GRADATION 1 つ (ChartData::Gradations。命令のあった音符が TMGNoteData::GradationIndex で指す)。
@@ -216,6 +219,14 @@ struct JiroScrollStop {
 	double start = 0;
 	double duration = 0;
 	double bpm = 0;
+	int block = -1; // 書かれている #N/#E/#M のまとまり (ChartData::BranchBlocks の添字。分岐の外なら -1)
+	bool everyLane = false; // ほかの段にも効く (JiroBranchTimeline)
+};
+
+// 太鼓さん次郎の #SCROLL は段ごとに別々に進み、分岐の後も、出ている段の最後の値のまま続く。段で値が違うまま分岐を出たときの、段ごとの値
+struct JiroLaneScroll {
+	std::array<double, 3> x{}, y{}; // 普通・玄人・達人 (TJANoteData::Scroll・Scrolli と同じ)
+	static size_t LaneOf(BranchType branch) { return branch == BranchType::Expert ? 1 : branch == BranchType::Master ? 2 : 0; }
 };
 
 // .tja のノーツ 1 個 (実際には「ノーツ or 命令の発生点」)。
@@ -250,6 +261,7 @@ public:
 	// ---- 4 バイト ----
 	int JiroBreakCount = 0;     // このノーツまで (このノーツを含む) の BPMCHANGE (区間の区切り) の数 (TjaChartParser)
 	int JiroFollowNote = -1;   // 逆走くす玉の始点に使う同時刻の音符
+	int JiroLaneScroll = -1;   // 今の段で変わる #SCROLL (ChartData::JiroLaneScrolls の添字。-1 なら変わらない)
 
 	int SuddenFlag = 0;   // 2:出現待ち 1:停止中 0:通常 3:見えないまま (TJAPlayer3・OpenTaiko の、停止を指定しない #SUDDEN の連打・風船の始点)
 	int JPOSFlag = 0;     // 2:開始待ち 1:移動中 0:なし
@@ -263,9 +275,9 @@ public:
 	// EnvironmentMode = Taikodaijiro の重なり (ChartData::DaijiroSlots の添字。-1 なら重ならない。DaijiroEnvironment)
 	int DaijiroNoteSlot = -1;    // ノーツ
 	int DaijiroBarlineSlot = -1; // このノーツの位置の小節線
-	// 書かれている #BRANCHSTART (ChartData::BranchDatas の添字。分岐の外なら -1)。
-	// 大次郎の再現で、その #BRANCHSTART で選んだ分岐のノーツを後の分岐で消さないのに使う (BranchDirector::SettleNotesBefore)
-	int BranchGroup = -1;
+	// 書かれている #N/#E/#M のまとまり (ChartData::BranchBlocks の添字。分岐の外なら -1)。IsBranch と違い、分岐を決めても書き換えない。
+	// 分岐の中のノーツの流れをたどる (NoteIndex::Flow) のと、大次郎の再現で、どの #BRANCHSTART に書かれたノーツかを見る (BranchDirector) のに使う
+	int BranchBlock = -1;
 	// 太鼓さん大次郎の再現: 段の切り替えで、切り替え元の段と一緒に抜けていくダミーにした #BRANCHSTART の添字 (BranchDirector)
 	int DaijiroLeaveGroup = -1;
 
@@ -385,6 +397,9 @@ public:
 	int Layer = 0;
 	bool Overlay() const { return Layer != 0; }
 
+	// 書かれている #N/#E/#M のまとまり (TJANoteData::BranchBlock と同じ)
+	int BranchBlock = -1;
+
 	// ---- 1 バイト ----
 	BranchType DrawBranch = BranchType::Null;
 	BranchType IsBranch = BranchType::Null;
@@ -477,6 +492,13 @@ public:
 	double ExpertBranch = 0;
 	double MasterBranch = 0;
 	BranchType Chosen = BranchType::Null; // 決めた分岐 (決める前・条件が無いときは Null)
+};
+
+// #BRANCHSTART の中の、#N/#E/#M のまとまり 1 つ (ChartData::BranchBlocks。書かれた順)
+class BranchBlock {
+public:
+	int group = 0; // 書かれている #BRANCHSTART (ChartData::BranchDatas の添字)
+	BranchType branch = BranchType::Null;
 };
 
 } // namespace tmg

@@ -49,7 +49,7 @@ std::vector<ChartSourceMap::Slot> ChartSourceMap::SlotsOf(const std::vector<std:
 			continue;
 		}
 		const std::string_view notes = NotePart(lines[(size_t)i]);
-		for (size_t c = i == measure.firstLine ? measure.firstColumn : 0; c < notes.size(); ++c) {
+		for (size_t c = 0; c < notes.size(); ++c) {
 			if (notes[c] == ',') { return slots; }
 			if (IsDigit(notes[c])) { slots.push_back({ i, c }); }
 		}
@@ -67,12 +67,12 @@ int ChartSourceMap::NextLayerLine(int line, int end) const {
 	return it != layerLines_.end() && it->first < end ? it->first : -1;
 }
 
-int ChartSourceMap::LayerEndLine(int line) const {
+int ChartSourceMap::BlockEndLine(int line) const {
 	int result = line, depth = 0;
-	for (const auto& [at, mark] : layerLines_) {
+	for (const auto& [at, start] : blockLines_) {
 		if (at <= line) { continue; }
-		if (mark == LayerMark::Start) { ++depth; }
-		else if (mark == LayerMark::End && --depth < 0) {
+		if (start) { ++depth; }
+		else if (--depth < 0) {
 			result = at; // (line のある範囲の終わり。その外側にもあるかもしれないので、続けて見る)
 			depth = 0;
 		}
@@ -104,11 +104,11 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 		else if (name == "BRANCHEND" || name == "BRANCHSTART" || name == "END") { branch = BranchType::Null; }
 		branchOf[i] = branch;
 		if (const LayerMark mark = LayerMarkOf(lines[i]); mark != LayerMark::None) { layerLines_.emplace_back((int)i, mark); }
+		if (name == "LAYERSTART" || name == "LOOP" || name == "IF") { blockLines_.emplace_back((int)i, true); }
+		else if (name == "LAYEREND" || name == "LOOPEND" || name == "IFEND") { blockLines_.emplace_back((int)i, false); }
 	}
 
 	size_t valid = 0, used = 0;
-	int lastEndLine = -1;
-	size_t lastEndColumn = 0; // lastEndLine の行で、前の小節の ',' の後ろ
 	for (size_t b = 1; b < barlines.size(); ++b) {
 		if (barlines[b].SourceLine < 0) { continue; }
 		const int first = lineOf(barlines[b]);
@@ -116,13 +116,10 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 		if (first < 0) { continue; }
 		if (first >= (int)lines.size()) { continue; }
 		// 1 文字目の行に音符の文字があるか (無ければ文が読み込んだときと違う)
-		const size_t firstColumn = first == lastEndLine ? lastEndColumn : 0;
-		const std::string_view head = NotePart(lines[(size_t)first]);
-		if (firstColumn > head.size() || head.find_first_of("0123456789,", firstColumn) == std::string_view::npos) { continue; }
+		if (NotePart(lines[(size_t)first]).find_first_of("0123456789,") == std::string_view::npos) { continue; }
 		Measure m;
 		m.barline = (int)b;
 		m.firstLine = first;
-		m.firstColumn = firstColumn;
 		m.endLine = first;
 		m.start = barlines[b].AbsTime;
 		m.beat = barlines[b].Beat;
@@ -138,17 +135,14 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 				continue;
 			}
 			const std::string_view notes = NotePart(lines[(size_t)i]);
-			const size_t from = i == first ? firstColumn : 0;
-			for (size_t c = from; c < notes.size(); ++c) {
-				if (notes[c] == ',') {
+			for (const char c : notes) {
+				if (c == ',') {
 					closed = true;
-					lastEndLine = i;
-					lastEndColumn = c + 1;
 					break;
 				}
-				if (IsDigit(notes[c])) { ++m.slots; }
+				if (IsDigit(c)) { ++m.slots; }
 			}
-			if (notes.find_first_of("0123456789,", (std::min)(from, notes.size())) != std::string_view::npos) { m.endLine = i; }
+			if (notes.find_first_of("0123456789,") != std::string_view::npos) { m.endLine = i; }
 		}
 		if (m.spans.size() != (size_t)m.slots) { m.spans.clear(); } // (文字の数が合わなければ、等分とみる)
 		measures_.push_back(std::move(m));
@@ -263,7 +257,7 @@ bool ChartSourceMap::SlotAt(const std::vector<std::string>& lines, int line, siz
 		if (m.endLine < line) { continue; }
 		if (m.firstLine > line && found) { break; } // (その行の最後の音符)
 		std::vector<Slot> slots = SlotsOf(lines, m);
-		if (slots.empty()) { slots.push_back({ m.firstLine, m.firstColumn }); } // (空の小節は、頭)
+		if (slots.empty()) { slots.push_back({ m.firstLine, 0 }); } // (空の小節は、頭)
 		for (size_t i = 0; i < slots.size(); ++i) {
 			if (slots[i].line < line) { continue; }
 			if (slots[i].line > line) {
@@ -297,9 +291,8 @@ const ChartSourceMap::Measure* ChartSourceMap::MeasureOfBarline(int barline) con
 
 std::vector<const ChartSourceMap::Measure*> ChartSourceMap::Sequence(BranchType branch, int layer) const {
 	std::vector<const Measure*> sequence;
-	sequence.reserve(byLine_.size());
-	for (int index : byLine_) {
-		const Measure& m = measures_[(size_t)index];
+	sequence.reserve(measures_.size());
+	for (const Measure& m : measures_) {
 		if (m.layer == layer && (m.branch == BranchType::Null || m.branch == branch)) { sequence.push_back(&m); }
 	}
 	return sequence;

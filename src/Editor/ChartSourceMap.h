@@ -19,8 +19,7 @@ public:
 	class Measure {
 	public:
 		int barline = 0;        // cd.BarlineDatas の番号 (= 小節の番号。/barlinecount と同じ)
-		int firstLine = 0;      // 1 文字目 (音符の数字か ',') の行
-		size_t firstColumn = 0; // その行の中の始まり (1 行に "1111,2222," のように小節がいくつかあるとき、前の小節の ',' の後ろ)
+		int firstLine = 0;      // 1 文字目 (音符の数字か ',') の行 (読み込みは 1 行の最初の ',' までしか読まないので、1 行に小節は 1 つ。#LOOP の中の小節は、回るたびに同じ行)
 		int endLine = 0;        // ',' のある行 (無ければ最後の音符の行)
 		int slots = 0;          // 音符の数字の数 (0 なら空の小節 ",")
 		double start = 0;       // 頭の時刻 (譜面の時刻)
@@ -48,7 +47,7 @@ public:
 	// 小節線 (読み込んだ譜面) と、読み込んだときの文 (#INCLUDE を展開した行の並び) から作る。
 	// sourceFiles: 小節線の SourceFile の番号のファイル (ChartData::SourceFiles。0 は譜面のファイル)
 	void Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& sourceFiles, const ChartLines& source);
-	void Clear() { measures_.clear(); byLine_.clear(); layerLines_.clear(); }
+	void Clear() { measures_.clear(); byLine_.clear(); layerLines_.clear(); blockLines_.clear(); }
 	bool Valid() const { return !measures_.empty(); }
 	const std::vector<Measure>& Measures() const { return measures_; }
 
@@ -62,7 +61,7 @@ public:
 	const Measure* MeasureAt(double chartTime, BranchType branch) const;
 	// 小節線の番号 barline の小節 (無ければ nullptr)
 	const Measure* MeasureOfBarline(int barline) const;
-	// 文の順に並べた小節 (分岐の外の小節と、分岐 branch の小節のうち、流れ layer のもの)
+	// 演奏の順 (小節線の番号の順。#LOOP の中の小節は、回るたびに並ぶ) の小節 (分岐の外の小節と、分岐 branch の小節のうち、流れ layer のもの)
 	std::vector<const Measure*> Sequence(BranchType branch, int layer = 0) const;
 
 	// 重ねる範囲の境目の行 (#LAYERSTART・#LAYERAND・#LAYEREND)
@@ -70,8 +69,8 @@ public:
 	static LayerMark LayerMarkOf(std::string_view line);
 	// line 行目より後ろで、end 行目より前の、最初の境目の行 (無ければ -1)
 	int NextLayerLine(int line, int end) const;
-	// line 行目が重ねる範囲の中なら、それを閉じる #LAYEREND の行 (入れ子なら一番外側のもの。中でなければ line)
-	int LayerEndLine(int line) const;
+	// line 行目が、重ねる範囲・#LOOP・#IF の中なら、それを閉じる行 (#LAYEREND・#LOOPEND・#IFEND。入れ子なら一番外側のもの。中でなければ line)
+	int BlockEndLine(int line) const;
 
 	// 行の音符の部分 (コメントの前まで。命令の行・音符の無い行なら空)
 	static std::string_view NotePart(std::string_view line);
@@ -86,6 +85,7 @@ private:
 	std::vector<Measure> measures_; // 小節線の順
 	std::vector<int> byLine_;       // measures_ の番号を firstLine の順に並べたもの
 	std::vector<std::pair<int, LayerMark>> layerLines_; // 重ねる範囲の境目の行 (前から順に)
+	std::vector<std::pair<int, bool>> blockLines_; // 重ねる範囲・#LOOP・#IF を始める行 (true) と閉じる行 (false) (前から順に)
 };
 
 } // namespace tmg

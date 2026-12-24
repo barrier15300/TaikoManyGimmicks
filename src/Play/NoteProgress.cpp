@@ -136,15 +136,24 @@ void NoteProgress::AdvanceNote(Note& item, int& activeRolls, int& activeBalloons
 // 通過した変化点 i ごとに「i の次の変化点 j から後ろ」の BpmSpawnFlag を書き換える。
 // i が後ろへ進むほど j も後ろへ進み、後の書き換えが前の書き換えを上書きするので、
 // それぞれの書き換えは「次の書き換えの j の手前まで」だけ行えば同じ結果になる。
+// 譜面分岐があれば、演奏中と同じく段の流れごとに行う (分岐の外のノーツは、今の流れで決める。NoteIndex::Lanes)
 void NoteProgress::RebuildBpmSpawnForEdit(double displayTime) {
+	session_.index.Refresh(session_.chart);
+	for (const NoteIndex::FlowLane& lane : session_.index.Lanes()) { RebuildLaneBpmSpawn(lane, displayTime); }
+}
+
+void NoteProgress::RebuildLaneBpmSpawn(const NoteIndex::FlowLane& lane, double displayTime) {
 	auto& notes = session_.chart.TJANoteDatas;
-	const int size = (int)notes.size();
+	const auto& flow = session_.index.Flow();
+	auto decides = [&](int i) { return lane.current || notes[i].BranchBlock >= 0; };
 
 	std::vector<int>& changes = bpmChanges_;
 	changes.clear(); // 容量は残る
-	for (int i = 0; i < size; ++i) {
-		notes[i].BpmSpawnFlag = false;
-		if (notes[i].BpmchangeFlag) { changes.push_back(i); }
+	for (int r : lane.runs) {
+		for (int i = flow[r].first; i <= flow[r].last; ++i) {
+			if (decides(i)) { notes[i].BpmSpawnFlag = false; }
+			if (notes[i].BpmchangeFlag) { changes.push_back(i); }
+		}
 	}
 
 	std::vector<SpawnRewrite>& rewrites = spawnRewrites_;
@@ -161,14 +170,18 @@ void NoteProgress::RebuildBpmSpawnForEdit(double displayTime) {
 		}
 	}
 
-	for (size_t r = 0; r < rewrites.size(); ++r) {
-		const SpawnRewrite& rewrite = rewrites[r];
-		if (!rewrite.reverse) { continue; } // false はすでに入っている
-		const int end = r + 1 < rewrites.size() ? rewrites[r + 1].from : size;
-		const double reverseStart = notes[rewrite.from].AbsTime;
-		for (int k = rewrite.from; k < end; ++k) {
-			// 逆走区間: その変化点より手前に戻ってくるノーツを先に出す
-			notes[k].BpmSpawnFlag = notes[k].AbsTime < reverseStart;
+	size_t next = 0; // 次に始まる書き換え
+	bool reverse = false;
+	double reverseStart = 0;
+	for (int r : lane.runs) {
+		if (rewrites.empty()) { break; }
+		for (int k = (std::max)(flow[r].first, rewrites.front().from); k <= flow[r].last; ++k) {
+			for (; next < rewrites.size() && rewrites[next].from == k; ++next) {
+				reverse = rewrites[next].reverse;
+				reverseStart = notes[k].AbsTime;
+			}
+			// 逆走区間: その変化点より手前に戻ってくるノーツを先に出す (false はすでに入っている)
+			if (reverse && decides(k)) { notes[k].BpmSpawnFlag = notes[k].AbsTime < reverseStart; }
 		}
 	}
 }

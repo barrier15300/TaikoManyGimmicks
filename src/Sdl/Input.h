@@ -43,13 +43,13 @@ enum : int { Left = 1, Right = 2, Middle = 4 };
 
 namespace input {
 
-// 今押されているキー (キーコードの位置が 1)
+// 今押されているキー (キーコードの位置が 1)。前に読んでから今までに押して離したキーも、1 回だけ 1 にする (短く叩いた入力を落とさない)
 void KeyboardState(std::array<char, Key::Count>& state);
 // キーの名前 (表示用。今のキーボードの配列で、そのキーで入力される文字など)
 std::string KeyName(int key);
 
-// 押されているマウスのボタン (Mouse::Left などの OR)
-int MouseButtons();
+// 押されているマウスのボタン (Mouse::Left などの OR)。takeClicks: 前に takeClicks で読んでから今までに押して離したボタンも、1 回だけ入れる
+int MouseButtons(bool takeClicks = false);
 // マウスの位置 (ゲームの画面の座標)
 void MousePosition(int& x, int& y);
 // マウスをゲームの画面の (x, y) へ動かす (画面の外は端に収める)。

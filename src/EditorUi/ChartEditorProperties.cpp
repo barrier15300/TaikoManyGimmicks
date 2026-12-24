@@ -973,11 +973,11 @@ std::string Line(const TransformWriter& writer, const std::string& name, std::in
 
 constexpr LerpTemplate kLerpTemplates[] = {
 	{ TrKey("#SCROLL (複素数)"), false, [](const NoteTransform& a, const NoteTransform& b, const TransformWriter& writer) {
-		const double scale = writer.addScroll != 0 ? writer.addScroll : 1;
-		if (writer.tmg) { return Line(writer, "#SCROLL", { Pair(a.scrollX / scale, b.scrollX / scale), Pair(0.0 - a.scrollY, 0.0 - b.scrollY) }); }
+		const NoteTransform pa = writer.Plain(a), pb = writer.Plain(b); // (文に書く単位)
+		if (writer.tmg) { return Line(writer, "#SCROLL", { Pair(pa.scrollX, pb.scrollX), Pair(0.0 - pa.scrollY, 0.0 - pb.scrollY) }); }
 		const double sign = writer.imagDown ? 1 : -1;
-		const std::string imag = Pair(a.scrollY * sign + 0.0, b.scrollY * sign + 0.0);
-		return "#SCROLL " + Pair(a.scrollX / scale, b.scrollX / scale) + (imag.starts_with('-') ? "" : "+") + imag + "i";
+		const std::string imag = Pair(pa.scrollY * sign + 0.0, pb.scrollY * sign + 0.0);
+		return "#SCROLL " + Pair(pa.scrollX, pb.scrollX) + (imag.starts_with('-') ? "" : "+") + imag + "i";
 	} },
 	{ TrKey("#SCROLL (極座標)"), true, [](const NoteTransform& a, const NoteTransform& b, const TransformWriter& writer) {
 		const NoteTransform pa = writer.Plain(a), pb = writer.Plain(b); // (文に書く単位)

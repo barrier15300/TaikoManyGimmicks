@@ -351,7 +351,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 			const bool passedBeforeSlide = lastTime < ctx_.session.anim[Anim::Branch];
 			if (item.IsBranch == BranchType::Null && item.WrittenBranch == ends->second && !passedBeforeSlide) { slideBranch = ends->second; }
 			else if (item.IsBranch == BranchType::NotDisplay && item.WrittenBranch == ends->first &&
-				(item.BranchGroup == cd.DaijiroAnimationGroup || item.DaijiroLeaveGroup == cd.DaijiroAnimationGroup)) {
+				(cd.BranchGroupOf(item) == cd.DaijiroAnimationGroup || item.DaijiroLeaveGroup == cd.DaijiroAnimationGroup)) {
 				slideBranch = ends->first;
 			}
 		}
@@ -382,7 +382,9 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	if (cd.Environment == GameEnvironment::TJAPlayer) {
 		// TJAPlayer3: ノーツは回らない。小節線は進む向きと関係なく、虚部で回る (0〜4 で 1 回転。正なら時計回り)
 		sprite.theta = 0;
-		sprite.barlineTheta = item.Scrolli * (std::numbers::pi / 2);
+		// (設定 AddSCROLL の倍率は速さだけに効かせて、回る角度は譜面に書いてあるまま)
+		const double add = ctx_.config.AddSCROLL != 0 ? ctx_.config.AddSCROLL : 1;
+		sprite.barlineTheta = item.Scrolli / add * (std::numbers::pi / 2);
 	}
 	else {
 		sprite.theta = std::atan2(item.Scrolli, item.Scroll);
@@ -401,7 +403,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	}
 	if (judgeableBalloon) {
 		if (item.BalloonFlag == 1 && !overlapShifted) { sprite.x = 0; sprite.y = 0; }
-		if (item.BalloonFlag == 2) { sprite.x = endOffset().first + noteShiftX; sprite.y = endOffset().second + noteShiftY; }
+		if (item.BalloonFlag == 2) { sprite.x = endOffset().first + noteShiftX; sprite.y = endOffset().second + noteShiftY + slideY; }
 	}
 	return planned;
 }
@@ -682,7 +684,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTmgNote(int index, double
 	}
 	if (IsBalloonType(item.Type)) {
 		if (item.BalloonFlag == 1) { sprite.x = 0; sprite.y = 0; }
-		if (item.BalloonFlag == 2) { sprite.x = endOffset().first; sprite.y = endOffset().second; }
+		if (item.BalloonFlag == 2) { sprite.x = endOffset().first; sprite.y = endOffset().second + slideY; }
 	}
 	return planned;
 }
@@ -702,22 +704,33 @@ void PlayingRenderer::PlanTmgNotes() {
 	}
 
 	if (cd.ScrollType != SCROLLType::Normal) {
-		// BMSCROLL/HBSCROLL: 基準のノーツ (BMFlag・先頭) からの道のりを、ノーツごとの速さ (BPM × HISPEED) で足していく。
+		// BMSCROLL/HBSCROLL: 基準のノーツ (BMFlag・先頭) からの道のりを、流れの順 (NoteIndex::Flow) に、ノーツごとの速さ (BPM × HISPEED) で足していく。
 		// (今の速さで割って時刻に直さないので、HISPEED が 0 でも割らずに済む)
 		PerfMeter::Scope measure(perf.bmTime);
-		double anchor = 0;
-		double distance = 0;
-		const TMGNoteData* previous = nullptr; // 元の流れの、1 つ前のノーツ
-		for (TMGNoteData& item : notes) {
-			if (item.Overlay()) { continue; }
-			if (item.BMFlag || previous == nullptr) {
-				anchor = item.AbsTime;
-				distance = 0;
+		const std::vector<NoteIndex::FlowRun>& flow = ctx_.session.index.Flow();
+		for (const NoteIndex::FlowRun& run : flow) {
+			double anchor = 0;
+			double distance = 0;
+			double gap = run.gap; // 1 つ前のノーツからの時間
+			const TMGNoteData* previous = nullptr; // 元の流れの、1 つ前のノーツ
+			if (run.before >= 0) {
+				previous = &notes[flow[run.before].last];
+				anchor = previous->BMTime;
+				distance = previous->BMDistance;
 			}
-			else { distance += (previous->RelaTime + previous->DelayTime) * (previous->BPM * previous->HiSpeed); }
-			item.BMTime = anchor;
-			item.BMDistance = distance;
-			previous = &item;
+			for (int i = run.first; i <= run.last; ++i) {
+				TMGNoteData& item = notes[i];
+				if (item.Overlay()) { continue; }
+				if (item.BMFlag || previous == nullptr) {
+					anchor = item.AbsTime;
+					distance = 0;
+				}
+				else { distance += gap * (previous->BPM * previous->HiSpeed); }
+				item.BMTime = anchor;
+				item.BMDistance = distance;
+				previous = &item;
+				gap = item.RelaTime + item.DelayTime;
+			}
 		}
 		// #LAYERSTART で重ねたノーツは、元の流れの同じ時刻の場所に置く (そこに元の流れのノーツがあれば、そのノーツと同じ位置になる)。
 		// 重ねた範囲の中の BPM・HISPEED は、流れる速さには効かない (流れは元の範囲が決める)

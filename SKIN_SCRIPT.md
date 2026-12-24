@@ -606,6 +606,7 @@ gfx.notes(res.note, { barline = 0xFFFFFF, branch_barline = 0xFFFF00 })
 
 このフレームに描く音符と小節線を、全部描きます（数が多いので、本体がまとめて描きます）。並べ方・大きさ・向き・色は譜面が決めます。
 音符の大きさは skinconfig.json の `Note`、小節線の太さと長さは `Barline` です。
+`gfx.clip`・`gfx.bright`・`gfx.blend` などの描く設定は、`gfx.notes` には効きません（初めの状態に戻して描きます）。音符を範囲で切る・エフェクトを掛けるときは、レイヤーの中で描いてください。
 
 | 描き方 | 意味 |
 |---|---|

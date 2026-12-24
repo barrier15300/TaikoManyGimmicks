@@ -51,6 +51,7 @@ ChartSetup::SongRequest ChartSetup::BeginSong(const GameConfig& config, ChartDat
 		ReuseOrLoadSong(chart, *cached);
 	}
 	else {
+		ReleaseSong(chart); // (取得できなかったときに、譜面制作モードで引き継いだ前の譜面の曲を鳴らさない)
 		request.fetchUrl = info.waveUrl;
 	}
 	return request;

@@ -674,9 +674,9 @@ private:
 	int playPendingLine_ = -1;
 	std::string playPendingPath_;
 	int playPendingBarline_ = -1;   // (小節。-1 なら使わない)
-	double playPendingTime_ = -1;   // (曲の時刻。負なら使わない)
+	std::optional<double> playPendingTime_; // (曲の時刻。曲の頭より前なら負。無ければ使わない)
 	// 読み込んでいる譜面のタブに未保存の変更があれば、保存して、読み直した後に再生するように覚える (true なら、呼んだところは再生を頼まない)
-	bool SaveBeforePlay(int line, int barline, double songTime);
+	bool SaveBeforePlay(int line, int barline, std::optional<double> songTime);
 	bool openWhenLoaded_ = false;
 	std::string syncedChart_;       // 文書を合わせたときの、読み込んでいる譜面 (変わったら、その譜面のタブを選ぶ)
 	bool textFocused_ = false;      // テキストに入力している (その間、Ctrl+Z などはテキストの部品が自分で受ける)
@@ -794,6 +794,8 @@ private:
 	ChartLines mapSource_; // map_ を作ったときの文 (読み込んだ譜面のファイル。#INCLUDE を展開した行)
 	// ---- 譜面のファイル (読み込んでいる譜面と、#INCLUDE で取り込むファイル) ----
 	bool IsChartFile(const std::string& path) const;
+	// path が、読み込んでいる譜面のファイルか (選曲画面の譜面は相対パス、落とした譜面は絶対パスで、同じファイルでも書き方が違うことがある)
+	bool IsLoadedChart(const std::string& path) const;
 	bool ChartDirty() const;              // どれかに保存していない変更がある
 	// 譜面のファイルの文が変わった回数 (書き換え・開く・閉じる・保存・読み直し。減らない)。保存していない文を読み直すかの目安
 	int ChartEditVersion() const { return chartTextsVersion_; }

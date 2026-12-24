@@ -116,11 +116,9 @@ void AudioFetcher::Run(std::string url, std::string ytDlpPath, std::string ffmpe
 	ChildProcess::Arguments command = { ExternalTools::Locate(ytDlpPath.empty() ? std::string("yt-dlp") : ytDlpPath),
 		"--no-playlist", "--newline", "--color", "never", "--encoding", "utf-8", "-f", "bestaudio/best",
 		"-x", "--audio-format", "vorbis", "-o", outputTemplate };
-	std::string ffmpeg = ffmpegPath;
-	if (ffmpeg.empty()) {
-		if (const auto found = ExternalTools::Find("ffmpeg")) { ffmpeg = Encoding::FromPath(*found); }
-	}
-	if (!ffmpeg.empty()) { command.insert(command.end(), { "--ffmpeg-location", ffmpeg }); }
+	// (名前だけなら、tools にあるもの。無ければ渡さない: yt-dlp は --ffmpeg-location をパスとして読み、名前だけでは見つけられない。渡さなければ PATH から探す)
+	const std::string ffmpeg = ExternalTools::Locate(ffmpegPath.empty() ? std::string("ffmpeg") : ffmpegPath);
+	if (const std::filesystem::path path = Encoding::ToPath(ffmpeg); path.has_parent_path() || path.has_root_name()) { command.insert(command.end(), { "--ffmpeg-location", ffmpeg }); }
 	command.insert(command.end(), { "--", url });
 
 	ChildProcess process;

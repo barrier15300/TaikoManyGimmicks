@@ -354,7 +354,7 @@ bool GradationSetting::EvenTimes() const {
 
 GradationRead GradationRead::Of(const ChartData& chart, size_t index, const NoteTransform& base, double addScroll) {
 	GradationRead read;
-	const double add = addScroll != 0 ? addScroll : 1; // (スクロールの実部: 書いてある値 × AddSCROLL が読み込んだ値)
+	const double add = addScroll != 0 ? addScroll : 1; // (スクロール: 書いてある値 × AddSCROLL が読み込んだ値)
 	const GradationData* gradation = index < chart.TMGNoteDatas.size() ? chart.GradationOf(chart.TMGNoteDatas[index]) : nullptr;
 	if (gradation == nullptr || gradation->Flag != GradationType::Start) { return read; }
 	const GradationData& g = *gradation;
@@ -395,14 +395,14 @@ GradationRead GradationRead::Of(const ChartData& chart, size_t index, const Note
 		// 回る数: 前のキーから近い向きへ回したときとの差 (1 回転の何回分か)
 		double extra = 0;
 		for (size_t k = 0; k < count; ++k) {
-			const double radius = valueAt(P::ScrollRadius, k, std::hypot(base.scrollX / add, base.scrollY));
+			const double radius = valueAt(P::ScrollRadius, k, std::hypot(base.scrollX, base.scrollY));
 			const double div = valueAt(P::ScrollDivValue, k, read.polarDiv);
 			const double theta = valueAt(P::ScrollTheta, k, 0);
 			const double angle = 2 * std::numbers::pi / (div > 0 ? div : 360) * theta;
-			read.keys[k].scrollX = radius * std::cos(angle) * add;
+			read.keys[k].scrollX = radius * std::cos(angle);
 			read.keys[k].scrollY = -radius * std::sin(angle);
 			// (分割数がキーごとに違えば、読んだときの分割数の単位にして覚える)
-			read.polarSeries.radius.push_back(radius);
+			read.polarSeries.radius.push_back(radius / add);
 			read.polarSeries.theta.push_back(div > 0 && div != read.polarDiv ? theta / div * read.polarDiv : theta);
 			if (k > 0) {
 				const double delta = theta - valueAt(P::ScrollTheta, k - 1, 0);
@@ -415,7 +415,7 @@ GradationRead GradationRead::Of(const ChartData& chart, size_t index, const Note
 	}
 	else if (has(P::Scroll) || has(P::Scrolli)) {
 		for (size_t k = 0; k < count; ++k) {
-			read.keys[k].scrollX = valueAt(P::Scroll, k, base.scrollX / add) * add;
+			read.keys[k].scrollX = valueAt(P::Scroll, k, base.scrollX);
 			read.keys[k].scrollY = valueAt(P::Scrolli, k, base.scrollY); // (Scrolli は画面の向きで持っている)
 		}
 		mark(Group::Scroll);
@@ -452,7 +452,10 @@ double TransformWriter::PolarTheta(const NoteTransform& value) const {
 
 NoteTransform TransformWriter::Plain(const NoteTransform& value) const {
 	NoteTransform plain = value;
-	if (addScroll != 0) { plain.scrollX /= addScroll; }
+	if (addScroll != 0) {
+		plain.scrollX /= addScroll;
+		plain.scrollY /= addScroll;
+	}
 	return plain;
 }
 
@@ -501,7 +504,7 @@ bool TransformWriter::Read(const std::string& line, const Localization& lang, No
 		if (name == "#SCROLL") {
 			const std::optional<ChartSyntax::ComplexScroll> complex = rest.find('i') != std::string::npos ? ChartSyntax::SplitComplexScroll("#SCROLL " + rest) : std::nullopt;
 			value.scrollX = (complex ? parse(complex->real) : number(0)) * addScroll;
-			const double imag = complex ? parse(complex->imag) * (complex->plus ? 1 : -1) : 0;
+			const double imag = complex ? parse(complex->imag) * (complex->plus ? 1 : -1) * addScroll : 0;
 			value.scrollY = imagDown ? imag : -imag;
 			touch(Group::Scroll);
 			return true;
@@ -545,11 +548,11 @@ bool TransformWriter::Read(const std::string& line, const Localization& lang, No
 		if (args.size() == 3) {
 			const double radius = number(0), angle = 2 * std::numbers::pi / number(1) * number(2);
 			value.scrollX = radius * std::cos(angle) * addScroll;
-			value.scrollY = -radius * std::sin(angle);
+			value.scrollY = -radius * std::sin(angle) * addScroll;
 		}
 		else {
 			value.scrollX = number(0) * addScroll;
-			value.scrollY = args.size() == 2 ? -number(1) : 0;
+			value.scrollY = args.size() == 2 ? -number(1) * addScroll : 0;
 		}
 		touch(Group::Scroll);
 		return true;
@@ -657,14 +660,14 @@ std::vector<std::string> TransformWriter::Commands(const NoteTransform& from, co
 	}
 
 	if (changed(Group::Scroll)) {
-		const double real = addScroll != 0 ? to.scrollX / addScroll : to.scrollX;
-		const double up = -to.scrollY; // 譜面の表記の虚部 (上が正)
+		const NoteTransform plain = Plain(to); // (文に書く単位)
+		const double real = plain.scrollX;
+		const double up = -plain.scrollY; // 譜面の表記の虚部 (上が正)
 		if (!tmg) {
-			const double imag = imagDown ? to.scrollY : up;
+			const double imag = imagDown ? plain.scrollY : up;
 			commands.push_back(Differs(imag, 0) ? "#SCROLL " + Number(real) + (imag < 0 ? "-" : "+") + Number(std::abs(imag)) + "i" : "#SCROLL " + Number(real));
 		}
 		else if (polar) {
-			const NoteTransform plain = Plain(to);
 			commands.push_back("#SCROLL(" + Number(std::hypot(plain.scrollX, plain.scrollY)) + ", " + Number(polarDiv > 0 ? polarDiv : 360) + ", " + Number(PolarTheta(plain)) + ")");
 		}
 		else {
@@ -773,7 +776,7 @@ std::vector<std::string> TransformWriter::GradationBlock(std::span<const NoteTra
 		}
 		else {
 			const double add = addScroll != 0 ? addScroll : 1;
-			values.push_back("#SCROLL(" + Series(keys, [add](const NoteTransform& key) { return Number(key.scrollX / add); }) + ", " + Series(keys, [](const NoteTransform& key) { return Number(-key.scrollY); }) + ")");
+			values.push_back("#SCROLL(" + Series(keys, [add](const NoteTransform& key) { return Number(key.scrollX / add); }) + ", " + Series(keys, [add](const NoteTransform& key) { return Number(-key.scrollY / add); }) + ")");
 		}
 	}
 	if (changed(Group::Hit) || changed(Group::Delay)) {

@@ -134,6 +134,7 @@ std::string SettingActions::Reload(GameContext& ctx) {
 	if (SettingsLocked(ctx)) { return lang.Tr("録画の書き出し中は設定を読み直せません"); }
 	if (ctx.scene.Is(SceneId::Config)) { return lang.Tr("設定画面を閉じてから読み直してください"); }
 	GameConfig loaded;
+	loaded.Language = ctx.config.Language; // (書いていなければ、今の言語のまま: 初めの値は OS の言語で決めている。Application)
 	KeyConfig keys;
 	if (std::string problem = ctx.settings.Reload(loaded, keys, lang); !problem.empty()) { return problem; }
 	std::string changed, notes;

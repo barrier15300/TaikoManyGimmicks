@@ -106,7 +106,7 @@ public:
 // 極座標で書いてあった GRADATION のスクロールの、キーごとの半径と角度 (書いてあったまま。書き直すとき、値を変えなかったキーはこれで書く)
 class PolarSeries {
 public:
-	std::vector<double> radius;    // (負もある)
+	std::vector<double> radius;    // (負もある。設定 AddSCROLL を掛ける前の、文に書く値)
 	std::vector<double> theta;     // (1 回転を分割数で等分した単位。回った分も足したまま)
 	int turns = 0;                 // 回った数 (GradationSetting::polarTurns に読んだもの)
 	bool Fits(size_t count) const { return radius.size() == count && theta.size() == count; }
@@ -130,7 +130,7 @@ public:
 	PolarSeries polarSeries;       //   その半径と角度
 
 	// 譜面 chart の音符 chart.TMGNoteDatas[index] が #GRADATION(Start) の音符なら読む。base: 変わらないまとまりの値 (その音符の値)。
-	// addScroll: 設定の AddSCROLL (スクロールの実部は、読み込んだ音符の値と同じく、これを掛けた値にする)
+	// addScroll: 設定の AddSCROLL (読み込んだスクロールには掛けてある。文に書く値 (polarSeries) は、これで割る)
 	static GradationRead Of(const ChartData& chart, size_t index, const NoteTransform& base, double addScroll = 1);
 };
 
@@ -147,7 +147,7 @@ public:
 	bool polar = false;       // #SCROLL を極座標 (半径, 分割数, 角度) で書く
 	double polarDiv = 360;    // その分割数 (1 回転を何等分した角度で書くか)
 	bool imagDown = false;    // .tja の虚部の向きが下 (TJAPlayer の再現)
-	double addScroll = 1;     // 設定の AddSCROLL (読み込みで実部に掛かるので、書くときに割る)
+	double addScroll = 1;     // 設定の AddSCROLL (読み込みでスクロールに掛かるので、書くときに割る)
 	// 秒数を「240 ÷ BPM × k ÷ 分割数」(1 小節の k / 分割数) の式で書く (.tmg だけ。secDivision が 0 なら数で書く)
 	double secBpm = 0;
 	int secDivision = 0;
@@ -170,7 +170,7 @@ public:
 	static bool Near(NoteTransform::Group group, const NoteTransform& a, const NoteTransform& b);
 	// 極座標の角度 (1 回転を polarDiv 等分した単位。反時計回りが正。value は文に書く単位 (Plain))
 	double PolarTheta(const NoteTransform& value) const;
-	// 文に書く単位の値 (スクロールの実部を AddSCROLL で割ったもの。読み込んだ値は掛けてある)
+	// 文に書く単位の値 (スクロールを AddSCROLL で割ったもの。読み込んだ値は掛けてある)
 	NoteTransform Plain(const NoteTransform& value) const;
 	// 命令の行 (#GRADATION の値の並びでないもの) を読んで、その値を value に入れる (Commands の逆)。
 	// 知っている命令なら true で、touched に変えるまとまりの印を付ける。数式などが読めなければ FormulaError

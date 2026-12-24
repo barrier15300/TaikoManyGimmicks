@@ -6,6 +6,7 @@
 #include "Chart/ChartSyntax.h"
 #include "Chart/ChartParseCommon.h"
 #include "Chart/ChartReadOptions.h"
+#include "Chart/JiroBranchTimeline.h"
 
 namespace tmg {
 
@@ -52,6 +53,7 @@ private:
 	void JposScroll(const std::string& line);
 	void Lyric(const std::string& line);
 	void EnterBranch(BranchType branch);
+	void PlaceLaneEndEvents();
 
 	// 命令名の後ろの引数部分
 	static std::string ArgumentText(const std::string& line, size_t nameLength);
@@ -114,12 +116,12 @@ private:
 	double offset_ = 0;
 	double branchaddtime_ = 0;
 	bool readbarflag_ = false;
+	bool barClosed_ = false; // 今の小節の ',' を読んだ (後に続くのは、',' の無い、コースの最後の小節の文字)
 	bool nowbarlineoffflag_ = false;
 	bool nowbranchstartflag_ = false;
 	bool branchstartfindflag_ = false;
 	int noteCount_ = 0;
-	int rollStartIndex_ = 0;
-	bool rollStartFlag_ = false;
+	ChartParseCommon::OpenRolls openRolls_; // 始まって、まだ終わっていない連打
 	// 太鼓さん次郎の BPMCHANGE によるズレの再現 (EnvironmentMode = Taikojiro)
 	//   次郎は #BPMCHANGE のたびに「BPMCHANGE が掛かった最初の 1 小節の長さ」と「次の BPMCHANGE までの残りの小節をまとめた長さ」を
 	//   それぞれミリ秒未満を切り捨てて計算しているらしく、1 回につき 0～2ms 判定位置が早くなる
@@ -138,6 +140,30 @@ private:
 	};
 	JiroDelay jiro_;
 	JiroDelay jiroBranchBase_;   // 分岐開始時点の jiro_ (#N/#E/#M で戻す)
+
+	// 太鼓さん次郎の分岐: 段で命令が違うときは、最初の段の時間の並びを後の段も使う (EnvironmentMode = Taikojiro。JiroBranchTimeline)
+	JiroBranchTimeline jiroLanes_;
+	TJANoteData jiroLeadEnd_;    // 最初の段の終わりの雛形 (分岐の後はここから続く)
+	double jiroLeadEndLow_ = 0;
+	JiroDelay jiroLeadEndDelay_;
+	// 最初の段のノーツを置く前に、小節の頭と BPM の変わり目を覚える
+	void RecordJiroLead(bool newMeasure, bool emptyBar);
+	// 後の段のノーツを置く前に、最初の段の並びから時刻と BPM を決める
+	struct JiroPlace {
+		double step = 0;   // 置く文字の長さ (秒)
+		double offset = 0; // かたまり (小節の頭か BPM の変わり目) の頭からの時間 (秒)
+	};
+	JiroPlace FollowJiroLead(bool newMeasure, bool emptyBar);
+	// 今の小節の、位置 until より手前にある最初の段の BPM の変わり目に、空白のノーツを置く
+	void PlaceJiroTempoMarks(double until);
+	// 最初の段の並びを使うのをやめて、最初の段の終わりに戻る
+	void LeaveJiroLanes();
+	// これから置くノーツの時刻を変える (直前に置いたノーツの間隔も合わせる)
+	void MoveTo(double time, double low);
+	// #SCROLL の段ごとの今の値 (次郎では、分岐の後も段ごとに続く)
+	JiroLaneScroll jiroLaneScroll_;
+	void KeepJiroLaneScroll();
+	void UseJiroLaneScroll();
 
 	// 太鼓さん大次郎の重なり (EnvironmentMode = Taikodaijiro。DaijiroEnvironment)
 	//   #BRANCHSTART ごとに、#N / #E / #M のまとまりの要素 (ノーツ・小節線) を書かれた順に覚え、Finish で重なりの組を作る

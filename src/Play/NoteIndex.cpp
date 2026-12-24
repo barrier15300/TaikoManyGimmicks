@@ -83,8 +83,14 @@ void NoteIndex::Refresh(const ChartData& chart) {
 		return;
 	}
 	if (builtBranchRevision_ == chart.BranchRevision && builtBranch_ == chart.NowBranchFlag) { return; }
-	if (chart.TMGChartFlag) { BuildBranchLists(chart.TMGNoteDatas, chart.NowBranchFlag); }
-	else { BuildBranchLists(chart.TJANoteDatas, chart.NowBranchFlag); }
+	if (chart.TMGChartFlag) {
+		BuildBranchLists(chart.TMGNoteDatas, chart.NowBranchFlag);
+		BuildFlow(chart.TMGNoteDatas, chart);
+	}
+	else {
+		BuildBranchLists(chart.TJANoteDatas, chart.NowBranchFlag);
+		BuildFlow(chart.TJANoteDatas, chart);
+	}
 	builtBranchRevision_ = chart.BranchRevision;
 	builtBranch_ = chart.NowBranchFlag;
 	++revision_;
@@ -173,6 +179,55 @@ void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, BranchType now)
 	if (now != BranchType::Null && (int)now < (int)byBranch_.size()) {
 		onBranch_[1] = &byBranch_[(int)now];
 		onBranchCount_ = 2;
+	}
+}
+
+template<class Note>
+void NoteIndex::BuildFlow(const std::vector<Note>& notes, const ChartData& chart) {
+	flow_.clear();
+	int block = -1;
+	for (int i = 0; i < (int)notes.size(); ++i) {
+		if (notes[i].Overlay()) { continue; }
+		if (flow_.empty() || notes[i].BranchBlock != block) {
+			block = notes[i].BranchBlock;
+			flow_.emplace_back().first = i;
+		}
+		flow_.back().last = i;
+	}
+	lanes_.assign(flow_.size() > 1 ? 4 : 1, FlowLane());
+	lanes_.back().current = true;
+
+	const bool afterLastWritten = chart.Environment == GameEnvironment::TJAPlayer && !chart.TMGChartFlag;
+	int tail = -1;     // ここまでの流れの終わり
+	int entrance = -1; // 今の #BRANCHSTART (か分岐の外) に入る前の、流れの終わり
+	int group = -1;    // 今の #BRANCHSTART
+	for (int r = 0; r < (int)flow_.size(); ++r) {
+		FlowRun& run = flow_[(size_t)r];
+		const Note& first = notes[(size_t)run.first];
+		const int inside = chart.BranchGroupOf(first);
+		if (r == 0 || inside != group) {
+			entrance = tail;
+			group = inside;
+		}
+		run.before = entrance;
+		if (run.before >= 0) {
+			const Note& from = notes[(size_t)flow_[(size_t)run.before].last];
+			run.gap = first.AbsTime - from.AbsTime;
+			// (次のまとまりの前にあるノーツの RelaTime は、分岐の始まりに戻る分だけ減らしてあるので、続いているかは時刻でも確かめる)
+			run.direct = run.before == r - 1 && std::abs(from.RelaTime + from.DelayTime - run.gap) < 1e-6;
+			if (run.direct) { run.gap = from.RelaTime + from.DelayTime; } // (足す順の違いで丸めが変わらないように)
+		}
+
+		const BranchType branch = inside < 0 ? BranchType::Null : chart.BranchBlocks[(size_t)first.BranchBlock].branch;
+		const bool flowing = chart.BlockFlows(first.BranchBlock);
+		if (flowing || afterLastWritten) { tail = r; }
+		if (flowing) { lanes_.back().runs.push_back(r); }
+		if (lanes_.size() > 1) {
+			constexpr std::array<BranchType, 3> kLanes{ BranchType::Normal, BranchType::Expert, BranchType::Master };
+			for (size_t k = 0; k < kLanes.size(); ++k) {
+				if (inside < 0 || branch == kLanes[k]) { lanes_[k].runs.push_back(r); }
+			}
+		}
 	}
 }
 

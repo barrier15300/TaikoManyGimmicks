@@ -35,6 +35,7 @@ void ChartLoader::Start() {
 	const bool reloadDropped = previous.ChartCreateMode && previous.SourceFromDrag && !previous.SourcePath.empty() && ctx_.dragFilePath.empty();
 	const std::string reloadPath = reloadDropped ? previous.SourcePath : std::string();
 	const int reloadCourse = previous.SourceCourse;
+	if (!previous.SourcePath.empty()) { barlinePath_ = previous.SourcePath; }
 	ResetSession();
 
 	// 演奏データを書き出すために、演奏した譜面を同じコース・同じ乱数の種で読み直す
@@ -267,6 +268,7 @@ void ChartLoader::AdoptParsedChart() {
 	work_.Reset();        // 前の譜面の中身を捨てる (領域は次の読み込みで使い回す)
 
 	carry.Restore(cd);
+	if (ChartSource::PathKey(barlinePath_) != ChartSource::PathKey(job_.path)) { cd.BarlineIndex = 0; } // (別の譜面は、初めから)
 	cd.ChartCreateMode = chartCreateMode;
 	cd.SourcePath = job_.path;
 	cd.SourceFromDrag = job_.fromDrag;

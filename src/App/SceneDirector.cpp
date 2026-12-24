@@ -1,4 +1,5 @@
 ﻿#include "App/SceneDirector.h"
+#include "App/ChartSetup.h"
 #include "App/SettingActions.h"
 #include "App/SkinLoading.h"
 #include "Chart/ChartSource.h"
@@ -218,6 +219,8 @@ void SceneDirector::EnterCurrentScene() {
 		ctx_.chartSkin.clear();
 		if (ctx_.skin.FolderName() != SkinLoading::Wanted(ctx_)) { ReloadSkin(); }
 	}
+	// 譜面が決めた効果音の音量 (SEVOL:・#CHANGESEVOL) も、その間だけ
+	if (current != SceneId::ChartLoad && current != SceneId::Playing && current != SceneId::Result) { ctx_.skin.SetSeVolume(ctx_.config.SeVolume255()); }
 	SceneOf(current).OnEnter();
 }
 
@@ -372,6 +375,9 @@ bool SceneDirector::IsExporting() const {
 // 動画を書き出している間は、書き出す動画の大きさが変わらないように、画面の大きさは前のままにする
 void SceneDirector::ReloadSkin() {
 	SkinLoading::Load(ctx_, SkinLoading::Wanted(ctx_), IsExporting());
+	// (効果音は、設定の音量で読み込まれる: 演奏・結果の画面では、譜面が決めた音量に戻す。演奏中は、次の処理で #CHANGESEVOL も)
+	if (ctx_.scene.Is(SceneId::Playing) || ctx_.scene.Is(SceneId::Result)) { ChartSetup::ApplySeVolume(ctx_.config, ctx_.skin, ctx_.session.chart.HeaderSeVolume); }
+	playing_.OnSkinReloaded();
 }
 
 // 曲リストを読み直す。読み込み中は画面が止まるので、先にメッセージだけ表示しておく

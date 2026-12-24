@@ -94,6 +94,20 @@ void SongLibrary::ReportFailures(const std::vector<std::string>& failures, bool 
 	Dialog::Notify(text, "WARNING", quiet);
 }
 
+namespace {
+
+// 同じフォルダーの中の a が b より名前の順で前か
+bool NameBefore(const std::filesystem::path& a, const std::filesystem::path& b) {
+	using Char = std::filesystem::path::value_type;
+	const auto order = [](Char c) { return (std::uint32_t)(std::make_unsigned_t<Char>)(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c); };
+	const auto& x = a.native();
+	const auto& y = b.native();
+	const auto compared = std::lexicographical_compare_three_way(x.begin(), x.end(), y.begin(), y.end(), [&](Char p, Char q) { return order(p) <=> order(q); });
+	return compared != 0 ? compared < 0 : x < y;
+}
+
+} // namespace
+
 void SongLibrary::ScanDirectory(const std::filesystem::path& directory, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state) {
 	if (auto ini = GenreIni::Read(directory)) {
 		SongBox box;
@@ -123,9 +137,12 @@ void SongLibrary::ScanDirectory(const std::filesystem::path& directory, std::vec
 void SongLibrary::ScanContents(const std::filesystem::path& directory, std::vector<SongBox>& out, const SongBox& colorSource, ScanState& state) {
 	// (directory_iterator の例外は受けずに error_code で知る。範囲 for の ++ は例外を投げるので使わない)
 	std::error_code error;
+	std::vector<std::filesystem::directory_entry> entries;
 	std::filesystem::directory_iterator it(directory, error);
-	for (const std::filesystem::directory_iterator end; !error && it != end; it.increment(error)) {
-		const std::filesystem::directory_entry& entry = *it;
+	for (const std::filesystem::directory_iterator end; !error && it != end; it.increment(error)) { entries.push_back(*it); }
+	// 名前の順に並べる (NTFS と同じく、英字の大文字・小文字を区別しない順)。Linux や共有フォルダーでは、フォルダーを読んだ順が決まっていない
+	std::sort(entries.begin(), entries.end(), [](const std::filesystem::directory_entry& a, const std::filesystem::directory_entry& b) { return NameBefore(a.path(), b.path()); });
+	for (const std::filesystem::directory_entry& entry : entries) {
 		std::error_code entryError;
 		if (!entry.is_directory(entryError)) {
 			AddSong(entry.path(), out, colorSource, state);

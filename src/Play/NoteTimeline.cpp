@@ -5,8 +5,9 @@
 namespace tmg {
 
 double NoteTimeline::TjaDrawTime(double time) const {
-	// 重なる停止も譜面に書かれた順に適用する。
+	// 重なる停止も譜面に書かれた順に適用する。ほかの段に書かれた停止は効かない。
 	for (const auto& stop : session_.chart.JiroScrollStops) {
+		if (!stop.everyLane && !session_.chart.BlockFlows(stop.block)) { continue; }
 		if (stop.start <= time && time <= stop.start + stop.duration) { time = stop.start; }
 	}
 	return time;
@@ -140,6 +141,7 @@ bool NoteTimeline::BeginUpdate(double drawTime) {
 	NoteIndex& index = session_.index;
 	index.Refresh(cd);
 	EnsureInitialState(notes);
+	if constexpr (std::is_same_v<Note, TJANoteData>) { ApplyJiroLaneScroll(); }
 	const bool editing = cd.ChartCreateMode;
 	if (editing) { RestoreForEdit(notes); }
 
@@ -282,9 +284,8 @@ void NoteTimeline::UpdateSudden(std::vector<Note>& notes, int index) {
 	const bool onBranch = OnBranch(item);
 	if (item.AbsTime - item.SuddenSpawnSec < drawTime_ && item.SuddenFlag == 2 && onBranch) {
 		item.SuddenFlag = 1;
-		if (IsRollType(item.Type)) {
-			notes[item.RollEndIndex].SuddenFlag = 1;
-		}
+		// (連打は、終点も一緒に出る。終点の手前で SUDDEN をやめてあれば、終点は初めから流れているので止めない)
+		if (IsRollType(item.Type) && notes[item.RollEndIndex].SuddenFlag == 2) { notes[item.RollEndIndex].SuddenFlag = 1; }
 	}
 	if (item.AbsTime - item.SuddenMotionSec < drawTime_ && item.SuddenFlag == 1 && onBranch) {
 		item.SuddenFlag = 0;
@@ -304,6 +305,7 @@ void NoteTimeline::UpdateBmScroll(std::vector<Note>& notes) {
 		bmEditing_ = false;
 		bmRevision_ = index.BuildRevision();
 		bmCursor_ = 0;
+		passedBpmChanges_.clear();
 	}
 	else if constexpr (!std::is_same_v<Note, TMGNoteData>) {
 		if (cd.JiroScrollRounding && drawTime_ < lastBmDrawTime_) {
@@ -314,9 +316,14 @@ void NoteTimeline::UpdateBmScroll(std::vector<Note>& notes) {
 				notes[i].BpmchangeFlag = i == 0 || notes[i].JiroBreakCount != notes[i - 1].JiroBreakCount;
 			}
 			bmCursor_ = 0;
+			passedBpmChanges_.clear();
 		}
 	}
 	lastBmDrawTime_ = drawTime_;
+	if constexpr (!std::is_same_v<Note, TMGNoteData>) {
+		if (cd.ScrollType != SCROLLType::Normal && bmFlowRevision_ != index.Revision()) { RefreshBpmSpawn(notes); }
+	}
+	bmFlowRevision_ = index.Revision();
 	// 前のフレームから描画の時刻までに過ぎたノーツを、旧実装と同じく配列の順に処理する
 	// (逆走式ダミーはノーツや BPMCHANGE が 0.2ms 未満の間隔で並ぶことがあり、旧実装はそれらを配列の順に処理していた。
 	//  時刻の順に変えると BpmSpawnFlag が変わってしまうので、順序は旧実装に合わせる)
@@ -339,32 +346,11 @@ void NoteTimeline::RebuildBmTime() {
 	auto& notes = cd.TJANoteDatas;
 	if (cd.ScrollType == SCROLLType::Normal || notes.empty()) { return; }
 
+	const std::vector<NoteIndex::FlowRun>& flow = session_.index.Flow();
 	const bool jiro = cd.JiroScrollRounding;
-	if (jiro && jiroRevision_ != session_.index.BuildRevision()) {
-		jiroRevision_ = session_.index.BuildRevision();
-		jiroSegments_.clear();
-		jiroPrefix_.clear();
-		jiroTempoNotes_.clear();
-		jiroTempoTimes_.Clear();
-		const auto& rolls = session_.index.RollNotes();
-		const bool hasTimedPositions = std::any_of(rolls.begin(), rolls.end(),
-			[&](int i) { return notes[i].JiroTimedPosition; });
-		if (hasTimedPositions) {
-			jiroTempoTimes_.Add(notes.front().AbsTime, 0);
-			jiroTempoNotes_.push_back(0);
-		}
-		for (size_t i = 1; i < notes.size(); ++i) {
-			if (notes[i].JiroBreakCount == notes[i - 1].JiroBreakCount) { continue; }
-			jiroSegments_.push_back(notes[i].JiroSegmentPx);
-			if (hasTimedPositions) {
-				jiroTempoTimes_.Add(notes[i].AbsTime, (int)jiroTempoNotes_.size());
-				jiroTempoNotes_.push_back((int)i);
-			}
-		}
-		if (hasTimedPositions) { jiroTempoTimes_.Sort(); }
-		jiroStopsByTime_ = cd.JiroScrollStops;
-		std::stable_sort(jiroStopsByTime_.begin(), jiroStopsByTime_.end(),
-			[](const auto& a, const auto& b) { return a.start < b.start; });
+	if (jiro && jiroRevision_ != session_.index.Revision()) {
+		jiroRevision_ = session_.index.Revision();
+		BuildJiroSegments();
 	}
 	const bool bmScroll = cd.ScrollType == SCROLLType::BMScroll; // (BMSCROLL はスクロールを使わない)
 	const auto firstStop = jiro ? std::lower_bound(jiroStopsByTime_.begin(), jiroStopsByTime_.end(), drawTime_,
@@ -373,55 +359,165 @@ void NoteTimeline::RebuildBmTime() {
 	const int currentTempo = jiro && !jiroTempoNotes_.empty() ? JiroTempoAt(drawTime_) : 0;
 
 	if (cd.Environment == GameEnvironment::TJAPlayer) {
-		// TJAPlayer3: 判定枠を過ぎたノーツも今の BPM で流れる。最後に過ぎたノーツを基準に、前後とも今の BPM でつなぐ
+		// TJAPlayer3: 判定枠を過ぎたノーツも今の BPM で流れる。今の流れで最後に過ぎたノーツを基準に、前後とも今の BPM でつなぐ
 		int anchor = 0;
 		for (int i = (int)notes.size() - 1; i > 0; --i) {
-			if (notes[i].BMFlag) { anchor = i; break; }
+			if (notes[i].BMFlag && (flow.size() == 1 || cd.OnPlayableBranch(notes[i]))) { anchor = i; break; }
 		}
 		auto interval = [&](const TJANoteData& n) { return (n.RelaTime + n.DelayTime) / (cd.NowBPM / n.BPM); };
+		// 流れのひと続き run の始めのノーツと、その前のノーツの間
+		auto entry = [&](const NoteIndex::FlowRun& run) { return run.gap / (cd.NowBPM / notes[flow[run.before].last].BPM); };
+		size_t anchorRun = 0;
+		while (flow[anchorRun].last < anchor) { ++anchorRun; }
+		pathRuns_.assign(flow.size(), 0);
 		notes[anchor].BMTime = notes[anchor].AbsTime;
-		for (int i = anchor - 1; i >= 0; --i) { notes[i].BMTime = notes[i + 1].BMTime - interval(notes[i]); }
-		for (int i = anchor + 1, size = (int)notes.size(); i < size; ++i) { notes[i].BMTime = notes[i - 1].BMTime + interval(notes[i - 1]); }
+		size_t back = anchorRun;
+		for (int i = anchor;;) { // 流れをさかのぼる
+			pathRuns_[back] = 1;
+			for (; i > flow[back].first; --i) { notes[i - 1].BMTime = notes[i].BMTime - interval(notes[i - 1]); }
+			if (flow[back].before < 0) { break; }
+			const int from = flow[flow[back].before].last;
+			notes[from].BMTime = notes[i].BMTime - entry(flow[back]);
+			back = (size_t)flow[back].before;
+			i = from;
+		}
+		for (size_t r = 0; r < flow.size(); ++r) { // 残り (基準の後と、ほかの段) を、前から
+			if (pathRuns_[r] && r != anchorRun) { continue; }
+			const NoteIndex::FlowRun& run = flow[r];
+			for (int i = r == anchorRun ? anchor + 1 : run.first; i <= run.last; ++i) {
+				notes[i].BMTime = i == run.first ? notes[flow[run.before].last].BMTime + entry(run) : notes[i - 1].BMTime + interval(notes[i - 1]);
+			}
+		}
 		return;
 	}
 
-	double time = notes[0].AbsTime;
-	int chainBreaks = 0; // 足し始めたノーツまでの区切りの数
-	for (int i = 0, size = (int)notes.size(); i < size; ++i) {
-		TJANoteData& item = notes[i];
-		if (item.BMFlag || i == 0) {
-			time = item.AbsTime;
-			item.BMTime = item.AbsTime;
-			chainBreaks = item.JiroBreakCount;
+	for (size_t r = 0; r < flow.size(); ++r) {
+		const NoteIndex::FlowRun& run = flow[r];
+		double time = 0;
+		int chainBreaks = 0; // 足し始めたノーツまでの区切り
+		if (run.before >= 0) { // 流れの中で 1 つ前のノーツの続きから
+			const TJANoteData& from = notes[flow[run.before].last];
+			time = run.direct
+				? from.BMTime + (from.RelaTime / (cd.NowBPM / from.BPM) + from.DelayTime / (cd.NowBPM / from.BPM))
+				: from.BMTime + run.gap / (cd.NowBPM / from.BPM);
+			if (jiro) { chainBreaks = jiroRuns_[run.before].chainBreak; }
 		}
-		else {
-			const TJANoteData& prev = notes[i - 1];
-			time += prev.RelaTime / (cd.NowBPM / prev.BPM) + prev.DelayTime / (cd.NowBPM / prev.BPM);
-			item.BMTime = time;
-		}
+		for (int i = run.first; i <= run.last; ++i) {
+			TJANoteData& item = notes[i];
+			if (item.BMFlag || i == 0) {
+				time = item.AbsTime;
+				item.BMTime = item.AbsTime;
+				if (jiro) { chainBreaks = JiroBreakAt(r, item); }
+			}
+			else {
+				if (i != run.first) {
+					const TJANoteData& prev = notes[i - 1];
+					time += prev.RelaTime / (cd.NowBPM / prev.BPM) + prev.DelayTime / (cd.NowBPM / prev.BPM);
+				}
+				item.BMTime = time;
+			}
 
-		item.JiroOffsetX = 0;
-		item.JiroOffsetY = 0;
-		if (!jiro || (!item.JiroTimedPosition && item.AbsTime < drawTime_)) { continue; }
-		// 描画時刻からノーツまでにある正の #DELAY を、区間丸めとは独立に引く。
-		const size_t lastStopIndex = std::upper_bound(firstStop, jiroStopsByTime_.end(), item.AbsTime,
-			[](double time, const auto& stop) { return time < stop.start; }) - jiroStopsByTime_.begin();
-		if (item.JiroTimedPosition) {
-			const int targetTempo = JiroTempoAt(item.AbsTime);
-			auto offset = [&](double scroll) {
-				return JiroTimedTravel(scroll, item.AbsTime, currentTempo, targetTempo) +
-					JiroOffset(scroll, 0, 0, firstStopIndex, lastStopIndex);
-			};
-			item.JiroOffsetX = offset(bmScroll ? 1 : item.Scroll);
-			if (!bmScroll) { item.JiroOffsetY = offset(item.Scrolli); }
-			continue;
+			item.JiroOffsetX = 0;
+			item.JiroOffsetY = 0;
+			if (!jiro || (!item.JiroTimedPosition && item.AbsTime < drawTime_)) { continue; }
+			// 描画時刻からノーツまでにある正の #DELAY を、区間丸めとは独立に引く。
+			const size_t lastStopIndex = std::upper_bound(firstStop, jiroStopsByTime_.end(), item.AbsTime,
+				[](double time, const auto& stop) { return time < stop.start; }) - jiroStopsByTime_.begin();
+			if (item.JiroTimedPosition) {
+				const int targetTempo = JiroTempoAt(item.AbsTime);
+				auto offset = [&](double scroll) {
+					return JiroTimedTravel(scroll, item.AbsTime, currentTempo, targetTempo) +
+						JiroOffset(scroll, 0, 0, firstStopIndex, lastStopIndex);
+				};
+				item.JiroOffsetX = offset(bmScroll ? 1 : item.Scroll);
+				if (!bmScroll) { item.JiroOffsetY = offset(item.Scrolli); }
+				continue;
+			}
+			const int itemBreak = JiroBreakAt(r, item);
+			const int fromBreak = item.BpmSpawnFlag ? itemBreak : chainBreaks;
+			item.JiroOffsetX = JiroOffset(bmScroll ? 1 : item.Scroll, fromBreak, itemBreak, firstStopIndex, lastStopIndex);
+			if (!bmScroll) {
+				item.JiroOffsetY = JiroOffset(item.Scrolli, fromBreak, itemBreak, firstStopIndex, lastStopIndex);
+			}
 		}
-		const int fromBreak = item.BpmSpawnFlag ? item.JiroBreakCount : chainBreaks;
-		item.JiroOffsetX = JiroOffset(bmScroll ? 1 : item.Scroll, fromBreak, item.JiroBreakCount, firstStopIndex, lastStopIndex);
-		if (!bmScroll) {
-			item.JiroOffsetY = JiroOffset(item.Scrolli, fromBreak, item.JiroBreakCount, firstStopIndex, lastStopIndex);
+		if (jiro) { jiroRuns_[r].chainBreak = chainBreaks; }
+	}
+}
+
+// 太鼓さん次郎の環境: 分岐の後のノーツの #SCROLL を、今の段のものにする (JiroLaneScroll)
+void NoteTimeline::ApplyJiroLaneScroll() {
+	ChartData& cd = session_.chart;
+	if (cd.JiroLaneScrolls.empty() || laneScrollRevision_ == session_.index.Revision()) { return; }
+	laneScrollRevision_ = session_.index.Revision();
+	const size_t lane = JiroLaneScroll::LaneOf(cd.NowBranchFlag);
+	for (TJANoteData& note : cd.TJANoteDatas) {
+		if (note.JiroLaneScroll < 0) { continue; }
+		const JiroLaneScroll& scroll = cd.JiroLaneScrolls[(size_t)note.JiroLaneScroll];
+		note.Scroll = scroll.x[lane];
+		note.Scrolli = scroll.y[lane];
+	}
+}
+
+// 太鼓さん次郎の環境: 区切り (BPMCHANGE) ごとの、手前の区間の長さと、停止・時刻で引く BPM の一覧を作る
+void NoteTimeline::BuildJiroSegments() {
+	const ChartData& cd = session_.chart;
+	const auto& notes = cd.TJANoteDatas;
+	const std::vector<NoteIndex::FlowRun>& flow = session_.index.Flow();
+	jiroSegments_.clear();
+	jiroPreviousBreaks_.clear();
+	jiroPrefix_.clear();
+	jiroTempoNotes_.clear();
+	jiroTempoTimes_.Clear();
+	jiroRuns_.assign(flow.size(), JiroRun());
+	const auto& rolls = session_.index.RollNotes();
+	const bool hasTimedPositions = std::any_of(rolls.begin(), rolls.end(),
+		[&](int i) { return notes[i].JiroTimedPosition; });
+	if (hasTimedPositions) {
+		jiroTempoTimes_.Add(notes.front().AbsTime, 0);
+		jiroTempoNotes_.push_back(0);
+	}
+	for (size_t r = 0; r < flow.size(); ++r) {
+		const NoteIndex::FlowRun& run = flow[r];
+		JiroRun& state = jiroRuns_[r];
+		state.written = run.first == 0 ? 0 : notes[run.first - 1].JiroBreakCount;
+		if (run.before >= 0) {
+			const JiroRun& from = jiroRuns_[run.before];
+			const TJANoteData& last = notes[flow[run.before].last];
+			state.entered = JiroBreakAt((size_t)run.before, last);
+			state.length = from.length + run.gap * last.BPM * JiroEnvironment::PxPerBpmSec;
+			state.measured = from.measured && run.direct;
+		}
+		int previousBreak = state.entered;
+		for (int i = run.first; i <= run.last; ++i) {
+			const TJANoteData& note = notes[i];
+			if (i > 0 && note.JiroBreakCount != notes[i - 1].JiroBreakCount) {
+				jiroSegments_.push_back(state.measured ? note.JiroSegmentPx : state.length);
+				jiroPreviousBreaks_.push_back(previousBreak);
+				previousBreak = note.JiroBreakCount;
+				state.length = 0;
+				state.measured = true;
+				// (時刻で引く BPM は、今の流れのものだけ)
+				if (hasTimedPositions && (flow.size() == 1 || cd.OnPlayableBranch(note))) {
+					jiroTempoTimes_.Add(note.AbsTime, (int)jiroTempoNotes_.size());
+					jiroTempoNotes_.push_back(i);
+				}
+			}
+			if (i < run.last) { state.length += (note.RelaTime + note.DelayTime) * note.BPM * JiroEnvironment::PxPerBpmSec; }
 		}
 	}
+	if (hasTimedPositions) { jiroTempoTimes_.Sort(); }
+	jiroStopsByTime_.clear();
+	for (const JiroScrollStop& stop : cd.JiroScrollStops) {
+		if (stop.everyLane || cd.BlockFlows(stop.block)) { jiroStopsByTime_.push_back(stop); }
+	}
+	std::stable_sort(jiroStopsByTime_.begin(), jiroStopsByTime_.end(),
+		[](const auto& a, const auto& b) { return a.start < b.start; });
+}
+
+// 流れのひと続き run の中のノーツから見て、流れの中で最後に通った区切り (そのノーツを含む。無ければ 0)
+int NoteTimeline::JiroBreakAt(size_t run, const TJANoteData& note) const {
+	const JiroRun& state = jiroRuns_[run];
+	return note.JiroBreakCount > state.written ? note.JiroBreakCount : state.entered;
 }
 
 int NoteTimeline::JiroTempoAt(double time) const {
@@ -463,7 +559,7 @@ double NoteTimeline::JiroOffset(double scroll, int fromBreak, int toBreak, size_
 	if (sums.rounding.empty()) {
 		sums.rounding.resize(jiroSegments_.size() + 1);
 		for (size_t k = 0; k < jiroSegments_.size(); ++k) {
-			sums.rounding[k + 1] = sums.rounding[k] + JiroEnvironment::ScrollRounding(jiroSegments_[k], scroll);
+			sums.rounding[k + 1] = sums.rounding[jiroPreviousBreaks_[k]] + JiroEnvironment::ScrollRounding(jiroSegments_[k], scroll);
 		}
 		sums.stops.resize(jiroStopsByTime_.size() + 1);
 		for (size_t k = 0; k < jiroStopsByTime_.size(); ++k) {
@@ -476,27 +572,47 @@ double NoteTimeline::JiroOffset(double scroll, int fromBreak, int toBreak, size_
 }
 
 void NoteTimeline::UpdateBpmSpawn(std::vector<TJANoteData>& notes, int i) {
-	const int size = (int)notes.size();
-	if (notes[i].BPM * notes[i].Beat < 0) {
-		notes[i].BpmchangeFlag = false;
-		return;
-	}
 	notes[i].BpmchangeFlag = false;
-	// 次の (まだ通過していない) BPM 変化を探す
-	for (int j = i + 1; j < size; ++j) {
-		if (!notes[j].BpmchangeFlag) { continue; }
-		if (notes[j].BPM * notes[j].Beat < 0) {
-			// 逆走区間: その変化点より手前に戻ってくるノーツを先に出す
-			for (int k = j; k < size; ++k) {
-				notes[k].BpmSpawnFlag = notes[k].AbsTime < notes[j].AbsTime;
-			}
+	if (notes[i].BPM * notes[i].Beat < 0) { return; }
+	const auto& lanes = session_.index.Lanes();
+	if (lanes.size() > 1) { passedBpmChanges_.push_back(i); }
+	for (const NoteIndex::FlowLane& lane : lanes) { ShowReturningNotes(notes, lane, i); }
+}
+
+// 段の流れ lane で、変化点 i の次の (まだ通過していない) 変化点を探し、そこから後ろのノーツの BpmSpawnFlag を決める (i がその段に無ければ何もしない)
+void NoteTimeline::ShowReturningNotes(std::vector<TJANoteData>& notes, const NoteIndex::FlowLane& lane, int i) {
+	const auto& flow = session_.index.Flow();
+	bool found = false;
+	int next = -1;
+	bool reverse = false;
+	for (int r : lane.runs) {
+		const NoteIndex::FlowRun& run = flow[r];
+		if (run.last < i) { continue; }
+		if (!found) {
+			if (run.first > i) { return; }
+			found = true;
 		}
-		else {
-			for (int k = j; k < size; ++k) {
-				notes[k].BpmSpawnFlag = false;
+		for (int k = (std::max)(run.first, i + 1); k <= run.last; ++k) {
+			if (next < 0) {
+				if (!notes[k].BpmchangeFlag) { continue; }
+				next = k;
+				reverse = notes[k].BPM * notes[k].Beat < 0;
 			}
+			// 逆走区間: その変化点より手前に戻ってくるノーツを先に出す (分岐の外のノーツは、今の流れで決める)
+			if (lane.current || notes[k].BranchBlock >= 0) { notes[k].BpmSpawnFlag = reverse && notes[k].AbsTime < notes[next].AbsTime; }
 		}
-		break;
+	}
+}
+
+void NoteTimeline::RefreshBpmSpawn(std::vector<TJANoteData>& notes) {
+	const ChartData& cd = session_.chart;
+	const auto& lanes = session_.index.Lanes();
+	if (lanes.empty()) { return; }
+	for (size_t k = passedBpmChanges_.size(); k-- > 0;) {
+		const int i = passedBpmChanges_[k];
+		if (!cd.BlockFlows(notes[i].BranchBlock)) { continue; }
+		ShowReturningNotes(notes, lanes.back(), i);
+		return;
 	}
 }
 
@@ -690,7 +806,7 @@ void NoteTimeline::Materialize(int note) {
 	TMGNoteData& target = notes[note];
 	const size_t first = (size_t)slotValueFirst_[slot];
 	for (size_t k = 0; k < g.Tracks.size() && first + k < slotValues_.size(); ++k) {
-		if (g.Tracks[k].values.size() <= 1) { continue; }
+		if (!g.Tracks[k].Moves()) { continue; }
 		target.*TMGNoteData::GradationTarget(g.Tracks[k].param) = slotValues_[first + k];
 	}
 	noteStamp_[note] = slotStamp_[slot];

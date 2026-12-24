@@ -124,8 +124,7 @@ public:
 bool ChartEditor::CanEditChart(std::string& reason, bool draft) const {
 	const ChartData& cd = ctx_.session.chart;
 	const Localization& lang = ctx_.lang;
-	const auto it = std::find_if(docs_.begin(), docs_.end(), [&cd](const auto& doc) { return doc->path == cd.SourcePath; });
-	if (!ctx_.scene.Is(SceneId::Playing) || !cd.ChartCreateMode || it == docs_.end()) {
+	if (!ctx_.scene.Is(SceneId::Playing) || !cd.ChartCreateMode || ChartDocument() == nullptr) {
 		reason = lang.Tr("書き換えられるのは、譜面制作モードで止めているときだけです");
 		return false;
 	}
@@ -272,7 +271,9 @@ bool ChartEditor::SnapToGrid(double songTime, const ChartSourceMap::Measure*& me
 	position = (int)std::lround(measure->FractionAt(chartTime) * grid);
 	if (position >= grid) {
 		// 次の小節の頭
-		if (const ChartSourceMap::Measure* next = MeasureForEdit(measure->end); next != nullptr && next != measure) {
+		// (小節の終わりは頭 + 長さなので、次の小節の頭とは、足し算の丸めの分ずれることがある: 少し後ろの時刻で探す)
+		constexpr double kSameTime = 1e-6;
+		if (const ChartSourceMap::Measure* next = MeasureForEdit(measure->end + kSameTime); next != nullptr && next != measure) {
 			measure = next;
 			position = 0;
 		}
@@ -332,13 +333,13 @@ bool ChartEditor::AppendMeasures(int count, int position, char type) {
 		}
 	}
 	const int grid = TicksOf(last); // (足す小節は最後の小節と同じ拍子)
-	// (最後の小節が重ねる範囲の中なら、#LAYEREND の後ろに足す: 重ねた範囲の長さや、そろえる位置を変えない)
-	const int after = NotesMap().LayerEndLine(last.endLine);
+	// (最後の小節が重ねる範囲・#LOOP・#IF の中なら、それを閉じる行の後ろに足す: 重ねた範囲の長さや、そろえる位置を変えない。#LOOP の回数だけ増えない)
+	const int after = NotesMap().BlockEndLine(last.endLine);
 	if (last.endLine < 0 || after >= (int)NotesLines().size()) {
 		SetStatus(lang.Tr("譜面の文が読み込んだときと違うので、書き換えられません"), true);
 		return false;
 	}
-	// 最後の小節の ',' の行 (か #LAYEREND の行) の後ろに、空の小節 (",") と、音符を置く小節を足す (字下げはその行と同じ)
+	// 最後の小節の ',' の行 (か、範囲を閉じる行) の後ろに、空の小節 (",") と、音符を置く小節を足す (字下げはその行と同じ)
 	const std::string& endLine = NotesLines()[(size_t)after];
 	const std::string indent = endLine.substr(0, endLine.find_first_not_of(" \t") == std::string::npos ? 0 : endLine.find_first_not_of(" \t"));
 	NoteEditing::Edit edit;
@@ -391,6 +392,22 @@ bool ChartEditor::PlaceRoll(const ChartSourceMap::Measure& a, int aGrid, int aPo
 	NoteEditing::Edit edit;
 	NoteEditing::Error error = NoteEditing::Error::TextChanged;
 	if (firstIt != sequence.end() && lastIt != sequence.end() && firstIt <= lastIt) {
+		// #LOOP の中の小節は、何回目でも同じ文。始まり・終わりの小節が間にもう一度出てくる連打や、
+		// ほかの回で始まりの後に終わりが来ない連打は、文に書けない
+		bool repeats = std::any_of(firstIt, lastIt, [&](const ChartSourceMap::Measure* m) { return (m != &first && m->firstLine == first.firstLine) || m->firstLine == last.firstLine; });
+		bool open = false;
+		for (const ChartSourceMap::Measure* m : sequence) {
+			if (first.firstLine == last.firstLine) { break; }
+			if (m->firstLine == last.firstLine) { open = false; }
+			if (m->firstLine == first.firstLine) {
+				repeats = repeats || open;
+				open = true;
+			}
+		}
+		if (repeats || open) {
+			SetStatus(lang.Tr("#LOOP で繰り返す小節なので、次の回までまたぐ連打は置けません"), true);
+			return false;
+		}
 		// 前からある連打・風船の途中には置かない: 始まりの前に閉じていない連打があると、置いた始まりがその終わりとして読まれ、
 		// 終わりの後ろに前の連打の終わりが残ると、それが次の音符になって、頼んだのと違う形になる
 		const std::optional<ChartSourceMap::Slot> before = PreviousNote(NotesLines(), sequence, (size_t)(firstIt - sequence.begin()), firstGrid, firstPosition);
@@ -527,7 +544,7 @@ bool ChartEditor::PlaceCommandAt(double songTime, bool remove) {
 	if (count > 0 && ((long long)position * count) % grid == 0) { slot = slots[(size_t)((long long)position * count / grid)]; }
 	else if (count == 0 && position == 0) {
 		const std::string_view notes = ChartSourceMap::NotePart(lines[(size_t)m.endLine]);
-		const size_t comma = notes.find(',', m.endLine == m.firstLine ? m.firstColumn : 0);
+		const size_t comma = notes.find(',');
 		if (comma == std::string_view::npos) { return CommitNotesEdit(NoteEditing::Error::TextChanged, {}, "", ""); }
 		slot = { m.endLine, comma };
 	}

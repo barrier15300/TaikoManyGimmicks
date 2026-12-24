@@ -51,7 +51,7 @@ public:
 	const std::vector<int>& StoppedSuddenNotes() const { return stoppedSudden_; }
 
 	// BMSCROLL/HBSCROLL (.tja): 今の BPM で流れたとした場合の時刻 (BMTime) を作り直す。UpdateTja の後、位置を求める前に毎フレーム呼ぶ。
-	//   通過したノーツ (BMFlag) から配列の順に「次のノーツまでの間隔 × そのノーツの BPM / 今の BPM」を足していく。
+	//   通過したノーツ (BMFlag) から流れの順 (NoteIndex::Flow) に「次のノーツまでの間隔 × そのノーツの BPM / 今の BPM」を足していく。
 	//   太鼓さん次郎の環境で読んだ譜面 (JiroScrollRounding) なら、区間ごとの切り捨てによる位置のずれ (JiroOffsetX/Y) も求める:
 	//   通過したノーツから見て、間にある区切り (BPMCHANGE) で終わる区間の分だけ (JiroEnvironment::ScrollRounding)
 	void RebuildBmTime();
@@ -71,8 +71,11 @@ private:
 	//   前のフレームから描画の時刻までに過ぎたノーツを、配列の順に 1 回ずつ処理する (旧実装はゲーム処理の 1 回ごとに配列の順)
 	template<class Note> void UpdateBmScroll(std::vector<Note>& notes);
 	// 通過した BPMCHANGE (index) の次の変化点が逆走 (BPM × 拍子 < 0) なら、その変化点より前の時刻に戻ってくるノーツを先に出す
-	// (旧 NoteProgress::UpdateBpmSpawnForPlay。処理した変化点は BpmchangeFlag を下ろす)
+	// (旧 NoteProgress::UpdateBpmSpawnForPlay。処理した変化点は BpmchangeFlag を下ろす)。次の変化点は、同じ段の流れの中で探す (NoteIndex::Lanes)
 	void UpdateBpmSpawn(std::vector<TJANoteData>& notes, int index);
+	void ShowReturningNotes(std::vector<TJANoteData>& notes, const NoteIndex::FlowLane& lane, int index);
+	// 分岐が決まって今の流れが変わったとき、今の流れの、最後に通過した変化点をもう一度処理する
+	void RefreshBpmSpawn(std::vector<TJANoteData>& notes);
 	template<class Note> void CollectStoppedSudden(const std::vector<Note>& notes);
 	void ApplyNoteSpawn(TMGNoteData& item, int index);
 	// 旧実装の 1 範囲分の処理。値を書き込んだうえで「変化の途中か」(次のフレームも計算が要るか) を返す
@@ -89,6 +92,9 @@ private:
 	// ゴーゴーの始まった時刻は、戻す前もゴーゴー中で進め直した後もゴーゴー中なら引き継ぐ (KeepGogoStartForEdit)
 	template<class Note> void RestoreForEdit(std::vector<Note>& notes);
 	void KeepGogoStartForEdit();
+	void ApplyJiroLaneScroll();
+	void BuildJiroSegments();
+	int JiroBreakAt(size_t run, const TJANoteData& note) const;
 	double JiroOffset(double scroll, int fromBreak, int toBreak, size_t firstStop, size_t lastStop);
 	double JiroTimedTravel(double scroll, double noteTime, int current, int target);
 	int JiroTempoAt(double time) const;
@@ -126,11 +132,28 @@ private:
 	// TJAPlayer3 の JPOSSCROLL (前のフレームの演奏の時刻からの差分で動かす) の、前のフレームの時刻
 	double jposPreviousTime_ = -std::numeric_limits<double>::infinity();
 	std::vector<int> bmWork_; // このフレームに過ぎたノーツ (使い回す)
+	int bmFlowRevision_ = -1;           // 今の流れの版 (NoteIndex::Revision)
+	std::vector<int> passedBpmChanges_; // 通過した変化点 (逆走でないもの。通過した順)。譜面分岐のある譜面だけ
+	std::vector<char> pathRuns_;        // RebuildBmTime (TJAPlayer の環境): 基準のノーツからさかのぼった、流れのひと続き (使い回す)
 
 	// RebuildBmTime の区間ごとの切り捨て (太鼓さん次郎の環境)。区切りごとの切り捨てのずれは、ノーツのスクロールによって変わる
 	// (区間の長さ × スクロールを切り捨てる) ので、使ったスクロールの値ごとに「最初の区切りからの合計」を作っておく
-	int jiroRevision_ = -1;                              // NoteIndex::BuildRevision (譜面が変わったら作り直す)
+	// 区切りの番号は、配列の順に 1 から数えたもの (TJANoteData::JiroBreakCount)。譜面分岐があると、配列で手前の区切りは別の段のもののことがあるので、
+	// 区切りごとに、流れの中で 1 つ手前の区切り (jiroPreviousBreaks_) からの長さで求め、そこからの合計にする
+	int laneScrollRevision_ = -1;                        // NoteIndex::Revision (ApplyJiroLaneScroll)
+	int jiroRevision_ = -1;                              // NoteIndex::Revision (譜面・今の流れが変わったら作り直す)
 	std::vector<double> jiroSegments_;                   // 区切りごとの手前の区間の長さ (px。スクロール 1)
+	std::vector<int> jiroPreviousBreaks_;                // 区切りごとの、流れの中で 1 つ手前の区切り (無ければ 0)
+	// 流れのひと続き (NoteIndex::Flow と同じ並び) の区切り
+	class JiroRun {
+	public:
+		int written = 0;      // 配列で、このひと続きより前にある区切りの数
+		int entered = 0;      // 流れの中で、このひと続きに入る前の最後の区切り
+		double length = 0;    // 最後の区切りから、終わりのノーツまでの長さ (px)
+		bool measured = true; // 次の区切りの手前の長さに、読み込んだときの値 (JiroSegmentPx。配列の順に測ったもの) が使えるか
+		int chainBreak = 0;   // 終わりのノーツの位置を足し始めたノーツの区切り (RebuildBmTime が毎フレーム書く)
+	};
+	std::vector<JiroRun> jiroRuns_;
 	std::vector<JiroScrollStop> jiroStopsByTime_;
 	std::vector<int> jiroTempoNotes_; // BPMCHANGE の一覧 (譜面に書かれた順)
 	NoteIndex::TimeList jiroTempoTimes_;

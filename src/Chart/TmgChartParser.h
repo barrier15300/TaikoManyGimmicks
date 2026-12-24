@@ -16,7 +16,6 @@ namespace tmg {
 class TmgChartFlow {
 protected:
 	TMGNoteData current_;     // 次に置くノーツの雛形 (旧 TMGMainData)
-	TMGNoteData branchBase_;  // 分岐開始時点の雛形 (旧 TMGMemData)
 	// 次に置くノーツに付ける #GRADATION・#NOTESPAWN・#CHANGESEVOL・#FORCEEND (ノーツの外に置くもの。
 	// 置くときに ChartData::Gradations・NoteSpawns・SeVolumeChanges・ForceEndNotes へ移す。PlaceNote)
 	class PendingEvents {
@@ -27,7 +26,6 @@ protected:
 		bool forceEnd = false;
 	};
 	PendingEvents pending_;            // current_ に付ける分
-	PendingEvents branchBasePending_;  // branchBase_ に付ける分
 
 	double barlineTime_ = 0;        // この流れで最後に置いた小節線の時刻 (#BRANCHSTART の判定の時刻)
 	bool nowbarlineoffflag_ = false;
@@ -37,9 +35,13 @@ protected:
 	bool nowbranchstartflag_ = false;
 	size_t branchLayer_ = 0;        // 今の #BRANCHSTART を書いた所の、#LAYERSTART の深さ
 
-	int gradationstartindex_ = 0;
-	int gradationlatestindex_ = -1; // #GRADATION(Start)〜(End) の間: 一番新しい GRADATION (Start か、その続き) を持つ音符 (無ければ -1)
-	bool gradationActive_ = false;  // #GRADATION(Start)〜(End) の間
+	class GradationState {
+	public:
+		int start = 0;       // #GRADATION(Start) の音符
+		int latest = -1;     // #GRADATION(Start)〜(End) の間: 一番新しい GRADATION (Start か、その続き) を持つ音符 (無ければ -1)
+		bool active = false; // #GRADATION(Start)〜(End) の間
+	};
+	GradationState gradation_;
 
 	// 効いている #NOTESPAWN の、出る (消える) 時刻と、その命令の付いた音符
 	class SpawnTime {
@@ -56,8 +58,20 @@ protected:
 	};
 	SpawnEffect spawn_;
 
-	int rollStartIndex_ = 0;
-	bool rollStartFlag_ = false;
+	ChartParseCommon::OpenRolls openRolls_; // 始まって、まだ終わっていない連打
+
+	// 分岐の始まりの状態 (最初の #N()・#E()・#M() の所)。どの段も、ここから読む (TmgChartParser::EnterBranch)
+	class BranchBase {
+	public:
+		TMGNoteData note;      // 雛形 (旧 TMGMemData)
+		PendingEvents pending; // その雛形に付ける分
+		bool barlineOff = false;
+		GradationState gradation;
+		FormulaScope::GradationLists gradations; // #VARIABLE(Write, v, a~b) の値の並び
+		SpawnEffect spawn;
+		int firstNote = 0;     // 最初の段の、最初の音符
+	};
+	BranchBase branchBase_;
 };
 
 // .tmg 譜面の 1 コースを ChartData::TMGNoteDatas に変換する (旧 ChartLoadProcess の TMG 部分)
@@ -183,6 +197,8 @@ private:
 	void BranchMaster(const std::string& line);
 	void BranchEnd(const std::string& line);
 	void EnterBranch(BranchType branch);
+	void LeaveBranch();
+	void ForgetLaneEffects();
 	// 見た目・判定位置などの演出
 	void BarlineOff(const std::string& line);
 	void BarlineOn(const std::string& line);
@@ -225,6 +241,7 @@ private:
 	bool HasWaitingEvents() const;
 	void ClearWaitingEvents();
 	void Finish();
+	void ApplyScrollSettings();
 
 	// ---- 重ねる (#LAYERSTART〜#LAYEREND) ----
 	// 小節が初めに書かれた範囲を「元の範囲」とし、ほかの範囲はその上に重ねるだけにする (後ろの譜面・BPM などは元の範囲から続く)。
@@ -265,6 +282,10 @@ private:
 	void PlaceWaitingEvents();
 	// 流れの頭に空白の音符を置き、配列の上で前にある流れの #GRADATION・#NOTESPAWN を止めて、この流れのものを続ける
 	void PlaceFlowHead();
+	// 配列の上で前にある流れの #GRADATION・#NOTESPAWN が、今の流れのものと違うか (同じなら、流れの頭を置かなくても続く)
+	bool FlowHeadNeeded() const {
+		return (gradation_.active ? openGradation_ != gradation_.latest : openGradation_ >= 0) || !(spawn_ == placedSpawn_);
+	}
 	// 小節の途中でないか・#LAYERSTART の中か・分岐が範囲の境目をまたいでいないか確かめる (違えば PlacementError)
 	void CheckBetweenMeasures() const;
 	void CheckInLayer() const;
@@ -276,6 +297,7 @@ private:
 	// (どちらも、配列の並びで次の命令まで効くので、流れが変わるときに、今の流れのものと違えば置き直す)
 	int openGradation_ = -1;
 	SpawnEffect placedSpawn_;
+	int lastSpawnNote_ = -1; // 配列でいちばん後ろの #NOTESPAWN の音符
 	// 重ねている間に置いた、前の音符から続く #GRADATION・#NOTESPAWN。範囲ごと時刻をずらすときに、続きの元 (origin) が
 	// 範囲の外なら、効き始める時刻が変わらないように、秒数の方を直す
 	class ContinuedEvent {
@@ -319,6 +341,7 @@ private:
 	double offset_ = 0;
 	double headerBpm_ = 0;     // ヘッダの BPM: (#RESETCOMMAND で戻す値)
 	bool readbarflag_ = false;
+	bool barClosed_ = false; // 今の小節の ',' を読んだ (後に続くのは、',' の無い、コースの最後の小節の文字)
 	bool branchstartfindflag_ = false;
 	int noteCount_ = 0;
 

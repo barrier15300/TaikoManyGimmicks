@@ -166,6 +166,7 @@ private:
 	SkinScreen currentScreen_ = SkinScreen::Title; // 読んでいるか描いている要素の画面
 	std::optional<SkinScreen> screen_; // 前に描いた画面 (重ねて描く画面 (Pause) は除く)
 	double screenStart_ = 0;           // その画面に入った時刻 (Clock::NowSec)
+	double screenNow_ = 0;             // その画面を前に描いたときの時刻 (Source::now。重ねて描く画面のものは overlayNow_)
 	// 重ねて描く画面 (一時停止の画面。演奏画面の上に、毎フレーム続けて描く): 出ているか・出した時刻・前のフレームの時刻
 	bool overlayShown_ = false;
 	bool overlayDrawn_ = false;        // 前に演奏画面などを描いてから、重ねて描いた

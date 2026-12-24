@@ -216,6 +216,7 @@ struct Voice {
 	double position = 0; // 元のデータでのフレーム位置 (ストリーミングでは通しのフレーム番号)
 	float gain = 1;      // この声だけの音量の倍率 (Sound::PlayVoice。SoundObject::gain に掛ける)
 	double speed = 1;    // この声だけの速さの倍率 (Sound::PlayVoice。周波数に掛ける)
+	std::uint64_t order = 0; // 何回目に鳴らし始めたか (SoundObject::plays)
 };
 
 } // namespace
@@ -228,9 +229,27 @@ struct SoundObject {
 	std::shared_ptr<const StereoData> data;
 	std::shared_ptr<Stream> stream;
 	std::vector<Voice> voices;
-	int current = 0;
+	int current = 0;         // 最後に鳴らした声
+	std::uint64_t plays = 0; // 鳴らし始めた数
 	float gain = 1;
 	int frequency = -1; // -1: 元の周波数
+
+	// 初めから鳴らす声を選んで、今の声にする: 空いている声 (今の声から順に見る)。全部鳴っていれば、いちばん前に鳴らし始めた声 (その音は止まる)
+	Voice& TakeVoice() {
+		const int count = (int)voices.size();
+		int chosen = current;
+		for (int i = 0; i < count; ++i) {
+			const int k = (current + i) % count;
+			if (!voices[(size_t)k].playing) {
+				chosen = k;
+				break;
+			}
+			if (voices[(size_t)k].order < voices[(size_t)chosen].order) { chosen = k; }
+		}
+		current = chosen;
+		voices[(size_t)chosen].order = ++plays;
+		return voices[(size_t)chosen];
+	}
 };
 
 namespace {
@@ -618,15 +637,8 @@ void Sound::PlayBack(bool fromTop) const {
 	if (!object_ || object_->loadState != 0) { return; }
 	std::lock_guard<std::mutex> lock(M().mutex);
 	SoundObject& sound = *object_;
-	Voice* voice = &sound.voices[(size_t)sound.current];
-	if (fromTop) {
-		// 鳴っていれば次の声で鳴らす
-		if (voice->playing && sound.voices.size() > 1) {
-			sound.current = (sound.current + 1) % (int)sound.voices.size();
-			voice = &sound.voices[(size_t)sound.current];
-		}
-		SeekLocked(sound, *voice, 0);
-	}
+	Voice* voice = fromTop ? &sound.TakeVoice() : &sound.voices[(size_t)sound.current];
+	if (fromTop) { SeekLocked(sound, *voice, 0); }
 	voice->loop = false;
 	voice->gain = 1;
 	voice->speed = 1;
@@ -641,17 +653,12 @@ void Sound::PlayVoice(int volume255, double speed, bool loop) const {
 	if (!object_ || object_->loadState != 0 || object_->stream) { return; }
 	std::lock_guard<std::mutex> lock(M().mutex);
 	SoundObject& sound = *object_;
-	Voice* voice = &sound.voices[(size_t)sound.current];
-	// 鳴っていれば次の声で鳴らす (PlayBack と同じ)
-	if (voice->playing && sound.voices.size() > 1) {
-		sound.current = (sound.current + 1) % (int)sound.voices.size();
-		voice = &sound.voices[(size_t)sound.current];
-	}
-	voice->position = 0;
-	voice->loop = loop;
-	voice->gain = GainOf(volume255);
-	voice->speed = speed > 0 && std::isfinite(speed) ? speed : 1;
-	voice->playing = true;
+	Voice& voice = sound.TakeVoice();
+	voice.position = 0;
+	voice.loop = loop;
+	voice.gain = GainOf(volume255);
+	voice.speed = speed > 0 && std::isfinite(speed) ? speed : 1;
+	voice.playing = true;
 }
 
 void Sound::PlayLoop(double startSeconds) const {

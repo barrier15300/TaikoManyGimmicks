@@ -37,6 +37,13 @@ constexpr int kDefaultFontSize = 16;
 // フォントファイルの中身 (FT_New_Memory_Face の面が使い終わるまで持っておく)
 using FontFile = std::shared_ptr<const std::vector<unsigned char>>;
 
+// 読んだフォントファイルと、読んだときの更新時刻・大きさ
+struct CachedFontFile {
+	FontFile file;
+	std::filesystem::file_time_type time;
+	std::uintmax_t size = 0;
+};
+
 struct FontFace {
 	FT_Face face = nullptr;
 	FontFile file;
@@ -53,7 +60,7 @@ struct Fonts {
 	FT_Stroker stroker = nullptr;
 	std::vector<RegisteredFont> registered;
 	std::vector<std::string> defaultPaths; // 既定のフォント (日本語・欧文の順)
-	std::unordered_map<std::string, FontFile> files; // 読んだフォントファイル (パス → 中身)
+	std::unordered_map<std::string, CachedFontFile> files; // 読んだフォントファイル (パス → 中身)
 	std::shared_ptr<FontData> defaultFont;
 	std::shared_ptr<FontData> consoleFont; // コンソール風の等幅のフォント (英数字。日本語は既定のフォントで補う)
 	std::string consolePath;               // そのファイル (既定のフォントなら空)
@@ -86,14 +93,19 @@ struct FontData {
 
 namespace {
 
-// フォントファイルを読む (同じファイルは 1 回だけ読む)。読めなければ nullptr
+// フォントファイルを読む (同じファイルは、書き換わるまで 1 回だけ読む)。読めなければ nullptr
 FontFile LoadFontFile(const std::string& path) {
 	Fonts& f = F();
-	if (auto it = f.files.find(path); it != f.files.end()) { return it->second; }
+	// (スキンを読み直したときに、差し替えたフォントを読むように、更新時刻と大きさを比べる。今はもう無いファイルは、読んであるものを使う)
+	const std::filesystem::path filePath = PathFromUtf8(path);
+	std::error_code timeError, sizeError;
+	const auto time = std::filesystem::last_write_time(filePath, timeError);
+	const auto size = std::filesystem::file_size(filePath, sizeError);
+	if (auto it = f.files.find(path); it != f.files.end() && (timeError || sizeError || (it->second.time == time && it->second.size == size))) { return it->second.file; }
 	auto bytes = std::make_shared<std::vector<unsigned char>>();
 	if (!ReadWholeFile(path, *bytes) || bytes->empty()) { return nullptr; }
 	FontFile file = std::move(bytes);
-	f.files.emplace(path, file);
+	f.files.insert_or_assign(path, CachedFontFile{ file, time, size });
 	return file;
 }
 
@@ -631,6 +643,7 @@ bool Font::AddFile(const std::string& fontPath) {
 	entry.path = path;
 	entry.names = FaceNames(face);
 	FT_Done_Face(face);
+	std::erase_if(f.registered, [&path](const RegisteredFont& other) { return other.path == path; }); // (読み直したときに、同じファイルを増やさない)
 	f.registered.push_back(std::move(entry));
 	return true;
 }

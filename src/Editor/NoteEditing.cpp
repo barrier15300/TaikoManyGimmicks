@@ -35,7 +35,7 @@ NoteEditing::Error ApplyToMeasure(std::vector<std::string>& window, int base, co
 		if (!placing) { return NoteEditing::Error::None; }
 		std::string& line = window[(size_t)measure.endLine];
 		const std::string_view notes = ChartSourceMap::NotePart(line);
-		const size_t comma = notes.find(',', measure.endLine == measure.firstLine ? measure.firstColumn : 0);
+		const size_t comma = notes.find(',');
 		if (comma == std::string_view::npos) { return NoteEditing::Error::TextChanged; }
 		std::string fill((size_t)grid, '0');
 		for (const auto& [position, type] : change.notes) { fill[(size_t)position] = type; }
@@ -57,13 +57,12 @@ NoteEditing::Error ApplyToMeasure(std::vector<std::string>& window, int base, co
 			}
 			const std::string original = window[(size_t)i];
 			const size_t noteEnd = ChartSourceMap::NotePart(original).size();
-			const size_t from = i == measure.firstLine ? measure.firstColumn : 0;
 			std::string expanded;
 			expanded.reserve(original.size() * factor);
 			for (size_t c = 0; c < original.size(); ++c) {
 				const char ch = original[c];
 				expanded += ch;
-				if (c < from || c >= noteEnd || closed) { continue; }
+				if (c >= noteEnd || closed) { continue; }
 				if (ch == ',') { closed = true; }
 				else if (IsDigit(ch)) { expanded.append(factor - 1, '0'); }
 			}
@@ -107,9 +106,8 @@ NoteEditing::Error NoteEditing::Apply(const std::vector<std::string>& lines, std
 	edit.firstLine = first;
 	edit.lastLine = last;
 	edit.lines.assign(lines.begin() + first, lines.begin() + last + 1);
-	// 後ろの小節から (同じ行に小節がいくつかあっても、前の小節の文字の位置は変わらない)
-	for (size_t i = changes.size(); i-- > 0;) {
-		if (const Error error = ApplyToMeasure(edit.lines, first, changes[i]); error != Error::None) { return error; }
+	for (const MeasureChange& change : changes) {
+		if (const Error error = ApplyToMeasure(edit.lines, first, change); error != Error::None) { return error; }
 	}
 	const bool same = std::equal(edit.lines.begin(), edit.lines.end(), lines.begin() + first);
 	return same ? Error::NothingToDo : Error::None;

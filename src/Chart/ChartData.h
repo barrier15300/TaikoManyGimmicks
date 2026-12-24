@@ -53,6 +53,7 @@ public:
 	// EnvironmentMode = Taikojiro で読んだ .tja: BMSCROLL/HBSCROLL の位置を、太鼓さん次郎と同じく区間ごとに px で切り捨てる (JiroEnvironment)
 	bool JiroScrollRounding = false;
 	std::vector<JiroScrollStop> JiroScrollStops; // 譜面に書かれた順
+	std::vector<JiroLaneScroll> JiroLaneScrolls; // 分岐の後の、段ごとの #SCROLL (TJANoteData::JiroLaneScroll)
 
 	// ---- ゴーゴータイム ----
 	bool GOGOFlag = false;
@@ -61,7 +62,7 @@ public:
 	BranchType NowBranchFlag = BranchType::Null;
 	int BranchRevision = 0; // 分岐が決まる (ノーツの IsBranch が書き換わる) たびに増える (NoteIndex が分岐ごとの一覧を作り直す)
 	ABranchType NowBranchAnimation = ABranchType::Null;
-	int DaijiroAnimationGroup = -1; // 太鼓さん大次郎の再現: 今の段の切り替えのアニメーションを始めた #BRANCHSTART の添字 (TJANoteData::BranchGroup)
+	int DaijiroAnimationGroup = -1; // 太鼓さん大次郎の再現: 今の段の切り替えのアニメーションを始めた #BRANCHSTART の添字 (BranchGroupOf)
 	bool LevelHold = false;
 	long BranchScore = 0;
 	long BranchGood = 0;
@@ -127,6 +128,20 @@ public:
 	std::vector<std::string> SourceFiles;
 
 	std::vector<BranchData> BranchDatas;
+	std::vector<BranchBlock> BranchBlocks; // 書かれた #N/#E/#M (ノーツは添字 BranchBlock を持つ)
+
+	// ノーツが書かれている #BRANCHSTART (BranchDatas の添字。分岐の外なら -1)
+	template<class Note>
+	int BranchGroupOf(const Note& note) const { return note.BranchBlock < 0 ? -1 : BranchBlocks[(size_t)note.BranchBlock].group; }
+	// group 番目の #BRANCHSTART で流れる分岐 (決めた後はその分岐、決める前は今の分岐)
+	BranchType FlowBranchOf(int group) const {
+		const BranchType chosen = BranchDatas[(size_t)group].Chosen;
+		return chosen != BranchType::Null ? chosen : NowBranchFlag;
+	}
+	// block 番目の #N/#E/#M のまとまり (-1 なら分岐の外) が、今の流れに入っているか
+	bool BlockFlows(int block) const {
+		return block < 0 || BranchBlocks[(size_t)block].branch == FlowBranchOf(BranchBlocks[(size_t)block].group);
+	}
 
 	// 歌詞の一覧。ノーツは添字 (LyricIndex) だけを持つ。0 番は「歌詞なし」
 	std::vector<std::string> Lyrics{ std::string() };

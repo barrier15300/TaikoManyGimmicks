@@ -188,9 +188,11 @@ void CommandConsole::BuildCommands() {
 				if (c >= '0' && c <= '9') { stamp += c; }
 				if (stamp.size() == 8 && c == ' ') { stamp += '-'; }
 			}
-			name = Replay::SafeFileName(replay->title) + " " + stamp; // (曲名に / や \ があっても、フォルダの区切りにしない)
+			name = Replay::SafeFileName(replay->title) + " " + stamp;
 		}
-		const std::filesystem::path path = Replay::PathFor(name);
+		// (「名前.tmgreplay」と書いてもよい。名前の / や \ はフォルダの区切りにしない: Replays の外に保存しない)
+		while (Replay::IsReplayPath(Encoding::ToPath(name))) { name.resize(name.size() - Encoding::FromPath(Replay::Extension).size()); }
+		const std::filesystem::path path = Replay::PathFor(Replay::SafeFileName(name));
 		std::error_code fsError;
 		if (std::filesystem::exists(path, fsError)) {
 			return ctx_.lang.Format("同じ名前の演奏データがあります: {0}", Encoding::FromPath(path.filename()));

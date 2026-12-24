@@ -10,6 +10,7 @@ namespace tmg {
 class CourseInfo {
 public:
 	static inline constexpr int kDefaultCourse = 3; // COURSE: が無ければ Oni
+	static inline constexpr int kUnknownCourse = -1; // COURSE: が下の 5 つのどれでもない (読み終えたら残らない。ChartInfoReader::Read)
 
 	int course = kDefaultCourse;           // 0:Easy 1:Normal 2:Hard 3:Oni 4:Edit
 	int level = 0;                         // LEVEL: (0 以下なら 10 として表示)

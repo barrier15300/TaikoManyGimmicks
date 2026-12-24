@@ -70,6 +70,86 @@ void ReserveNoteCapacity(std::vector<Note>& notes, std::vector<BarlineData>& bar
 	barlines.reserve(barlines.size() + estimate.bars + 1);
 }
 
+// 始まって、まだ終わっていない連打・風船・くす玉。文字を読むたびに Read を呼ぶと、始点の RollEndIndex に終点を入れる。
+//   - 終点は、始点の後の最初の 1〜9 (ふつうは 8)
+//   - 段ごとに分けて持つ: 段の中で始めたものは、同じ段か分岐の外の文字で終わる (ほかの段の文字では終わらない)。
+//     分岐の外で始めたものは、どの段でも終わる (初めに終わった段の終点にする)
+//   - くす玉の 9 をもう一度書くと、点の変わり目 (本当の終わりは次の 8)。8 が無ければ、そこで終わる
+class OpenRolls {
+public:
+	class Result {
+	public:
+		bool start = false; // 始点
+		bool end = false;   // 終点
+	};
+	// notes の最後の音符 (今置いたもの) を見る
+	template<class Note>
+	Result Read(std::vector<Note>& notes) {
+		Result result;
+		Note& note = notes.back();
+		const char type = note.Type;
+		if (!(type > '0' && type <= '9')) { return result; }
+		const int index = (int)notes.size() - 1;
+		std::array<bool, kLanes> waiting{}; // (終点を書き込む前に調べる: 分岐の外の音符では、どの段も同じ始点を見ている)
+		for (size_t lane = 0; lane < kLanes; ++lane) { waiting[lane] = Waiting(notes, rolls_[lane]); }
+		for (size_t lane = 0; lane < kLanes; ++lane) {
+			if (note.IsBranch != BranchType::Null && lane != LaneOf(note.IsBranch)) { continue; }
+			Roll& roll = rolls_[lane];
+			if (waiting[lane]) {
+				Note& start = notes[(size_t)roll.start];
+				if (type == '9' && start.Type == '9' && !roll.turned) {
+					start.RollEndIndex = (unsigned int)index;
+					roll.turned = true;
+					note.Type = '8'; // (新しいくす玉にはしない)
+					continue;
+				}
+				if (!roll.turned || type == '8') {
+					start.RollEndIndex = (unsigned int)index;
+					roll = Roll();
+					result.end = true;
+					continue;
+				}
+				roll = Roll(); // (2 つ目の 9 で終わっていた)
+			}
+			if (IsRollOrBalloonType(type)) {
+				roll.start = index;
+				result.start = true;
+			}
+		}
+		return result;
+	}
+	void Clear() { rolls_.fill(Roll()); }
+	// first 番目の音符から後ろで始めて、まだ終わっていないものがあるか
+	template<class Note>
+	bool WaitingSince(const std::vector<Note>& notes, int first) const {
+		return std::any_of(rolls_.begin(), rolls_.end(), [&](const Roll& roll) { return roll.start >= first && !roll.turned && Waiting(notes, roll); });
+	}
+	// それらを、notes の最後の音符で終わりにする
+	template<class Note>
+	void CloseSince(std::vector<Note>& notes, int first) {
+		for (Roll& roll : rolls_) {
+			if (roll.start < first) { continue; }
+			if (notes[(size_t)roll.start].RollEndIndex == 0) { notes[(size_t)roll.start].RollEndIndex = (unsigned int)notes.size() - 1; }
+			roll = Roll();
+		}
+	}
+
+private:
+	static constexpr size_t kLanes = 3; // 普通・玄人・達人
+	static size_t LaneOf(BranchType branch) { return branch == BranchType::Expert ? 1 : branch == BranchType::Master ? 2 : 0; }
+	class Roll {
+	public:
+		int start = -1;      // 始点 (無ければ -1)
+		bool turned = false; // くす玉の 2 つ目の 9 を過ぎた
+	};
+	// (分岐の外で始めて、ほかの段でもう終わったものは、待っていない)
+	template<class Note>
+	static bool Waiting(const std::vector<Note>& notes, const Roll& roll) {
+		return roll.start >= 0 && (notes[(size_t)roll.start].RollEndIndex == 0 || roll.turned);
+	}
+	std::array<Roll, kLanes> rolls_;
+};
+
 // BALLOON: の打数を風船・くす玉に順に割り当てる
 template<class Note>
 void AssignBalloonCounts(std::vector<Note>& notes, const std::vector<int>& balloons) {

@@ -68,6 +68,7 @@
 		"#LAYERSTART の入れ子が深すぎます": "#LAYERSTART is nested too deeply",
 		"#LAYERSTART(そろえる側)": "#LAYERSTART(align)",
 		"#LOOP でくり返して読む行が多すぎます ({0} 行まで)": "Too many lines are read repeatedly by #LOOP (up to {0} lines)",
+		"#LOOP で繰り返す小節なので、次の回までまたぐ連打は置けません": "These measures repeat in a #LOOP, so a drumroll cannot run into the next pass",
 		"#LOOP に対応する #LOOPEND がありません": "#LOOP has no matching #LOOPEND",
 		"#LOOP のまとまりの終わり": "End of a #LOOP block",
 		"#LOOP(回数[, 名前])": "#LOOP(count[, name])",

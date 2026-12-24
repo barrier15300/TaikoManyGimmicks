@@ -76,7 +76,7 @@ public:
 		}
 		if (!slots.empty() || slot != 0) { return false; }
 		const std::string_view notes = ChartSourceMap::NotePart(lines_[(size_t)m->endLine]);
-		const size_t comma = notes.find(',', m->endLine == m->firstLine ? m->firstColumn : 0);
+		const size_t comma = notes.find(',');
 		if (comma == std::string_view::npos) { return false; }
 		out = { m->endLine, comma };
 		return true;

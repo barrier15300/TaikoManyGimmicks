@@ -212,9 +212,13 @@ void ChartEditor::UpdateCompletion(Document& doc) {
 	}
 	c.open = true;
 	c.selected = 0;
-	for (size_t i = 0; i < c.items.size(); ++i) {
-		if (c.items[i].label == previous) { c.selected = (int)i; }
-	}
+	// (書いた語と同じ名前の候補があれば、それを選ぶ: #E と書き終えて Enter を押したときに、#ELSE などが入らないように)
+	const auto select = [&c](const std::string& label) {
+		const auto it = std::find_if(c.items.begin(), c.items.end(), [&](const CompletionItem& item) { return item.label == label; });
+		if (it != c.items.end()) { c.selected = (int)(it - c.items.begin()); }
+		return it != c.items.end();
+	};
+	if (!select(at.word)) { select(previous); }
 	c.scrollToSelected = true;
 }
 
@@ -244,7 +248,10 @@ void ChartEditor::CompletionBeforeRender(Document& doc, bool focused) {
 	};
 	if (!c.open || c.doc != &doc || c.items.empty()) { return; }
 	const int count = (int)c.items.size();
-	if (take(gui::Key::DownArrow)) { c.selected = (c.selected + 1) % count; c.scrollToSelected = true; }
+	// (入れても文が変わらない候補なら、Enter は改行に使う)
+	const bool written = c.items[(size_t)std::clamp(c.selected, 0, count - 1)].insert == c.word;
+	if (written && (ui_->IsKeyPressed(gui::Key::Enter) || ui_->IsKeyPressed(gui::Key::KeypadEnter))) { c.open = false; }
+	else if (take(gui::Key::DownArrow)) { c.selected = (c.selected + 1) % count; c.scrollToSelected = true; }
 	else if (take(gui::Key::UpArrow)) { c.selected = (c.selected + count - 1) % count; c.scrollToSelected = true; }
 	else if (take(gui::Key::PageDown)) { c.selected = (std::min)(count - 1, c.selected + kShownRows); c.scrollToSelected = true; }
 	else if (take(gui::Key::PageUp)) { c.selected = (std::max)(0, c.selected - kShownRows); c.scrollToSelected = true; }

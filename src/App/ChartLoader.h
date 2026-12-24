@@ -126,6 +126,7 @@ private:
 	ParseJob job_;
 	ChartData work_;  // ワーカーが書き込む譜面。読み終えたら演奏状態 (session.chart) と入れ替える (領域は使い回す)
 
+	std::string barlinePath_; // 引き継いだ小節の番号 (ChartData::BarlineIndex) の譜面
 	ChartSetup::SongRequest song_;
 	// 直すのを待っている譜面 (WaitingFix。読み直すときの引数)
 	std::string fixPath_;
