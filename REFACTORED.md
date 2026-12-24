@@ -341,7 +341,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
 ## 文字コード（UTF-8 が既定）
 
 - プログラム内の文字列はすべて UTF-8 です。DxLib にも `SetUseCharCodeFormat(DX_CHARCODEFORMAT_UTF8)` で UTF-8 として扱わせています。ソースは BOM 付き UTF-8 で、`/execution-charset:utf-8` によって文字列リテラルも UTF-8 で埋め込まれます。
-- 同梱のスキン：`Skins/Default`（1280 × 720。108〜146 回目は `Skins/Classic` という名前だった。その間の Default（作り直しの途中のもの）と、Classic を 1920 × 1080 でなぞった `Skins/ClassicHD` は、147 回目でリポジトリから外した。控えは手元だけ）。
+- 同梱のスキン：`Skins/Default`（1280 × 720。108〜146 回目は `Skins/Classic` という名前だった。その間の Default（作り直しの途中のもの）と、Classic を 1920 × 1080 でなぞった `Skins/ClassicHD` は、147 回目でリポジトリから外した。控えは手元だけ）と、`Skins/ClassicFHD`（1920 × 1080、エミュレート解像度 1280 × 720。172 回目。Default の画像を測ってなぞり直したもの。要素はすべて Lua で、`Skins/Default/Elements` と位置・大きさの数だけが違う。音符の画像は Default と同じ。Default の要素の動きを直したら、こちらも同じに直す）。
 - エミュレート解像度（`skinconfig.json` の `Info.emulate`。省くと 1280 × 720。`SkinMetrics::EmulateX`・`ChartScale`）：譜面に書く px（`#JPOSSCROLL` の動き・`#JUDGEDELAY` の位置・`#BARLINESIZE`・`Screen.Center`・`SCROLLFIELD.width`）と設定の描画範囲（DrawRange）は、この大きさの画面の px。画面（`rx`・`ry`）との割合（縦と横の小さいほう。1920 × 1080 なら 1.5）で、描くときに画面の px にする（`PlayField`：判定枠の移動・`JUDGEDELAY` の位置・描画範囲、`PlayingRenderer`：小節線、`NoteCuller`：見積もりの余白）。譜面の値は書いたまま持つ（`Screen.Center`・`SCROLLFIELD.width` は割合で割って、小節線の初めの値も割合で割って入れる）。譜面エディターのトランスフォームの画面も、譜面の px で描く（ゲームの画面の px は割合で割る。目盛り・スナップも譜面の px）。グリッドの px の目盛りも譜面の px。
 - C++ の要素（`.wasm`）のソースは `Skins/Default/Wasm`（カスタムシェーダーの見本は `Skins/Default/Shaders`）。
 - スキンの設定は `skinconfig.json` だけです（`Skin/SkinConfigReader`。旧 `skinconfig.ini` は読みません）。書き方は `SKIN_SCRIPT.md`（exe に同梱）。

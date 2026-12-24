@@ -16,7 +16,7 @@ TaikoManyGimmicks の画面に見えるものは、すべてスキンが描き�
 
 ## 1. はじめの一歩
 
-同梱のスキンは `Skins\Default`（1280 × 720）です。
+同梱のスキンは、`Skins\Default`（1280 × 720）と、同じ見た目を 1920 × 1080 で描き直した `Skins\ClassicFHD` です。1920 × 1080 のスキンを作るときは、`Skins\ClassicFHD` のほうを写すと、位置と大きさを直さずに済みます。
 
 `Skins\Default` をフォルダごと写して、`Skins\MySkin` のような名前にし、設定の SkinFolderName で選びます。
 

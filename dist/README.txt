@@ -91,7 +91,7 @@ screen, open the "Display" page and set "Language", or press / and type: Languag
 exe と同じフォルダに、次のものを置きます。
 
 - TaikoManyGimmicks.exe（前の版では TaikoManyGimmicks_Refactored.exe という名前でした）
-- Skins\      スキン（Skins\Default。無いと画面に何も出ません）
+- Skins\      スキン（Skins\Default・Skins\ClassicFHD。無いと画面に何も出ません）
 - Songs\      譜面を置くところ（無ければ、起動したときに作ります）
 - Languages\  画面の言葉（ja.json・en.json）
 - Docs\       説明書と変更履歴（このファイル・CHANGELOG.md など）
@@ -177,7 +177,7 @@ Songs フォルダの中に、曲ごとのフォルダを作って、譜面（.t
   準備ができたときの知らせを押すと、すぐにゲームを再起動して入れ替えます。
 - コマンド /Update でも更新できます（「7. コマンド」）。
 - Songs・config.json・演奏データ・録画と、自分で入れたスキン（Skins の、同梱していない名前のフォルダ）には触りません。
-  同梱のスキン（Default）は、新しい版のものに入れ替わります。書き換えて使うときは、別の名前のフォルダに写してください。
+  同梱のスキン（Default・ClassicFHD）は、新しい版のものに入れ替わります。書き換えて使うときは、別の名前のフォルダに写してください。
 - 入れ替える前のファイルは Update\Previous に残します（戻したいとき用。次に更新するときに消します）。
 - 入れ替えられなかったとき（ほかのアプリでファイルを開いていたなど）は、元に戻して前の版のままにし、次に起動したときに知らせます。
 - 確かめたくないときは、設定の「新しい版を確かめる」（CheckUpdates）を切ります。
@@ -385,7 +385,7 @@ config.json は手で書き直しても構いません（// と /* */ のコメ�
 - 画面に見えるものは、すべてスキンの Lua のファイルが描きます。skinconfig.json に、画面ごとに並べる Lua のファイルと、
   演奏に使う寸法（レーン・音符・小節線の大きさ）・効果音を書きます（UTF-8）。
   コンボや成績などの値を使った表示を、いくつでも足せます。書き方は SKIN_SCRIPT.md に、見本は Skins\Default にあります。
-- 入っているスキンは Skins\Default（1280 × 720）です。
+- 入っているスキンは、Skins\Default（1280 × 720）と、同じ見た目を 1920 × 1080 で細かく描き直した Skins\ClassicFHD です。
 - 0.6.6α のスキン（skinconfig.ini）は読みません。Skins\Default を写して、画像を入れ替え、
   Elements の Lua の位置や大きさを書き直してください。
 - おかしな値があっても止まらず、起動したときに知らせます。F6 で読み直せます。
