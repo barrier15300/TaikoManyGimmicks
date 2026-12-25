@@ -303,7 +303,7 @@ void PlayingScene::AdvanceLogic(bool autoPlay) {
 	ChartData& cd = ctx_.session.chart;
 	const double now = cd.NowTime;
 	double last = -std::numeric_limits<double>::infinity();
-	while (const std::optional<double> stop = branches_.NextStop(now)) {
+	while (const std::optional<double> stop = branches_.NextStop(now)) { // (分岐を決める時刻などで区切る)
 		if (*stop <= last) { break; } // (念のため。同じ時刻で止まり続けない)
 		last = *stop;
 		for (const double time : { *stop, std::nextafter(*stop, now) }) { // (その時刻より前のことを済ませてから、その時刻のことを起こす)

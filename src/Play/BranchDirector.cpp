@@ -13,7 +13,28 @@ void BranchDirector::Update() {
 }
 
 std::optional<double> BranchDirector::NextStop(double now) {
-	return session_.chart.Daijiro() ? daijiro_.NextStop(now) : std::nullopt;
+	const ChartData& cd = session_.chart;
+	if (cd.Daijiro()) { return daijiro_.NextStop(now); }
+	if (cd.NowBranchFlag == BranchType::Null || cd.LevelHold) { return std::nullopt; }
+	std::optional<double> stop;
+	for (const BranchData& branch : cd.BranchDatas) {
+		// (演奏は時刻 0 から始まる。それより前のものは時刻 0 でまとめて、書かれた順に決める)
+		const double time = (std::max)(branch.AbsTime, 0.0);
+		if (branch.Start && time < stop.value_or(now)) { stop = time; }
+	}
+	return stop;
+}
+
+// (画面に出す LevelHold は NoteTimeline も描くときに付けるが、分岐を決めるほうは、描くコマの時刻で変わらないように、ここで判定時刻と比べる)
+template<class Note>
+bool BranchDirector::HoldPassed(double time) const {
+	const ChartData& cd = session_.chart;
+	const auto& notes = cd.Notes<Note>();
+	const std::vector<int>& events = session_.index.EventNotes();
+	return std::any_of(events.begin(), events.end(), [&](int i) {
+		const Note& note = notes[(size_t)i];
+		return note.LevelHold && note.AbsTime < time && cd.OnPlayableBranch(note);
+	});
 }
 
 template<class Note>
@@ -24,6 +45,10 @@ void BranchDirector::UpdateFor() {
 	for (size_t group = 0; group < cd.BranchDatas.size(); ++group) {
 		BranchData& branch = cd.BranchDatas[group];
 		if (!(branch.AbsTime < cd.NowTime && branch.Start)) { continue; }
+		if (HoldPassed<Note>(branch.AbsTime)) {
+			cd.LevelHold = true;
+			return;
+		}
 
 		// 判定時刻までにある #SECTION の区切りを済ませる (区切りの後に数えた出来事が無くても、そこで成績をリセットしたことにする)
 		session_.sections.Enter(cd, branch.AbsTime);

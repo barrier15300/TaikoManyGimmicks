@@ -690,11 +690,21 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
   - 時刻: 見えるか・叩けるか・どれが先かは、大次郎と同じ足し方をした時刻（`TJANoteData::DaijiroTime`。秒。`TjaChartParser::AdvanceDaijiroTime`）を、許す差なしで比べる。位置は、ほかの環境と同じ `AbsTime`
   - 読み込み（`TjaChartParser` の Daijiro の付いた関数）: 段に入るたびに戻すもの（`DaijiroBase`・`EnterDaijiroLane`）、要素の番号と見えるかの範囲（`RecordDaijiroElements`・`ChartData::DaijiroElements`・`DaijiroRanges`）、重なりの組（`BuildDaijiroGroups`・`DaijiroGroups`）、知らない命令の数字（`ReadDaijiroCommand`）。ゴーゴーは、音符ごとに中に書いたか（`TJANoteData::DaijiroGogo`）を読みながら付ける
   - 分岐（`Play/DaijiroBranches`。`BranchDirector` から任せる）: 分岐を決める・元の段を隠す・`#SECTION`・`#LEVELHOLD` を、起きた時刻の順に進める。叩けるかはノーツの `IsBranch`、見えるかは `DaijiroRange::Kept` に書く（描くかは `ChartData::Shows`、連打・風船を叩き始められるかは `ChartData::CanRoll`）。譜面制作モードで途中から再生するときは、譜面の頭からそこまでを演奏せずに進める（`DaijiroBranches::SkipToNow`。どんな成績でも同じ段になる `#BRANCHSTART` だけ、段を切り替える）
-  - ゲーム処理は、上のことが起きる時刻と、叩いている連打の終わりで区切って進める（`DaijiroBranches::NextStop`・`PlayingScene::AdvanceLogic`）。ゲーム処理の間隔（FastInput・録画の fps・処理落ち）で、分岐や成績が変わらない。ほかの環境では区切らない
+  - ゲーム処理は、上のことが起きる時刻と、叩いている連打の終わりで区切って進める（`DaijiroBranches::NextStop`・`PlayingScene::AdvanceLogic`）。ゲーム処理の間隔（FastInput・録画の fps・処理落ち）で、分岐や成績が変わらない。ほかの環境では、分岐の判定時刻だけで区切る（次の「ゲーム処理の間隔とオート」）
   - 炎（`NoteTimeline::ApplyPassedEvents`）: 過ぎた叩ける要素のうち、配列でいちばん後ろのもの（`NoteIndex::TimeList::LastElementIn`）の `DaijiroGogo`
   - 描くもの（`Render/DaijiroSprites`・`PlayingRenderer::PlanDaijiroNotes`）: 要素ごとの「出る時刻」「消える時刻」から、組の絵と位置をその時刻だけで決める（コマの間隔で変わらない）。ほかの環境のカリング（`NoteCuller`）は通らない
   - 点数（`Chart/DaijiroScoring`）: 読み終えたときに基本点と差を決め、`PlaySession` が 1 打ごとに聞く。オートの連打の打ち方は `AutoPlayer::HitDaijiroRoll`
   - 試験の道具は TMG-harness の run/daijiro174（計算模型 `sim.py`、場面を並べた譜面 `items.py`、描いた位置の比較 `cmpdraw.py`）と run/playsim（画面なしの演奏 playsim・drawsim・bsim）
+
+### ゲーム処理の間隔とオート
+
+オートの打数と分岐の行き先は、ゲーム処理の間隔（FastInput・録画の fps・処理落ち）で変わらないようにしてあります（`Taikodaijiro` は 174 回目、ほかの環境と .tmg は 175 回目）。
+- 分岐：まだ決めていない `#BRANCHSTART` の判定時刻で、1 回のゲーム処理を区切って進める（`BranchDirector::NextStop`・`PlayingScene::AdvanceLogic`）。判定時刻より前に叩いた分だけで決まる。`#LEVELHOLD` も、描いたコマではなく判定時刻と比べる（`BranchDirector::HoldPassed`）
+- 連打・風船（`AutoPlayer::HitRolls`）：続いているものを全部いっしょに、前の 1 打から 1 / `RollSpeed` 秒おきに叩く。次に叩く時刻は譜面の時刻で持ち、1 打は（ゲーム処理の時刻ではなく）その時刻に叩いたものとして数える。続いているものが無い間は待ち、始まったらすぐに叩くので、1 回のゲーム処理の間に始まって終わる短い連打も 1 打叩く
+- 1 回のゲーム処理で 2 打以上になる分は、音と演出を出さずに数だけ数える
+- 時刻がちょうど同じときに足し算の端数で結果が変わらないように、1 マイクロ秒より近ければ同時とみなす（`AutoPlayer::SameTime`）。同時なら、分岐を決める → `#SECTION` → 叩く の順
+- 新しく時刻で起きることを足すときも、「今の時刻」を起点に次の時刻を決めない（端数が積もって、間隔で結果が変わる）
+- 確かめる道具：TMG-harness の run/roll175（`final.sh`。間隔を変えて画面なしで演奏し、成績・連打ごとの打数・分岐ごとの行き先を比べる）
 
 ## 検証
 

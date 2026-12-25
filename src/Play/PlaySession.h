@@ -171,10 +171,10 @@ public:
 		++roll.count;
 		roll.remaining = (std::max)(0, remaining);
 	}
-	// 連打の 1 打 (連打数と、叩いた時刻の区間の分岐用の連打数に数える)。足した点を返す
+	// 連打の 1 打 (連打数と、叩いた時刻 time の区間の分岐用の連打数に数える)。足した点を返す
 	template<class Note>
-	int AwardRoll(const Note& note) {
-		CountRoll();
+	int AwardRoll(const Note& note, double time) {
+		CountRoll(time);
 		const int score = ScoreOf(note, HitKind::Roll);
 		AddScore(chart.Score, score);
 		return score;
@@ -185,18 +185,18 @@ public:
 		bool popped = false; // 割れた
 		int score = 0;       // 足した点
 	};
-	// 風船を 1 打叩く: 残りの打数を減らして連打数に数える (割れた 1 打は、ちょうど 0 になったときだけ数える)
+	// 風船を時刻 time に 1 打叩く: 残りの打数を減らして連打数に数える (割れた 1 打は、ちょうど 0 になったときだけ数える)
 	template<class Note>
-	BalloonHit AwardBalloon(Note& note) {
+	BalloonHit AwardBalloon(Note& note, double time) {
 		BalloonHit hit;
 		note.BalloonCount--;
 		if (note.BalloonCount >= 0) {
 			if (chart.Daijiro()) { ++chart.Roll; } // (太鼓さん大次郎の r の分岐は、風船の打数を数えない)
-			else { CountRoll(); }
+			else { CountRoll(time); }
 		}
 		hit.popped = note.BalloonCount <= 0;
 		if constexpr (std::is_same_v<Note, TJANoteData>) {
-			if (chart.Daijiro()) { hit.score = chart.DaijiroScore.BalloonHit(note, hit.popped, DaijiroScoring::PopsEarly(chart, note, chart.NowTime)); }
+			if (chart.Daijiro()) { hit.score = chart.DaijiroScore.BalloonHit(note, hit.popped, DaijiroScoring::PopsEarly(chart, note, time)); }
 		}
 		AddScore(chart.Score, hit.score);
 		return hit;
@@ -207,9 +207,9 @@ private:
 	static void AddScore(long& total, int score) {
 		total = (long)(std::min)((long long)total + score, (long long)(std::numeric_limits<long>::max)());
 	}
-	void CountRoll() {
+	void CountRoll(double time) {
 		++chart.Roll;
-		if (sections.Enter(chart, chart.NowTime)) { ++chart.BranchRoll; }
+		if (sections.Enter(chart, time)) { ++chart.BranchRoll; }
 	}
 	int AwardHit(HitKind kind, int score, bool countBranch);
 	// これから数える 1 打の点。譜面ごとに決まった点 (可は半分。連打には付かない)。

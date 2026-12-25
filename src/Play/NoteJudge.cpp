@@ -133,7 +133,7 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 		anim[Anim::SCROLLFIELD_ROLL] = cd.NowTime;
 		anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 		anim[Anim::SCOREBOUNCE] = cd.NowTime;
-		const int score = session_.AwardRoll(item); // (連打は叩いた時刻の区間に数える)
+		const int score = session_.AwardRoll(item, cd.NowTime); // (連打は叩いた時刻の区間に数える)
 		session_.hits.Add({ HitKind::Roll, item.Type, score, session_.chart.NowTime });
 		session_.TallyRoll((int)(&item - cd.Notes<Note>().data()), item.Type);
 	}
@@ -144,7 +144,7 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 		anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 		anim[Anim::SCOREBOUNCE] = cd.NowTime;
 		const char type = item.Type;
-		const auto [popped, score] = session_.AwardBalloon(item);
+		const auto [popped, score] = session_.AwardBalloon(item, cd.NowTime);
 		session_.TallyRoll((int)(&item - cd.Notes<Note>().data()), type, item.BalloonCount);
 		if (popped) {
 			skin_.PlaySe(SoundID::GAME_SOUND_BALLOON);

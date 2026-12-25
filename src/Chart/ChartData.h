@@ -105,8 +105,6 @@ public:
 	int NowActiveRollNum = 0;
 	int NowActiveBalloonNum = 0;
 
-	double WaitRollTime = 0;
-
 	ChartClock NowClock;   // 演奏の時計 (演奏を始めた時点から。旧 GetNowTime)
 	double NowTime = 0;    // 曲頭からの現在時刻 (秒)
 
