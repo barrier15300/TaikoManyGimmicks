@@ -8,6 +8,18 @@ void NoteProgress::Restart() {
 	needFullPass_ = true;
 	now_ = session_.chart.NowTime;
 	lastNow_ = now_;
+	autoSince_ = now_; // (初めからオートなら、最初のゲーム処理が遅れても、始めた時刻からの音符はオートが叩く。手で叩くなら SetAutoPlay が消す)
+}
+
+void NoteProgress::SetAutoPlay(bool autoPlay) {
+	if (!autoPlay) { autoSince_.reset(); }
+	else if (!autoSince_) { autoSince_ = session_.chart.NowTime; } // (途中でオートに切り替えた: ここまでに不可の幅を過ぎた音符は、手で叩き逃したもの)
+}
+
+double NoteProgress::MissLine() const {
+	const ChartData& cd = session_.chart;
+	const double from = autoSince_ && !cd.Daijiro() ? (std::min)(*autoSince_, cd.NowTime) : cd.NowTime;
+	return from - config_.JudgeBadSec(); // (旧実装と同じ式)
 }
 
 void NoteProgress::Update(bool editMode, double cursorTime) {
@@ -53,8 +65,8 @@ void NoteProgress::UpdatePlay(std::vector<Note>& notes, int& activeRolls, int& a
 		}
 		missFloor_ = -DBL_MAX;
 		passCursor_ = all.CountBefore(cd.NowTime);
-		missCursor_ = all.CountBefore(cd.NowTime - config_.JudgeBadSec());
-		lastMissLine_ = cd.NowTime - config_.JudgeBadSec();
+		lastMissLine_ = MissLine();
+		missCursor_ = all.CountBefore(lastMissLine_);
 		return;
 	}
 
@@ -68,7 +80,7 @@ void NoteProgress::UpdatePlay(std::vector<Note>& notes, int& activeRolls, int& a
 	while (passCursor_ < all.Size() && all.TimeAt(passCursor_) < now) {
 		events_.push_back(all.NoteAt(passCursor_++));
 	}
-	const double missLine = cd.NowTime - config_.JudgeBadSec(); // (旧実装と同じ式)
+	const double missLine = MissLine();
 	lastMissLine_ = missLine;
 	while (missCursor_ < all.Size() && all.TimeAt(missCursor_) < missLine) {
 		events_.push_back(all.NoteAt(missCursor_++));
@@ -130,7 +142,7 @@ void NoteProgress::AdvanceNote(Note& item, int& activeRolls, int& activeBalloons
 	auto judgeable = [&] { return !item.HitFlag && !item.DummyFlag && onBranch; };
 
 	// 見逃し → 不可
-	if (item.AbsTime < cd.NowTime - config_.JudgeBadSec() && item.AbsTime >= missFloor_ && item.Type >= '1' && item.Type <= '4' && judgeable()) {
+	if (item.AbsTime < MissLine() && item.AbsTime >= missFloor_ && item.Type >= '1' && item.Type <= '4' && judgeable()) {
 		// 分岐用の成績はノーツの時刻の区間に数える (区切りの後のノーツを先に叩いていたら、前の区間の見逃しは数えない。BranchSections)
 		session_.AwardBad(session_.sections.Enter(cd, item.AbsTime));
 		item.HitFlag = true;

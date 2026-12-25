@@ -300,6 +300,7 @@ void PlayingScene::UpdatePlayMode() {
 
 void PlayingScene::AdvanceLogic(bool autoPlay) {
 	if (!autoPlay) { autoPlayer_.Restart(); } // (途中でオートに切り替えたら、続いている連打は、そこから叩き始める)
+	progress_.SetAutoPlay(autoPlay);
 	ChartData& cd = ctx_.session.chart;
 	const double now = cd.NowTime;
 	double last = -std::numeric_limits<double>::infinity();

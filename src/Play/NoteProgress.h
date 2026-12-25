@@ -29,6 +29,10 @@ public:
 	// 演奏中は、同じ時刻でもう 1 度呼んでもよい (段が変わった後に、連打・風船の始まりを決め直す。PlayingScene::AdvanceStep)
 	void Update(bool editMode, double cursorTime = 0);
 
+	// 演奏中: これから進める分を、オートが叩くか (ゲーム処理ごとに、Update より先に呼ぶ)。
+	// オートが叩く音符は見逃しにしない: 見逃しはオートより先に判定するので、ゲーム処理が不可の幅より長く止まると、オートが叩く前に不可になってしまう
+	void SetAutoPlay(bool autoPlay);
+
 	// 精度 (Rate / BranchRate) を再計算する (分岐を決める前に呼ぶ)
 	void UpdateRates();
 
@@ -41,6 +45,10 @@ private:
 	template<class Note> void AdvanceNote(Note& note, int& activeRolls, int& activeBalloons);
 	// 始まりを過ぎた連打・風船が、もう終わったか
 	template<class Note> bool RollEnded(const Note& roll) const;
+	// この時刻より前の、まだ叩いていない音符を見逃しにする: 今の時刻 - 不可の幅。
+	// オートの間は、オートを始めた時刻 - 不可の幅 のまま (その後の音符は、どれだけ遅れてもオートが叩く)。太鼓さん大次郎の再現では、オートも遅れた音符は
+	// 叩かない (AutoPlayer::TooLate) ので、いつも今の時刻で決める
+	double MissLine() const;
 	template<class Note> void ApplyEditBoundary(std::vector<Note>& notes, double cursorTime, double displayTime);
 
 	// TJA の BMSCROLL/HBSCROLL: 通過した BPMCHANGE が負 BPM (逆走) へ切り替わる区間かを判定し BpmSpawnFlag を付ける
@@ -56,8 +64,9 @@ private:
 	bool needFullPass_ = true;
 	int indexRevision_ = -1;      // NoteIndex を作り直したら全ノーツを処理し直す
 	size_t passCursor_ = 0;       // 時刻順で「時刻 < 現在時刻」を処理し終えた数
-	size_t missCursor_ = 0;       // 時刻順で「時刻 < 現在時刻 - 不可の幅」を処理し終えた数
-	double lastMissLine_ = -DBL_MAX; // 前のティックの「現在時刻 - 不可の幅」
+	size_t missCursor_ = 0;       // 時刻順で「時刻 < MissLine()」を処理し終えた数
+	double lastMissLine_ = -DBL_MAX; // 前のティックの MissLine()
+	std::optional<double> autoSince_; // オートを始めた時刻 (演奏の始まりからなら、その時刻。手で叩いている間は無い)
 	double missFloor_ = -DBL_MAX;    // この時刻より前のノーツは見逃しにしない (太鼓さん大次郎で、分岐が決まった後の見直し)
 	double now_ = 0;                 // このティックの現在時刻
 	double lastNow_ = 0;             // 前のティックの現在時刻 (最初のティックでは、始めた時刻。太鼓さん大次郎の連打・風船)
