@@ -33,6 +33,8 @@ ChartInfoReader::ChartInfoReader() {
 		{ "LEVEL", &ChartInfoReader::Level },
 		{ "BALLOON", &ChartInfoReader::Balloon },
 		{ "SCOREINIT", &ChartInfoReader::ScoreInit },
+		{ "SCOREDIFF", &ChartInfoReader::ScoreDiff },
+		{ "SCOREMODE", &ChartInfoReader::ScoreMode },
 	};
 }
 
@@ -49,9 +51,11 @@ ChartResult<ChartInfo> ChartInfoReader::Read(const ChartSource& source) const {
 			if (source.IsEnd(line)) {
 				pending.endLine = i;
 				info.courses.push_back(pending);
-				// COURSE: と LEVEL: は引き継ぎ、コース固有の値は戻す
+				// COURSE:・LEVEL:・SCOREMODE: は引き継ぎ、コース固有の値は戻す
 				pending.balloon.clear();
-				pending.scoreInit = false;
+				const auto scoreMode = pending.score.mode;
+				pending.score = ScoreHeader();
+				pending.score.mode = scoreMode;
 				pending.scrollType = SCROLLType::Normal;
 				inside = false;
 			}
@@ -228,8 +232,25 @@ ChartResult<void> ChartInfoReader::Level(const std::string& value, CourseInfo& c
 
 // "SCOREINIT:1000" ("SCOREINIT:1000,1200" のこともある)
 ChartResult<void> ChartInfoReader::ScoreInit(const std::string& value, CourseInfo& course, const ChartDiagnosis&) const {
-	course.scoreInit = std::any_of(value.begin(), value.end(), [](char c) { return c >= '0' && c <= '9'; });
+	course.score.initLine = true;
+	course.score.init = LeadingNumber(value);
 	return {};
+}
+
+ChartResult<void> ChartInfoReader::ScoreDiff(const std::string& value, CourseInfo& course, const ChartDiagnosis&) const {
+	course.score.diff = LeadingNumber(value);
+	return {};
+}
+
+ChartResult<void> ChartInfoReader::ScoreMode(const std::string& value, CourseInfo& course, const ChartDiagnosis&) const {
+	const auto mode = LeadingNumber(value);
+	course.score.mode = mode && (*mode == 0 || *mode == 1 || *mode == 2) ? std::optional((int)*mode) : std::nullopt;
+	return {};
+}
+
+std::optional<double> ChartInfoReader::LeadingNumber(std::string_view value) {
+	double number = 0;
+	return NumberParse::PrefixFloat(value, number) > 0 ? std::optional(number) : std::nullopt;
 }
 
 // "BALLOON:5,10,8" (空の項目は飛ばす)

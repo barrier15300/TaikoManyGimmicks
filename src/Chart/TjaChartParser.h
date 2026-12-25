@@ -54,6 +54,7 @@ private:
 	void Lyric(const std::string& line);
 	void EnterBranch(BranchType branch);
 	void PlaceLaneEndEvents();
+	void WriteGogo(bool on);
 
 	// 命令名の後ろの引数部分
 	static std::string ArgumentText(const std::string& line, size_t nameLength);
@@ -81,6 +82,8 @@ private:
 
 	// ---- ノーツ行 ("1020,") ----
 	ChartResult<void> ReadNoteLine(const ChartSource& source, int lineIndex, int endLine);
+	// 小節の頭なら、小節末の ',' までにノーツ文字がいくつあるか先読みする
+	ChartResult<void> BeginMeasure(const ChartSource& source, int lineIndex, int endLine);
 	void CommitNote(char type, bool emptyBar);
 	// current_.AbsTime に value を足す (丸めで落ちた分を absTimeLow_ に持って、次の足し算で戻す)
 	void AddTime(double value);
@@ -165,27 +168,43 @@ private:
 	void KeepJiroLaneScroll();
 	void UseJiroLaneScroll();
 
-	// 太鼓さん大次郎の重なり (EnvironmentMode = Taikodaijiro。DaijiroEnvironment)
-	//   #BRANCHSTART ごとに、#N / #E / #M のまとまりの要素 (ノーツ・小節線) を書かれた順に覚え、Finish で重なりの組を作る
-	struct DaijiroBlock {
-		BranchType branch = BranchType::Null;
-		std::vector<DaijiroMember> elements;
-		bool openRoll = false; // このまとまりで始まった連打の途中 (終点は始点と 1 個に数える)
+	// ---- 太鼓さん大次郎 (EnvironmentMode = Taikodaijiro。決まりは DaijiroEnvironment) ----
+	// #BRANCHSTART で覚えて、#N・#E・#M のたびに戻すもの (ノーツの雛形は branchBase_)
+	class DaijiroBase {
+	public:
+		int number = 0;
+		bool barlineOff = false;
+		int barlines = 0; // それまでに置いた小節線の数
 	};
-	std::vector<std::vector<DaijiroBlock>> daijiroGroups_;
-	int daijiroRange_ = -1;              // 今の範囲 (ChartData::DaijiroRanges の添字。切れていれば -1)
-	bool daijiroBaseBarlineOff_ = false; // #BRANCHSTART の時点の nowbarlineoffflag_ (#N/#E/#M で戻す)
-	bool scrollWritten_ = false;         // #SCROLL を書いてあったか
-	bool scoreInitWritten_ = false;      // SCOREINIT: を書いてあったか
-	int commonNoteCount_ = 0;            // 分岐の外の音符の数
-	int masterNoteCount_ = 0;            // 達人譜面の音符の数 (ダミーも数える)
-	// 1 打の点を決める音符の数 (DaijiroEnvironment の「点数」)
-	int DaijiroScoreNotes() const;
+	DaijiroBase daijiroBase_;
+	// 今の小節の、頭の時刻 (DaijiroTime) と長さ (DaijiroEnvironment の「時刻」)
+	class DaijiroBar {
+	public:
+		double head = 0;
+		double length = 0;
+		bool even = false; // 終わりを「頭 + 長さ」にしてよいか (途中で長さが変わらず、小節の文字だけを読んだ)
+	};
+	DaijiroBar daijiroBar_;
+	// 1 文字分 (空の小節なら 1 小節分) 進める
+	void AdvanceDaijiroTime(bool newMeasure, bool emptyBar);
+	int daijiroNumber_ = 0;         // 次の要素の番号
+	int daijiroRange_ = -1;         // 今の範囲 (ChartData::DaijiroRanges の添字。切れていれば -1)
+	bool daijiroBarlineOn_ = false; // 今のまとまりで #BARLINEON を書いたか
+	bool daijiroCommand_ = false;   // 知らない命令の数字を音符として読んでいるか
+	bool scrollWritten_ = false;    // #SCROLL を書いてあったか
+	void StartDaijiroBranch();
+	void EnterDaijiroLane(BranchType branch);
+	void LeaveDaijiroLanes();
+	bool AtDaijiroBranchStart() const;
+	// 次に置くノーツに付けるはずの #SECTION・#LEVELHOLD などを、今の位置に空白のノーツを置いて付ける
+	void FlushDaijiroEvents();
+	void ReadDaijiroCommand(const ChartSource& source, int lineIndex, int endLine);
+	// 置いたノーツの要素 (小節線・音符) に番号を付け、範囲に入れる
+	void RecordDaijiroElements(const ChartParseCommon::OpenRolls::Result& roll);
+	void BuildDaijiroGroups();
 	// #SCROLL の無い譜面の小節線を、時刻の順に並べる (ChartData::DaijiroBarlineNotes)
 	void ListDaijiroBarlines();
-	// 置いたノーツ (添字 index) をまとまりの要素として覚える。rollStart / rollEnd: そのノーツが連打の始点・終点か
-	void RecordDaijiroElements(int index, bool rollStart, bool rollEnd);
-	void BuildDaijiroSlots();
+
 	void LinkSuddenRollEnds();
 	// ノーツごとの、かたまりの頭からの時間の 1ms 未満 (切り捨てて早める分。添字は TJANoteDatas と同じ。QuantizeJiroTimes で使う)
 	std::vector<double> jiroNoteLag_;

@@ -718,13 +718,13 @@ Lua の標準の関数では、`string`・`table`・`math`・`utf8`・`coroutine
 | `bpm`・`hispeed` | 今の BPM・HISPEED |
 | `bar`・`bar_count`・`bar_progress` | 今の小節・小節の数・小節の中の割合（0〜1） |
 | `gogo`・`lyric`・`paused` | ゴーゴー中か・今の歌詞・譜面制作モードで止めているか |
-| `branch`・`branch_from`・`branch_to`・`branch_progress` | 今の分岐（`"none"`・`"normal"`・`"expert"`・`"master"`）・切り替えの動きの元と先・進み具合（0〜1。動いていなければ 3 つとも nil） |
+| `branch`・`branch_from`・`branch_to`・`branch_progress` | 今の分岐（`"none"`・`"normal"`・`"expert"`・`"master"`）・切り替えの動きの元と先・進み具合（0〜1。動いていなければ 3 つとも nil）。太鼓さん大次郎の環境では、0.2 秒以内に往復して戻った段が隠れている間も `branch` は `"none"`（`branch_from` があれば、その段はまだ抜けていく途中） |
 | `level_hold` | LEVELHOLD 中か |
 | `judge_x`・`judge_y` | 判定枠の位置 |
 | `score`・`good`・`ok`・`bad`・`roll`・`combo`・`max_combo`・`rate` | 成績 |
 | `soul`・`soul_max`・`soul_rate` | 魂ゲージ（`soul_rate` は 0〜1。0.8 を越えるとクリア） |
 | `roll_count`・`roll_kind`・`rolling`・`balloon_remaining` | 叩いている（最後に叩いた）連打・風船：そのノーツを叩いた数・種類（`"roll"`・`"big_roll"`・`"balloon"`・`"kusudama"`。まだ叩いていなければ nil）・まだ続いているか・風船とくす玉の残りの打数（連打なら nil） |
-| `branch_good`・`branch_ok`・`branch_bad`・`branch_roll`・`branch_score`・`branch_rate` | 分岐の判定に使う成績 |
+| `branch_good`・`branch_ok`・`branch_bad`・`branch_roll`・`branch_score`・`branch_rate` | 分岐の判定に使う成績（太鼓さん大次郎の環境の `branch_score` は、画面に出ている総得点） |
 | `pause_menu`・`pause_cursor`・`pause_items` | 一時停止しているか・選んでいる項目の番号（1 から）・項目の名前の並び（`"続ける"`・`"やり直す"`・`"選曲画面へ"`。言語の設定の言葉） |
 | `pause_title`・`pause_hint` | 一時停止の画面の見出しと、操作の説明（言語の設定の言葉） |
 

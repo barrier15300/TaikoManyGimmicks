@@ -24,6 +24,7 @@ std::pair<size_t, size_t> NoteIndex::TimeList::Range(double from, double to) con
 void NoteIndex::TimeList::Clear() {
 	entries.clear();
 	prefixMaxNote.clear();
+	prefixMaxElement.clear();
 }
 
 void NoteIndex::TimeList::Add(double time, int note) {
@@ -84,11 +85,11 @@ void NoteIndex::Refresh(const ChartData& chart) {
 	}
 	if (builtBranchRevision_ == chart.BranchRevision && builtBranch_ == chart.NowBranchFlag) { return; }
 	if (chart.TMGChartFlag) {
-		BuildBranchLists(chart.TMGNoteDatas, chart.NowBranchFlag);
+		BuildBranchLists(chart.TMGNoteDatas, chart);
 		BuildFlow(chart.TMGNoteDatas, chart);
 	}
 	else {
-		BuildBranchLists(chart.TJANoteDatas, chart.NowBranchFlag);
+		BuildBranchLists(chart.TJANoteDatas, chart);
 		BuildFlow(chart.TJANoteDatas, chart);
 	}
 	builtBranchRevision_ = chart.BranchRevision;
@@ -108,6 +109,7 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart
 	eventNotes_.clear();
 	lyricNotes_.Clear();
 	layered_ = std::any_of(notes.begin(), notes.end(), [](const Note& note) { return note.Overlay(); });
+	timeOrder_ = layered_ || chart.Daijiro();
 
 	// 連打の終点にも SUDDEN が伝わる (始点が出現すると終点も出現状態になる)
 	std::vector<bool> suddenRollEnd(notes.size(), false);
@@ -153,7 +155,8 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart
 }
 
 template<class Note>
-void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, BranchType now) {
+void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, const ChartData& chart) {
+	const BranchType now = chart.NowBranchFlag;
 	for (auto& list : byBranch_) { list.Clear(); }
 	// 時刻順の全体一覧から振り分けるので、並べ直さなくても時刻順になる
 	for (const auto& entry : all_.entries) {
@@ -167,6 +170,18 @@ void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, BranchType now)
 		for (size_t i = 0; i < list.entries.size(); ++i) {
 			if (!notes[list.entries[i].note].Overlay()) { last = (std::max)(last, list.entries[i].note); }
 			list.prefixMaxNote[i] = last;
+		}
+	}
+	if (chart.Daijiro()) {
+		std::vector<bool> isElement(notes.size(), false);
+		for (const DaijiroElement& element : chart.DaijiroElements) { isElement[(size_t)element.note] = true; }
+		for (auto& list : byBranch_) {
+			list.prefixMaxElement.resize(list.entries.size());
+			int last = -1;
+			for (size_t i = 0; i < list.entries.size(); ++i) {
+				if (isElement[(size_t)list.entries[i].note]) { last = (std::max)(last, list.entries[i].note); }
+				list.prefixMaxElement[i] = last;
+			}
 		}
 	}
 	overlayNotes_.clear();

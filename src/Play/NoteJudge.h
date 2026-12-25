@@ -25,8 +25,9 @@ private:
 	//   1. 判定幅の中のノーツを時刻順の索引で探し、条件を満たすもののうち配列でいちばん前のもの (= 旧実装で止まるノーツ) を求める
 	//   2. それより前にある連打・風船と、そのノーツだけを配列の順に TryHit する
 	// とすれば、旧実装と同じノーツに同じ順で同じ処理が行われる。
+	// (重ねた譜面と太鼓さん大次郎の再現では、「前」は配列でなく時刻で決める。NoteIndex::Before)
 	template<class Note> void HitNotes(bool isDon);
-	// 判定幅の中で、旧実装が判定するノーツ (配列でいちばん前のもの)。無ければ -1
+	// 判定幅の中で、判定するノーツ (いちばん前のもの)。無ければ -1
 	template<class Note> int FindJudgedNote(bool isDon) const;
 	template<class Note> bool CanJudge(const Note& item, bool isDon) const;
 	// 1 ノーツを判定する。良/可/不可が付いたら true (そこで探索終了)

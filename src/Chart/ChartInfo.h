@@ -6,6 +6,15 @@
 
 namespace tmg {
 
+// 点数のヘッダー (使うのは EnvironmentMode = Taikodaijiro だけ。DaijiroScoring)。数として読めない値は、空と同じにする
+class ScoreHeader {
+public:
+	bool initLine = false;       // SCOREINIT: の行がある (値が空でも)
+	std::optional<double> init;  // SCOREINIT: ("1000,1200" なら 1000)
+	std::optional<double> diff;  // SCOREDIFF:
+	std::optional<int> mode;     // SCOREMODE:
+};
+
 // 1 コース分の情報 (BaseTaikoProject の CourseInfo に相当)
 class CourseInfo {
 public:
@@ -15,7 +24,7 @@ public:
 	int course = kDefaultCourse;           // 0:Easy 1:Normal 2:Hard 3:Oni 4:Edit
 	int level = 0;                         // LEVEL: (0 以下なら 10 として表示)
 	std::vector<int> balloon;              // BALLOON: (このコースの風船・くす玉の打数)
-	bool scoreInit = false;                // SCOREINIT: に数を書いてあるか (値は使わない。DaijiroEnvironment の「点数」)
+	ScoreHeader score;                     // SCOREINIT: など
 	SCROLLType scrollType = SCROLLType::Normal; // #BMSCROLL / #HBSCROLL
 
 	int startLine = 0; // "#START" の行 (ChartSource::Lines の添字)
@@ -50,7 +59,7 @@ public:
 //
 //   - "#START" ～ "#END" の外にある "KEY:VALUE" をヘッダとして読む
 //   - COURSE: / LEVEL: / BALLOON: / #BMSCROLL / #HBSCROLL は、その後に来る "#START" のコースの情報になる
-//     (COURSE: と LEVEL: は次のコースにも引き継ぐ。BALLOON: などはコースごと)
+//     (COURSE:・LEVEL:・SCOREMODE: は次のコースにも引き継ぐ。BALLOON: などはコースごと)
 //   - ノーツの解析はしない (TjaChartParser / TmgChartParser が course の範囲だけを読む)
 class ChartInfoReader {
 public:
@@ -85,9 +94,13 @@ private:
 	ChartResult<void> Level(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
 	ChartResult<void> Balloon(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
 	ChartResult<void> ScoreInit(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
+	ChartResult<void> ScoreDiff(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
+	ChartResult<void> ScoreMode(const std::string& value, CourseInfo& course, const ChartDiagnosis& at) const;
 
 	// 数値として読む。空なら nullopt、読めなければエラー
 	static ChartResult<std::optional<double>> Number(const std::string& value, const ChartDiagnosis& at);
+	// 先頭の数 (後ろは見ない)。無ければ nullopt
+	static std::optional<double> LeadingNumber(std::string_view value);
 
 	std::unordered_map<std::string, HeaderHandler> headerHandlers_;
 	std::unordered_map<std::string, CourseHandler> courseHandlers_;

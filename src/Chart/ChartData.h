@@ -2,6 +2,7 @@
 #include "Platform.h"
 #include "Chart/ChartTypes.h"
 #include "Chart/DaijiroEnvironment.h"
+#include "Chart/DaijiroScoring.h"
 #include "Chart/GameEnvironment.h"
 #include "Core/Clock.h"
 #include "Core/SoundData.h"
@@ -47,12 +48,17 @@ public:
 	double PlaySpeed = 1;
 	// .tja を読んだときの EnvironmentMode (演奏中の環境ごとの動きはこれで分ける。.tmg は None)
 	GameEnvironment Environment = GameEnvironment::None;
-	// EnvironmentMode = Taikodaijiro の重なり (DaijiroEnvironment)
-	std::vector<DaijiroSlot> DaijiroSlots;
-	std::vector<int> DaijiroMemberNotes; // 重なりに関わるノーツ (添字の小さい順。描く候補に必ず入れる)
-	std::vector<DaijiroRange> DaijiroRanges; // 見えるかがまとめて決まる範囲 (書かれた順。TJANoteData::DaijiroRange)
-	// #SCROLL を 1 つも書いていない譜面の、消していない小節線のあるノーツ (時刻の順。書いてあれば空。PlayingRenderer::DaijiroAppearLimit)
+	// EnvironmentMode = Taikodaijiro (決まりは DaijiroEnvironment)
+	std::vector<DaijiroElement> DaijiroElements; // 描くもの (重なりの組ごとにまとめて、組の中は書かれた順)
+	std::vector<int> DaijiroGroups;              // 組ごとの、DaijiroElements の始まり (最後に、全体の数)
+	std::vector<DaijiroRange> DaijiroRanges;     // 見えるかがまとめて決まる範囲 (書かれた順。TJANoteData::DaijiroRange)
+	// #SCROLL を 1 つも書いていない譜面の、消していない小節線のあるノーツ (DaijiroTime の順、同じなら書かれた順。#SCROLL があれば空。途中出現に使う)
 	std::vector<int> DaijiroBarlineNotes;
+	DaijiroLaneState DaijiroLane;                // 段の切り替えの、演奏中の状態
+	int DaijiroShownRevision = 0;                // 見える範囲が変わるたびに増える (DaijiroSprites が、途中出現の時刻を作り直す)
+	DaijiroScoring DaijiroScore;                 // 点数
+	// 太鼓さん大次郎の再現で演奏しているか (.tja だけ)
+	bool Daijiro() const { return Environment == GameEnvironment::Taikodaijiro && TJAChartFlag; }
 	// EnvironmentMode = Taikojiro で読んだ .tja: BMSCROLL/HBSCROLL の位置を、太鼓さん次郎と同じく区間ごとに px で切り捨てる (JiroEnvironment)
 	bool JiroScrollRounding = false;
 	std::vector<JiroScrollStop> JiroScrollStops; // 譜面に書かれた順
@@ -136,6 +142,23 @@ public:
 	// ノーツが書かれている #BRANCHSTART (BranchDatas の添字。分岐の外なら -1)
 	template<class Note>
 	int BranchGroupOf(const Note& note) const { return note.BranchBlock < 0 ? -1 : BranchBlocks[(size_t)note.BranchBlock].group; }
+	// ノーツが書かれている段 (分岐の外なら Null。IsBranch と違い、分岐を決めても変わらない)
+	template<class Note>
+	BranchType LaneOf(const Note& note) const { return note.BranchBlock < 0 ? BranchType::Null : BranchBlocks[(size_t)note.BranchBlock].branch; }
+	// 段の中に書かれたノーツで、その段が今の段か
+	template<class Note>
+	bool OnOwnLane(const Note& note) const { return note.BranchBlock >= 0 && LaneOf(note) == NowBranchFlag; }
+	// 連打・風船を今叩き始められる段か (OnPlayableBranch に加えて、太鼓さん大次郎の再現では、今の段が自分の段か、分岐の外。
+	// 始まった連打・風船は、段が変わっても続く: NoteProgress::AdvanceNote)
+	template<class Note>
+	bool CanRoll(const Note& note) const {
+		return OnPlayableBranch(note) && (!Daijiro() || note.BranchBlock < 0 || OnOwnLane(note) || StartsWithSwitch(note));
+	}
+	// 太鼓さん大次郎の再現: 段が変わったのと同じコマに始まる、元の段の連打・風船か (コマとの位置で変わるので、平均の半コマまで)
+	template<class Note>
+	bool StartsWithSwitch(const Note& note) const {
+		return LaneOf(note) == DaijiroLane.previous && note.AbsTime >= DaijiroLane.switched && note.AbsTime < DaijiroLane.switched + DaijiroEnvironment::FrameLength / 2;
+	}
 	// group 番目の #BRANCHSTART で流れる分岐 (決めた後はその分岐、決める前は今の分岐)
 	BranchType FlowBranchOf(int group) const {
 		const BranchType chosen = BranchDatas[(size_t)group].Chosen;
@@ -204,8 +227,7 @@ public:
 
 	// 分岐の切り替えの動きの進み具合 (切り替わってから since 秒。動き出す前は負、終わると 1 を越える)
 	double BranchMotionProgress(double since) const {
-		const bool daijiro = Environment == GameEnvironment::Taikodaijiro && TJAChartFlag;
-		return daijiro ? (since - DaijiroEnvironment::BranchAnimationDelay) / DaijiroEnvironment::BranchAnimationDuration : since / 0.1;
+		return Daijiro() ? (since - DaijiroEnvironment::BranchAnimationDelay) / DaijiroEnvironment::BranchAnimationDuration : since / 0.1;
 	}
 
 	// 初期状態に戻す。ノーツなどの配列は中身だけ捨てて確保済みの領域を残す

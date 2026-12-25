@@ -149,7 +149,8 @@ constexpr ScriptValues::Value kValues[] = {
 	{ "bar_count", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, (std::max)(0, (int)Chart(s).BarlineDatas.size() - 1)); } },
 	{ "bar_progress", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, s.CurrentBar().progress); } },
 	{ "gogo", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).GOGOFlag); } },
-	{ "branch", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, BranchName(Chart(s).NowBranchFlag)); } },
+	// (太鼓さん大次郎の再現で、今の段が隠れたままなら "none"。DaijiroLaneState)
+	{ "branch", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, BranchName(Chart(s).DaijiroLane.hidden ? BranchType::Null : Chart(s).NowBranchFlag)); } },
 	{ "branch_from", Where::Chart, [](ScriptOut& out, const Source& s) {
 		if (const auto move = BranchTransition::Ends(Chart(s).NowBranchAnimation)) { Push(out, BranchName(move->first)); }
 		else { out.Nil(); }
@@ -198,7 +199,8 @@ constexpr ScriptValues::Value kValues[] = {
 	{ "branch_ok", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).BranchOk); } },
 	{ "branch_bad", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).BranchBad); } },
 	{ "branch_roll", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).BranchRoll); } },
-	{ "branch_score", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).BranchScore); } },
+	// (太鼓さん大次郎の再現では、総得点で分岐する。DaijiroBranches)
+	{ "branch_score", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).Daijiro() ? Chart(s).Score : Chart(s).BranchScore); } },
 	{ "branch_rate", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).BranchRate); } },
 	// ---- 叩いている (最後に叩いた) 連打・風船 ----
 	{ "roll_count", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, s.ctx->session.roll.count); } },

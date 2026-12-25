@@ -9,36 +9,25 @@ namespace tmg {
 void BranchSections::Build(const ChartData& chart) {
 	starts_.clear();
 	current_ = 0;
+	passed_ = chart.Daijiro();
 	// 旧実装と同じく、分岐に関係なく #SECTION の付いたすべてのノーツが区切りになる
 	chart.ForEachNoteList([&](const auto& notes) { Collect(notes); });
 	std::sort(starts_.begin(), starts_.end());
 }
 
-int PlaySession::AwardGood(bool countBranch) {
-	const int score = chart.AddScore * 10;
-	++chart.Good;
+// 良・可 (score: 足す点)
+int PlaySession::AwardHit(HitKind kind, int score, bool countBranch) {
+	const bool good = kind == HitKind::Good;
+	++(good ? chart.Good : chart.Ok);
 	AddCombo();
 	++chart.HitNote;
-	chart.Score += score;
+	AddScore(chart.Score, score);
 	if (countBranch) {
-		++chart.BranchGood; ++chart.BranchHitNote;
-		chart.BranchScore += score; // 分岐条件 (#BRANCHSTART s) 用
+		++(good ? chart.BranchGood : chart.BranchOk);
+		++chart.BranchHitNote;
+		AddScore(chart.BranchScore, score); // 分岐条件 (#BRANCHSTART s) 用
 	}
-	chart.SoulProgress += chart.SoulGain();
-	return score;
-}
-
-int PlaySession::AwardOk(bool countBranch) {
-	const int score = (chart.AddScore * 10) / 2; // 「良」の半分
-	++chart.Ok;
-	AddCombo();
-	++chart.HitNote;
-	chart.Score += score;
-	if (countBranch) {
-		++chart.BranchOk; ++chart.BranchHitNote;
-		chart.BranchScore += score;
-	}
-	chart.SoulProgress += chart.SoulGain() / 2;
+	chart.SoulProgress += good ? chart.SoulGain() : chart.SoulGain() / 2;
 	return score;
 }
 
@@ -58,7 +47,7 @@ void BranchSections::Collect(const std::vector<Note>& notes) {
 }
 
 bool BranchSections::Enter(ChartData& chart, double time) {
-	if (std::isnan(time)) { return true; } // 時刻の分からない出来事は今の区間に数える
+	if (passed_ || std::isnan(time)) { return true; } // 時刻の分からない出来事は今の区間に数える
 	// 時刻 <= time の区切りの数 = 出来事の区間 (区切りのノーツと同じ時刻の出来事は新しい区間)
 	const size_t section = (size_t)(std::upper_bound(starts_.begin(), starts_.end(), time) - starts_.begin());
 	if (section < current_) { return false; }

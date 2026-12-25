@@ -102,7 +102,7 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 		// 分岐用の成績はノーツの時刻の区間に数える (判定した瞬間に #SECTION の区切りを済ませる。BranchSections)
 		const bool countBranch = (goodHit || okHit || badHit) && session_.sections.Enter(cd, item.AbsTime);
 		if (goodHit) {
-			const int score = session_.AwardGood(countBranch);
+			const int score = session_.AwardGood(item, countBranch);
 			anim[Anim::COMBOBOUNCE] = cd.NowTime;
 			anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 			anim[Anim::SCOREBOUNCE] = cd.NowTime;
@@ -110,7 +110,7 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 			judged = true;
 		}
 		else if (okHit) {
-			const int score = session_.AwardOk(countBranch);
+			const int score = session_.AwardOk(item, countBranch);
 			anim[Anim::COMBOBOUNCE] = cd.NowTime;
 			anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 			anim[Anim::SCOREBOUNCE] = cd.NowTime;
@@ -133,8 +133,8 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 		anim[Anim::SCROLLFIELD_ROLL] = cd.NowTime;
 		anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 		anim[Anim::SCOREBOUNCE] = cd.NowTime;
-		session_.hits.Add({ HitKind::Roll, item.Type, 0, session_.chart.NowTime });
-		session_.CountRoll(); // 連打は叩いた時刻の区間に数える
+		const int score = session_.AwardRoll(item); // (連打は叩いた時刻の区間に数える)
+		session_.hits.Add({ HitKind::Roll, item.Type, score, session_.chart.NowTime });
 		session_.TallyRoll((int)(&item - cd.Notes<Note>().data()), item.Type);
 	}
 
@@ -144,12 +144,12 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 		anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 		anim[Anim::SCOREBOUNCE] = cd.NowTime;
 		const char type = item.Type;
-		const bool popped = session_.CountBalloonHit(item);
+		const auto [popped, score] = session_.AwardBalloon(item);
 		session_.TallyRoll((int)(&item - cd.Notes<Note>().data()), type, item.BalloonCount);
 		if (popped) {
 			skin_.PlaySe(SoundID::GAME_SOUND_BALLOON);
 			item.BalloonFlag = 0;
-			session_.hits.Add({ HitKind::Roll, '3', 0, session_.chart.NowTime });
+			session_.hits.Add({ HitKind::Roll, '3', score, session_.chart.NowTime });
 			item.Type = '0';
 		}
 	}

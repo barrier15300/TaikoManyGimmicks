@@ -473,7 +473,8 @@ TJAPlayer3 に近い命令が使えます。
 - 譜面分岐：#BRANCHSTART（p 精度・r 連打・s スコア）・#N・#E・#M・#BRANCHEND・#SECTION・#LEVELHOLD
   スコアで決まる分岐（s）が効くようになりました（0.6.6α は効いていませんでした）。
 
-使えないもの：#DIRECTION・#NMSCROLL・#SENOTECHANGE・#NEXTSONG・SCOREINIT・英字の音符など（書いても読み飛ばします）。
+使えないもの：#DIRECTION・#NMSCROLL・#SENOTECHANGE・#NEXTSONG・英字の音符など（書いても読み飛ばします）。
+SCOREMODE・SCOREINIT・SCOREDIFF は、下の Taikodaijiro の環境でだけ使います。
 
 #### 再現する環境（設定 EnvironmentMode。.tja にだけ効きます）
 
@@ -486,8 +487,11 @@ TJAPlayer3 に近い命令が使えます。
                #BPMCHANGE・#MEASURE は行の先頭 18 文字まで・#DELAY は 16 文字までしか読まない、など）
 - TJAPlayer    TJAPlayer3（複素数のスクロールの向き、#SUDDEN の出方、小節線の回り方、JPOSSCROLL の動きなど）
 - OpenTaiko    OpenTaiko（#SUDDEN の 0 の意味、小節線・連打への #SUDDEN の効き方、#JPOSSCROLL が重なったときの動き）
-- Taikodaijiro 太鼓さん大次郎（分岐の決め方、叩けないダミー・見えない透明ノーツ・残像、分岐のまとまりの重なり、
-               判定枠を過ぎてから消える位置、#SCROLL の無い譜面での途中出現、1 打の点数など）
+- Taikodaijiro 太鼓さん大次郎2（分岐の決め方、叩けないダミー・見えない透明ノーツ・段が変わっても残る残像、
+               1 つの分岐の中に同じ段を 2 回以上書いたときの音符の重なり、
+               判定枠を過ぎてから消える位置、#SCROLL の無い譜面での途中出現、1 打と連打の点数など）
+               大次郎2 が知らない命令（#SUDDEN・#JPOSSCROLL など）の行は数字を音符として読み、#HBSCROLL・#BMSCROLL は
+               効きません。分岐の外に #M のある譜面は、大次郎2 と同じように遊べません。
 
 #### 0.6α より前の .tmg の命令が入った .tja
 

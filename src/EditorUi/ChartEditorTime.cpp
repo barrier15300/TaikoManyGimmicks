@@ -63,6 +63,7 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 	MarkerRows markers(ui, view, firstRowY, rowHeight);
 	std::vector<std::optional<CommandValues>> flows; // 流れごと (#LAYERSTART で重ねた範囲は、その範囲の中で変わったところ)
 	std::vector<std::pair<double, bool>> gogo;       // ゴーゴーの始まり (true)・終わりの時刻
+	int nextBranch = 0;                              // まだ印を付けていない #BRANCHSTART (太鼓さん大次郎の再現)
 	auto band = [&view](double from, double to, ColorA color) {
 		const float x1 = (std::max)(view.X(from), view.left), x2 = (std::min)(view.X(to), view.right);
 		if (x2 > x1) { view.draw->Fill(Vec2(x1, view.top), Vec2(x2, view.bottom), color); }
@@ -116,7 +117,14 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 				}
 			}
 		}
-		if (note.BranchStart && visible) { markers.Put(x, Rgba(255, 255, 255), "BRANCH"); }
+		if (chart.Daijiro()) {
+			// (BranchStart は黄色い小節線の印で、付かない分岐もある。分岐の始まりの時刻に付ける)
+			for (; nextBranch <= chart.BranchGroupOf(note); ++nextBranch) {
+				const float start = view.X(chart.BranchDatas[(size_t)nextBranch].StartTime);
+				if (view.Visible(start, 40)) { markers.Put(start, Rgba(255, 255, 255), "BRANCH"); }
+			}
+		}
+		else if (note.BranchStart && visible) { markers.Put(x, Rgba(255, 255, 255), "BRANCH"); }
 	}
 	// (重ねた譜面は、時刻の順に始まり・終わる)
 	if (flows.size() > 1) { std::stable_sort(gogo.begin(), gogo.end(), [](const auto& a, const auto& b) { return a.first < b.first; }); }

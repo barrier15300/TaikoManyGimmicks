@@ -33,7 +33,7 @@ void AutoPlayer::UpdateFor() {
 		// 先頭から「もう叩かれることのないノーツ」を読み飛ばす (叩いた・普通の音符でない・ダミー。どれも元に戻らない)
 		while (done < list.Size()) {
 			const Note& note = notes[list.NoteAt(done)];
-			const bool finished = note.HitFlag || note.DummyFlag || !(note.Type >= '1' && note.Type <= '4');
+			const bool finished = note.HitFlag || note.DummyFlag || !(note.Type >= '1' && note.Type <= '4') || TooLate(note);
 			if (!finished) { break; }
 			++done;
 		}
@@ -42,11 +42,15 @@ void AutoPlayer::UpdateFor() {
 			events_.push_back(list.NoteAt(k));
 		}
 	}
-	events_.insert(events_.end(), index.RollNotes().begin(), index.RollNotes().end());
+	if (!cd.Daijiro()) { events_.insert(events_.end(), index.RollNotes().begin(), index.RollNotes().end()); }
 	std::sort(events_.begin(), events_.end());
 	events_.erase(std::unique(events_.begin(), events_.end()), events_.end());
 	for (int i : events_) {
 		ProcessNote(notes[i]);
+	}
+	if (cd.Daijiro()) {
+		HitDaijiroRolls();
+		return;
 	}
 	// 連打の間隔を RollSpeed 打/秒 に保つ
 	if (cd.NowActiveRollNum > 0 && RollIntervalElapsed()) {
@@ -57,25 +61,78 @@ void AutoPlayer::UpdateFor() {
 	}
 }
 
+// 太鼓さん大次郎の再現では、不可の幅より前に過ぎた音符は叩かない (人が叩けない音符。分岐を決めて後から判定できるようになった、
+// 負の #DELAY で遠い過去に置かれた音符など。大次郎ではその音符を叩いたことにならない)
+template<class Note>
+bool AutoPlayer::TooLate(const Note& note) const {
+	const ChartData& cd = session_.chart;
+	return cd.Daijiro() && note.AbsTime < cd.NowTime - config_.JudgeBadSec();
+}
+
 template<class Note>
 void AutoPlayer::ProcessNote(Note& note) {
 	ChartData& cd = session_.chart;
 	const bool onBranch = cd.OnPlayableBranch(note);
-	// 太鼓さん大次郎の再現では、不可の幅より前に過ぎた音符は叩かない (人が叩けない音符。分岐を決めて後から判定できるようになった、
-	// 負の #DELAY で遠い過去に置かれた音符など。大次郎ではその音符を叩いたことにならない)
-	const bool tooLate = cd.Environment == GameEnvironment::Taikodaijiro && cd.TJAChartFlag && note.AbsTime < cd.NowTime - config_.JudgeBadSec();
-	const bool reached = note.AbsTime < cd.NowTime && !note.HitFlag && !note.DummyFlag && onBranch && !tooLate;
+	const bool reached = note.AbsTime < cd.NowTime && !note.HitFlag && !note.DummyFlag && onBranch && !TooLate(note);
 	const bool isNormalNote = note.Type >= '1' && note.Type <= '4';
 
 	if (reached && isNormalNote) {
 		HitNote(note);
 	}
-	if (cd.NowActiveRollNum > 0 && RollIntervalElapsed() && note.RollFlag) {
+	if (cd.Daijiro()) { return; } // (連打・風船は HitDaijiroRolls が叩く)
+	if (cd.NowActiveRollNum > 0 && note.RollFlag && RollIntervalElapsed()) {
 		HitRoll(note);
 	}
-	if (cd.NowActiveBalloonNum > 0 && RollIntervalElapsed() && note.BalloonFlag == 1) {
+	if (cd.NowActiveBalloonNum > 0 && note.BalloonFlag == 1 && RollIntervalElapsed()) {
 		HitBalloon(note);
 	}
+}
+
+void AutoPlayer::HitDaijiroRolls() {
+	const ChartData& cd = session_.chart;
+	const std::vector<int>& rolls = session_.index.RollNotes();
+	if (rollRevision_ != session_.index.BuildRevision()) {
+		rollRevision_ = session_.index.BuildRevision();
+		rollNext_.assign(rolls.size(), std::numeric_limits<double>::quiet_NaN());
+		lastTime_ = std::exchange(from_, std::nullopt).value_or(cd.NowTime);
+	}
+	for (size_t k = 0; k < rolls.size() && config_.RollSpeed > 0; ++k) {
+		const TJANoteData& note = cd.TJANoteDatas[(size_t)rolls[k]];
+		if (note.RollFlag || note.BalloonFlag == 1) { HitDaijiroRoll(rolls[k], rollNext_[k]); }
+		else { rollNext_[k] = std::numeric_limits<double>::quiet_NaN(); }
+	}
+	lastTime_ = cd.NowTime;
+}
+
+void AutoPlayer::HitDaijiroRoll(int index, double& next) {
+	ChartData& cd = session_.chart;
+	TJANoteData& note = cd.TJANoteDatas[(size_t)index];
+	const double end = cd.TJANoteDatas[note.RollEndIndex].AbsTime;
+	const double last = end - DaijiroEnvironment::FrameLength / 2 + 1e-6; // (2 打目からは、これより前だけ。1e-6: ちょうど境目なら、足し算の端数によらず叩く)
+	constexpr int kMaxAtOnce = 1000; // (多すぎる分は数えない)
+	const double interval = 1 / config_.RollSpeed;
+	int hits = 0;
+	const bool started = std::isnan(next);
+	if (started) { // 始まったら、すぐに 1 打 (1 コマより短い連打も叩ける)
+		next = (std::max)(note.AbsTime, lastTime_) + interval;
+		hits = 1;
+	}
+	for (; next < cd.NowTime && next < last && hits < kMaxAtOnce; next += interval) { ++hits; }
+	if (hits == kMaxAtOnce) { next = cd.NowTime; }
+	// 1 コマより短いくす玉は、残りの打数 (多くて kMaxAtOnce) を 1 コマで全部叩いて割る
+	if (started && note.Type == '9' && end - note.AbsTime < DaijiroEnvironment::FrameLength) { hits = kMaxAtOnce; }
+	if (hits == 0) { return; }
+
+	if (IsRollType(note.Type)) {
+		for (int i = 1; i < hits; ++i) {
+			session_.AwardRoll(note);
+			session_.TallyRoll(index, note.Type);
+		}
+		HitRoll(note);
+		return;
+	}
+	for (int i = 1; i < hits && note.BalloonCount > 1; ++i) { session_.AwardBalloon(note); }
+	HitBalloon(note);
 }
 
 template<class Note>
@@ -118,7 +175,7 @@ void AutoPlayer::HitNote(Note& note) {
 
 	// オートは常に「良」。手で「良」を出したときと同じく、成績と分岐用の成績の両方に数える (C# 版と同じ)
 	// 分岐用の成績はノーツの時刻の区間に数える (NoteJudge と同じ)
-	const int score = session_.AwardGood(session_.sections.Enter(cd, note.AbsTime));
+	const int score = session_.AwardGood(note, session_.sections.Enter(cd, note.AbsTime));
 	session_.hits.Add({ HitKind::Good, note.Type, score, session_.chart.NowTime });
 	note.Type = '0';
 	rightHand_ = !rightHand_;
@@ -139,9 +196,9 @@ void AutoPlayer::HitRoll(Note& note) {
 	if (!isBig) { rightHand_ = !rightHand_; }
 
 	// 手で叩いたとき (NoteJudge) と同じく、連打数と分岐用の連打数の両方に数える
-	session_.CountRoll();
+	const int score = session_.AwardRoll(note);
 	session_.TallyRoll((int)(&note - cd.Notes<Note>().data()), note.Type);
-	session_.hits.Add({ HitKind::Roll, note.Type, 0, session_.chart.NowTime });
+	session_.hits.Add({ HitKind::Roll, note.Type, score, session_.chart.NowTime });
 }
 
 template<class Note>
@@ -159,11 +216,11 @@ bool AutoPlayer::HitBalloon(Note& note) {
 
 	// 手で叩いたとき (NoteJudge) と同じく、割れた 1 打も (ちょうど 0 になったときだけ) 連打数に数える
 	const char type = note.Type;
-	const bool popped = session_.CountBalloonHit(note);
+	const auto [popped, score] = session_.AwardBalloon(note);
 	session_.TallyRoll((int)(&note - cd.Notes<Note>().data()), type, note.BalloonCount);
 	if (popped) {
 		skin_.PlaySe(SoundID::GAME_SOUND_BALLOON);
-		session_.hits.Add({ HitKind::Roll, '3', 0, session_.chart.NowTime });
+		session_.hits.Add({ HitKind::Roll, '3', score, session_.chart.NowTime });
 		note.BalloonFlag = 0;
 		note.Type = '0';
 		return true;

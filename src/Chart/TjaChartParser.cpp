@@ -61,8 +61,8 @@ ChartResult<void> TjaChartParser::Parse(const ChartSource& source, const ChartIn
 	current_.BPM = info.bpm;
 	offset_ = -JiroSeconds(info.offset);
 	balloon_ = course.balloon;
-	scoreInitWritten_ = course.scoreInit;
-	chart_.ScrollType = course.scrollType;
+	const bool daijiro = options_.Reproduces(GameEnvironment::Taikodaijiro);
+	chart_.ScrollType = daijiro ? SCROLLType::Normal : course.scrollType; // (太鼓さん大次郎では #HBSCROLL・#BMSCROLL は効かない)
 	Start();
 	KeepJiroLaneScroll();
 
@@ -78,9 +78,16 @@ ChartResult<void> TjaChartParser::Parse(const ChartSource& source, const ChartIn
 		std::optional<CommandTable<TjaChartParser>::Match> command;
 		try {
 			if (line.find('#') != std::string::npos) {
+				if (daijiro && line.front() == '#' && !DaijiroEnvironment::Knows(line)) {
+					ReadDaijiroCommand(source, i, course.endLine);
+					continue;
+				}
 				command = commands_.Find(line);
 				if (command) {
 					const auto handler = command->handler;
+					if (daijiro && handler == &TjaChartParser::BranchMaster && !nowbranchstartflag_ && !readbarflag_) {
+						return source.Diagnose(ChartError::ParseError, i, command->nameLength).Message(TrKey("分岐の外に #M があります (太鼓さん大次郎では遊べない譜面です)"));
+					}
 					// 次郎は小節をためてから出力する。途中の拍子・小節線は先読みで適用済み。
 					const bool readWithMeasure = options_.Reproduces(GameEnvironment::Taikojiro) && readbarflag_ &&
 						(handler == &TjaChartParser::Measure || handler == &TjaChartParser::BarlineOn ||
@@ -108,13 +115,15 @@ ChartResult<void> TjaChartParser::Parse(const ChartSource& source, const ChartIn
 		progress_->Begin(LoadProgress::Stage::Finishing);
 	}
 	Finish();
+	if (daijiro) { chart_.DaijiroScore = DaijiroScoring(chart_, course); }
 	return {};
 }
 
 void TjaChartParser::Finish() {
 	slotSpans_.Close(chart_.BarlineDatas.back());
-	ChartParseCommon::AssignBalloonCounts(chart_.TJANoteDatas, balloon_);
-	ChartParseCommon::MarkWrittenEvents(chart_.TJANoteDatas);
+	ChartParseCommon::AssignBalloonCounts(chart_.TJANoteDatas, balloon_, options_.Reproduces(GameEnvironment::Taikodaijiro) ? DaijiroEnvironment::BalloonHits : 0);
+	// (太鼓さん大次郎の再現では、ゴーゴーの印は読みながら付けてある。WriteGogo)
+	if (!options_.Reproduces(GameEnvironment::Taikodaijiro)) { ChartParseCommon::MarkWrittenEvents(chart_.TJANoteDatas); }
 
 	if (options_.Reproduces(GameEnvironment::Taikojiro)) {
 		chart_.JiroScrollStops.resize(jiroStopsPlaced_);
@@ -127,13 +136,12 @@ void TjaChartParser::Finish() {
 	chart_.JiroScrollRounding = options_.Reproduces(GameEnvironment::Taikojiro);
 	chart_.Environment = options_.EnvironmentMode;
 	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
-		BuildDaijiroSlots();
-		if (!scrollWritten_ && chart_.ScrollType == SCROLLType::Normal) { ListDaijiroBarlines(); }
+		BuildDaijiroGroups();
+		if (!scrollWritten_) { ListDaijiroBarlines(); }
 	}
 
 	chart_.TJANoteDatas[0].BpmchangeFlag = true;
 	ChartParseCommon::ApplyScoring(chart_, noteCount_, branchstartfindflag_);
-	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) { chart_.AddScore = ChartParseCommon::ScorePerNote(DaijiroScoreNotes()); }
 }
 
 void TjaChartParser::MarkJiroDummyRolls() {
@@ -337,11 +345,13 @@ void TjaChartParser::Start() {
 }
 
 void TjaChartParser::BmScroll(const std::string&) {
-	if (!options_.Reproduces(GameEnvironment::Taikojiro)) { chart_.ScrollType = SCROLLType::BMScroll; }
+	if (options_.Reproduces(GameEnvironment::Taikojiro) || options_.Reproduces(GameEnvironment::Taikodaijiro)) { return; }
+	chart_.ScrollType = SCROLLType::BMScroll;
 }
 
 void TjaChartParser::HbScroll(const std::string&) {
-	if (!options_.Reproduces(GameEnvironment::Taikojiro)) { chart_.ScrollType = SCROLLType::HBScroll; }
+	if (options_.Reproduces(GameEnvironment::Taikojiro) || options_.Reproduces(GameEnvironment::Taikodaijiro)) { return; }
+	chart_.ScrollType = SCROLLType::HBScroll;
 }
 
 void TjaChartParser::Scroll(const std::string& line) {
@@ -447,7 +457,12 @@ void TjaChartParser::Delay(const std::string& line) {
 	if (options_.Reproduces(GameEnvironment::Taikojiro) && delay > 0 && chart_.ScrollType != SCROLLType::Normal) {
 		chart_.JiroScrollStops.push_back({ current_.AbsTime, delay, current_.BPM, current_.BranchBlock, jiroLanes_.on });
 	}
+	// (太鼓さん大次郎: 手前に書いた #SECTION・#LEVELHOLD は、ずらす前の時刻に効く。#BRANCHSTART と最初の #N などの間のものは、#N などで捨てるので置かない)
+	const bool dropped = nowbranchstartflag_ && branchcount_ == 0;
+	if (options_.Reproduces(GameEnvironment::Taikodaijiro) && !dropped && (current_.Section || current_.LevelHold)) { FlushDaijiroEvents(); }
 	AddTime(delay);
+	current_.DaijiroTime += delay;
+	daijiroBar_.head += delay;
 	LastNote().DelayTime += delay;
 }
 
@@ -456,10 +471,14 @@ void TjaChartParser::Section(const std::string&) {
 }
 
 void TjaChartParser::LevelHold(const std::string&) {
+	// (太鼓さん大次郎では、分岐の外に書いたものは効かない)
+	if (options_.Reproduces(GameEnvironment::Taikodaijiro) && current_.IsBranch == BranchType::Null) { return; }
 	current_.LevelHold = true;
 }
 
 void TjaChartParser::BranchStart(const std::string& line) {
+	const bool daijiro = options_.Reproduces(GameEnvironment::Taikodaijiro);
+	if (daijiro && readbarflag_) { return; } // (小節の途中に書いたものは無視する)
 	const auto args = Text::Split(ArgumentText(line, 12), ',');
 	BranchData item;
 	switch (args.at(0)[0]) {
@@ -471,10 +490,12 @@ void TjaChartParser::BranchStart(const std::string& line) {
 		item.ExpertBranch = NumberParse::Double(args.at(1));
 		item.MasterBranch = NumberParse::Double(args.at(2));
 	}
+	if (daijiro && nowbranchstartflag_) { LeaveDaijiroLanes(); } // (#BRANCHEND を書かずに次の #BRANCHSTART を書いた)
 	branchcount_ = 0;
 	item.AbsTime = chart_.BarlineDatas.back().AbsTime - 0.150; // 分岐する小節の 150ms 前に判定
 	item.StartTime = current_.AbsTime;
-	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
+	item.DaijiroTime = current_.DaijiroTime;
+	if (daijiro) {
 		// 太鼓さん大次郎は #BRANCHSTART の 1 小節前 (#BRANCHSTART の直前の小節の頭 = 直前の小節線) に分岐を決める (段の切り替えもそこから)。
 		// ただし書かれた順に決めるので、前に書かれた #BRANCHSTART より先には決めない (負の #DELAY で直前の小節線が前へ出たときなど)。
 		// 確かめた方法: 太鼓さん大次郎の録画で、段が切り替わる時刻と合う (#BPMCHANGE の直後の #BRANCHSTART でも、
@@ -485,10 +506,10 @@ void TjaChartParser::BranchStart(const std::string& line) {
 	item.Start = true;
 	item.BranchFlag = true;
 	chart_.BranchDatas.push_back(item);
-	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) { daijiroGroups_.emplace_back(); }
 	nowbranchstartflag_ = true;
 	branchstartfindflag_ = true;
 	branchaddtime_ = 0;
+	if (daijiro) { StartDaijiroBranch(); }
 }
 
 void TjaChartParser::BranchNormal(const std::string&) {
@@ -505,11 +526,13 @@ void TjaChartParser::BranchMaster(const std::string&) {
 
 void TjaChartParser::BranchEnd(const std::string&) {
 	if (!nowbranchstartflag_) { return; }
+	const bool daijiro = options_.Reproduces(GameEnvironment::Taikodaijiro);
+	if (daijiro && readbarflag_) { return; } // (小節の途中に書いたものは無視する)
 	LeaveJiroLanes();
-	if (branchcount_ == 0) { current_.BranchStart = true; }
+	if (daijiro) { LeaveDaijiroLanes(); }
+	else if (branchcount_ == 0) { current_.BranchStart = true; }
 	current_.IsBranch = BranchType::Null;
 	current_.BranchBlock = -1;
-	current_.DaijiroRange = -1;
 	UseJiroLaneScroll();
 	nowbranchstartflag_ = false;
 	branchaddtime_ = 0;
@@ -518,6 +541,10 @@ void TjaChartParser::BranchEnd(const std::string&) {
 
 // #N / #E / #M : 分岐開始時点の雛形に戻してから、その分岐のノーツを読み始める
 void TjaChartParser::EnterBranch(BranchType branch) {
+	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
+		if (!readbarflag_) { EnterDaijiroLane(branch); } // (小節の途中に書いたものは無視する)
+		return;
+	}
 	if (jiroLanes_.on && branchcount_ == 1) {
 		jiroLeadEnd_ = current_;
 		jiroLeadEndLow_ = absTimeLow_;
@@ -530,19 +557,10 @@ void TjaChartParser::EnterBranch(BranchType branch) {
 		branchBase_ = current_;
 		branchBaseLow_ = absTimeLow_;
 		jiroBranchBase_ = jiro_;
-		daijiroBaseBarlineOff_ = nowbarlineoffflag_;
 	}
-	const double keepBeat = current_.Beat;
 	current_ = branchBase_;
 	absTimeLow_ = branchBaseLow_;
 	jiro_ = jiroBranchBase_;
-	// 太鼓さん大次郎は、2 つ目以降のまとまりでも #MEASURE を前のまとまりの最後の値のまま引き継ぐ (ほかの状態は、#BARLINEOFF も含めて分岐の開始に戻る)。
-	// 確かめた方法: 太鼓さん大次郎の録画で、#MEASURE を書かないまとまり ("8,") が前のまとまりの極小の #MEASURE の長さになり、
-	// 後のノーツが 1 小節分早く来る。まとまりごとに #MEASURE を書いている譜面では変わらない
-	if (branchcount_ != 0 && options_.Reproduces(GameEnvironment::Taikodaijiro)) {
-		current_.Beat = keepBeat;
-		nowbarlineoffflag_ = daijiroBaseBarlineOff_;
-	}
 	if (branchcount_ != 0) { LastNote().RelaTime += -branchaddtime_; }
 	if (branchcount_ == 0) { current_.BranchStart = true; }
 	current_.IsBranch = branch;
@@ -551,22 +569,11 @@ void TjaChartParser::EnterBranch(BranchType branch) {
 	chart_.BranchBlocks.push_back({ (int)chart_.BranchDatas.size() - 1, branch });
 	branchaddtime_ = 0;
 	++branchcount_;
-	if (options_.Reproduces(GameEnvironment::Taikodaijiro) && !daijiroGroups_.empty()) {
-		DaijiroBlock block;
-		block.branch = branch;
-		daijiroGroups_.back().push_back(std::move(block));
-		// 見えるかがまとめて決まる範囲: 前のまとまりと同じ記号なら、#BRANCHSTART をまたいでも続ける
-		if (daijiroRange_ < 0 || chart_.DaijiroRanges[(size_t)daijiroRange_].Branch != branch) {
-			daijiroRange_ = (int)chart_.DaijiroRanges.size();
-			chart_.DaijiroRanges.emplace_back().Branch = branch;
-		}
-		current_.DaijiroRange = daijiroRange_;
-	}
 }
 
 // 段の最後の音符の後に書いたゴーゴーなどは、次の段に入ると雛形ごと失われるので、その段の終わりに空白の音符を置いて付ける
 void TjaChartParser::PlaceLaneEndEvents() {
-	if (current_.GOGOFlag == GOGOTime::Null && current_.JPOSFlag == 0 && !current_.Section && !current_.LevelHold) { return; }
+	if (current_.GOGOFlag == GOGOTime::Null && current_.WrittenEvents == 0 && current_.JPOSFlag == 0 && !current_.Section && !current_.LevelHold) { return; }
 	TJANoteData blank = current_;
 	blank.Type = '0';
 	blank.RelaTime = 0;
@@ -669,14 +676,25 @@ void TjaChartParser::BarlineOff(const std::string&) {
 
 void TjaChartParser::BarlineOn(const std::string&) {
 	nowbarlineoffflag_ = false;
+	daijiroBarlineOn_ = true;
 }
 
 void TjaChartParser::GogoStart(const std::string&) {
-	current_.GOGOFlag = GOGOTime::GOGOStart;
+	WriteGogo(true);
 }
 
 void TjaChartParser::GogoEnd(const std::string&) {
-	current_.GOGOFlag = GOGOTime::GOGOEnd;
+	WriteGogo(false);
+}
+
+void TjaChartParser::WriteGogo(bool on) {
+	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
+		// (演奏中の炎は、音符ごとに覚えた状態から決まる (NoteTimeline)。書いてあった所の印は、譜面エディターが見る)
+		current_.DaijiroGogo = on;
+		current_.WrittenEvents = on ? WrittenEvent::GogoStart : WrittenEvent::GogoEnd;
+		return;
+	}
+	current_.GOGOFlag = on ? GOGOTime::GOGOStart : GOGOTime::GOGOEnd;
 }
 
 void TjaChartParser::Sudden(const std::string& line) {
@@ -734,6 +752,37 @@ void TjaChartParser::Lyric(const std::string& line) {
 // ノーツ行 ("1020,")
 // ------------------------------------------------------------
 
+// 小節の頭なら、小節末の ',' までにノーツ文字がいくつあるか先読みする
+// (BaseTaikoProject の「',' までためてから時刻を割り振る」のと同じ結果になる)
+ChartResult<void> TjaChartParser::BeginMeasure(const ChartSource& source, int lineIndex, int endLine) {
+	if (readbarflag_) { return {}; }
+	readbarflag_ = true;
+	for (int j = lineIndex; j < endLine; ++j) {
+		const std::string_view ahead = source.Line(j);
+		if (ahead.find("#") != std::string_view::npos) {
+			if (options_.Reproduces(GameEnvironment::Taikojiro)) {
+				if (ChartSyntax::IsCommand(ahead, "#MEASURE")) {
+					try { Measure(std::string(ahead)); }
+					catch (const std::exception&) {
+						return source.Diagnose(ChartError::ParseError, j, 8).Message(TrKey("{0} の引数を読めません"), { "#MEASURE" });
+					}
+				}
+				else if (ChartSyntax::IsCommand(ahead, "#BARLINEOFF")) { nowbarlineoffflag_ = true; }
+				else if (ChartSyntax::IsCommand(ahead, "#BARLINEON")) { nowbarlineoffflag_ = false; }
+			}
+			continue;
+		}
+		for (char c : ahead) {
+			if (c >= '0' && c <= '9') { barlinenote_++; }
+			if (c == ',') {
+				barlinecount_[0]++;
+				return {};
+			}
+		}
+	}
+	return {};
+}
+
 ChartResult<void> TjaChartParser::ReadNoteLine(const ChartSource& source, int lineIndex, int endLine) {
 	noteSourceLine_ = lineIndex;
 	// 音符の数字も ',' も無い行 (空の行など) では、小節の先読みを始めない。
@@ -741,39 +790,7 @@ ChartResult<void> TjaChartParser::ReadNoteLine(const ChartSource& source, int li
 	//  その段に入るときに分岐の始めの拍子へ戻される。その分岐の時刻がずれ、後ろの逆走のダミーの位置もずれる)
 	const std::string_view text = source.Line(lineIndex);
 	if (std::none_of(text.begin(), text.end(), [](char c) { return (c >= '0' && c <= '9') || c == ','; })) { return {}; }
-	// 小節の頭なら、小節末の ',' までにノーツ文字がいくつあるか先読みする
-	// (BaseTaikoProject の「',' までためてから時刻を割り振る」のと同じ結果になる)
-	if (!readbarflag_) {
-		readbarflag_ = true;
-		bool barEnd = false;
-		for (int j = lineIndex; j < endLine; ++j) {
-			const std::string_view ahead = source.Line(j);
-			if (ahead.find("#") != std::string_view::npos) {
-				if (options_.Reproduces(GameEnvironment::Taikojiro)) {
-					if (ChartSyntax::IsCommand(ahead, "#MEASURE")) {
-						try { Measure(std::string(ahead)); }
-						catch (const std::exception&) {
-							return source.Diagnose(ChartError::ParseError, j, 8).Message(TrKey("{0} の引数を読めません"), { "#MEASURE" });
-						}
-					}
-					else if (ChartSyntax::IsCommand(ahead, "#BARLINEOFF")) { nowbarlineoffflag_ = true; }
-					else if (ChartSyntax::IsCommand(ahead, "#BARLINEON")) { nowbarlineoffflag_ = false; }
-				}
-				continue;
-			}
-			for (char c : ahead) {
-				if (c >= '0' && c <= '9') {
-					barlinenote_++;
-				}
-				if (c == ',') {
-					barlinecount_[0]++;
-					barEnd = true;
-					break;
-				}
-			}
-			if (barEnd) { break; }
-		}
-	}
+	if (auto result = BeginMeasure(source, lineIndex, endLine); !result) { return result; }
 
 	const std::string_view line = source.Line(lineIndex);
 	for (char c : line) {
@@ -792,6 +809,7 @@ ChartResult<void> TjaChartParser::ReadNoteLine(const ChartSource& source, int li
 				PlaceJiroStops(false, -lag);
 			}
 			if (jiroLanes_.following) { PlaceJiroTempoMarks(1); }
+			if (std::exchange(daijiroBar_.even, false)) { current_.DaijiroTime = daijiroBar_.head + daijiroBar_.length; }
 			++jiroLanes_.bar;
 			readbarflag_ = false;
 			barClosed_ = true;
@@ -852,6 +870,7 @@ void TjaChartParser::AddTime(double value) {
 
 // 1 文字分のノーツを確定させて current_ を次の位置へ進める
 void TjaChartParser::CommitNote(char type, bool emptyBar) {
+	const bool daijiro = options_.Reproduces(GameEnvironment::Taikodaijiro);
 	const bool newMeasure = barlinecount_[0] != barlinecount_[1];
 	const bool followsLead = jiroLanes_.following; // (太鼓さん次郎の分岐の、後の段)
 	const JiroPlace followed = followsLead ? FollowJiroLead(newMeasure, emptyBar) : JiroPlace();
@@ -872,19 +891,24 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 		BarlineData barline;
 		barline.AbsTime = current_.AbsTime;
 		barline.SourceLine = noteSourceLine_;
+		barline.Branch = current_.IsBranch;
 		barline.FirstNote = (int)chart_.TJANoteDatas.size();
 		barline.Beat = current_.Beat;
 		chart_.BarlineDatas.push_back(barline);
 		current_.Barline = !nowbarlineoffflag_;
+		if (daijiro) { current_.BranchStart = current_.Barline && AtDaijiroBranchStart(); }
 	}
 
 	current_.Type = type;
 
 	// 何も起きない空白は独立したノーツにせず、直前のノーツの間隔に足し込む
+	// (太鼓さん大次郎では、段の最初と分岐の後の最初の文字も残す: そこから、ゴーゴーの状態が変わることがある)
 	const bool removeflag =
+		!(daijiro && current_.BranchBlock != LastNote().BranchBlock) &&
 		!current_.Barline &&
 		!current_.BpmchangeFlag &&
 		current_.GOGOFlag == GOGOTime::Null &&
+		current_.WrittenEvents == 0 &&
 		current_.Type == '0' &&
 		current_.JPOSFlag == 0 &&
 		current_.LyricIndex == 0 &&
@@ -920,9 +944,10 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 
 	const double start = current_.AbsTime;
 	AddTime(step);
+	if (daijiro) { AdvanceDaijiroTime(newMeasure, emptyBar); }
 	if (!barClosed_) {
-		// (今の小節の文字ごとの時刻と長さ。譜面エディター用)
-		slotSpans_.Add(start, start + step);
+		// (今の小節の文字ごとの時刻と長さ。譜面エディター用。太鼓さん大次郎の、知らない命令の中の数字は、小節の文字ではない)
+		if (!daijiroCommand_) { slotSpans_.Add(start, start + step); }
 		if (chart_.BarlineDatas.size() > 1) { chart_.BarlineDatas.back().Length = current_.AbsTime - chart_.BarlineDatas.back().AbsTime; }
 	}
 
@@ -933,6 +958,7 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 	// 1 回きりのフラグを下ろす
 	current_.Barline = false;
 	current_.GOGOFlag = GOGOTime::Null;
+	current_.WrittenEvents = 0;
 	current_.BpmchangeFlag = false;
 	current_.BranchStart = false;
 	current_.Section = false;
@@ -946,10 +972,6 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 	TJANoteData& last = LastNote();
 	if (!removeflag && !last.DummyFlag && (last.IsBranch == BranchType::Null || last.IsBranch == BranchType::Normal) && (last.Type >= '1' && last.Type <= '4')) {
 		++noteCount_;
-	}
-	if (!removeflag && last.Type >= '1' && last.Type <= '4') {
-		if (last.IsBranch == BranchType::Null) { ++commonNoteCount_; }
-		else if (last.IsBranch == BranchType::Master) { ++masterNoteCount_; }
 	}
 	if (!removeflag && options_.RandomRate * 10000 > Random(999999)) {
 		// ドンとカッを入れ替える
@@ -970,35 +992,130 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 	// 連打・風船の始点と終点を結ぶ
 	if (!removeflag) {
 		const ChartParseCommon::OpenRolls::Result roll = openRolls_.Read(chart_.TJANoteDatas);
-		if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
-			RecordDaijiroElements((int)chart_.TJANoteDatas.size() - 1, roll.start, roll.end);
-		}
+		if (daijiro) { RecordDaijiroElements(roll); }
 	}
 }
 
 // ------------------------------------------------------------
-// 太鼓さん大次郎の重なり (EnvironmentMode = Taikodaijiro。DaijiroEnvironment)
+// 太鼓さん大次郎 (EnvironmentMode = Taikodaijiro。決まりは DaijiroEnvironment)
 // ------------------------------------------------------------
 
-void TjaChartParser::RecordDaijiroElements(int index, bool rollStart, bool rollEnd) {
-	const TJANoteData& note = chart_.TJANoteDatas[index];
-	const bool element = note.Barline || (note.Type >= '1' && note.Type <= '9');
-	// 分岐の中 (#N / #E / #M のまとまり) のノーツだけ
-	if (!nowbranchstartflag_ || note.IsBranch == BranchType::Null || daijiroGroups_.empty() || daijiroGroups_.back().empty()) {
-		if (element) { daijiroRange_ = -1; } // 分岐の外の要素が入ると、見えるかがまとめて決まる範囲は切れる
-		return;
+void TjaChartParser::AdvanceDaijiroTime(bool newMeasure, bool emptyBar) {
+	const double length = DaijiroEnvironment::MeasureLength(current_.BPM, current_.Beat);
+	if (newMeasure) { daijiroBar_ = { current_.DaijiroTime, length, !emptyBar }; }
+	// (知らない命令の数字は小節の文字数に入らず、その分だけ後ろが遅れるので、置き直さない)
+	if (length != daijiroBar_.length || daijiroCommand_) { daijiroBar_.even = false; }
+	current_.DaijiroTime += length / (emptyBar ? 1 : barlinenote_);
+}
+
+// 今置いている小節の小節線が、分岐の小節線 (黄色) か
+bool TjaChartParser::AtDaijiroBranchStart() const {
+	if (chart_.BranchDatas.empty() || current_.DaijiroTime != chart_.BranchDatas.back().DaijiroTime) { return false; }
+	if (current_.IsBranch == BranchType::Null || current_.IsBranch == BranchType::Normal) { return true; }
+	const bool first = barlinecount_[1] == daijiroBase_.barlines + 1; // (#BRANCHSTART の後に、最初に書いた小節)
+	return first && daijiroBarlineOn_;
+}
+
+// #BRANCHSTART: #N・#E・#M のたびに戻すものを覚える。最初の #N などまでは、分岐の外のまま
+void TjaChartParser::StartDaijiroBranch() {
+	FlushDaijiroEvents(); // (手前に書いた #SECTION などは、どの段でも同じに効くように、分岐の外に置く)
+	branchBase_ = current_;
+	branchBaseLow_ = absTimeLow_;
+	daijiroBase_.number = daijiroNumber_;
+	daijiroBase_.barlineOff = nowbarlineoffflag_;
+	daijiroBase_.barlines = barlinecount_[1];
+	daijiroBarlineOn_ = false;
+}
+
+// #N・#E・#M: #BRANCHSTART の所に戻して (拍子だけは戻らない)、段を読み始める
+void TjaChartParser::EnterDaijiroLane(BranchType branch) {
+	if (current_.IsBranch != BranchType::Null) { FlushDaijiroEvents(); } // (#BRANCHSTART と最初の #N などの間に書いた命令は、効かない)
+	const double beat = current_.Beat;
+	current_ = branchBase_;
+	current_.Beat = beat;
+	absTimeLow_ = branchBaseLow_;
+	nowbarlineoffflag_ = daijiroBase_.barlineOff;
+	daijiroNumber_ = daijiroBase_.number;
+	LastNote().RelaTime += -branchaddtime_;
+	branchaddtime_ = 0;
+	current_.IsBranch = branch;
+	current_.BranchBlock = (int)chart_.BranchBlocks.size();
+	chart_.BranchBlocks.push_back({ (int)chart_.BranchDatas.size() - 1, branch });
+	daijiroBarlineOn_ = false;
+	++branchcount_;
+}
+
+// #BRANCHEND (か、続けて書いた #BRANCHSTART): 何も戻さず、最後に書いたまとまりの続きになる
+void TjaChartParser::LeaveDaijiroLanes() {
+	if (current_.IsBranch == BranchType::Null) { return; } // (#N などを書いていない)
+	FlushDaijiroEvents();
+	current_.IsBranch = BranchType::Null;
+	current_.BranchBlock = -1;
+}
+
+// 次に置くノーツに付けるはずの #SECTION などを、今の位置に空白のノーツを置いて付ける
+void TjaChartParser::FlushDaijiroEvents() {
+	PlaceLaneEndEvents();
+	current_.WrittenEvents = 0;
+	current_.Section = false;
+	current_.LevelHold = false;
+}
+
+// 知らない命令の行: 数字を音符として置く (1 文字の長さは小節の文字と同じ。小節の文字数には数えないので、後ろがその分だけ遅れる)
+void TjaChartParser::ReadDaijiroCommand(const ChartSource& source, int lineIndex, int endLine) {
+	const std::string_view line = source.Line(lineIndex);
+	if (std::none_of(line.begin(), line.end(), [](char c) { return c >= '0' && c <= '9'; })) { return; }
+	// (小節線の行は、譜面エディターが文と対応させる。この数字で小節が始まるなら、小節の音符か ',' のある最初の行にする)
+	noteSourceLine_ = lineIndex;
+	for (int i = lineIndex + 1; i < endLine; ++i) {
+		const std::string_view next = source.Line(i);
+		if (next.find('#') != std::string_view::npos || next.find_first_of("0123456789,") == std::string_view::npos) { continue; }
+		noteSourceLine_ = i;
+		break;
 	}
-	if (element) { chart_.DaijiroRanges[(size_t)note.DaijiroRange].LastTime = note.AbsTime; }
-	DaijiroBlock& block = daijiroGroups_.back().back();
-	// 小節線とノーツは区別せずに数える (同じ位置なら小節線が先)
-	if (note.Barline) { block.elements.push_back(DaijiroMember{ index, true }); }
-	if (!(note.Type >= '1' && note.Type <= '9')) { return; }
-	if (rollEnd && block.openRoll) {
-		block.openRoll = false; // 連打の終点: 始点と 1 個
-		return;
+	if (!BeginMeasure(source, lineIndex, endLine)) { return; }
+	daijiroCommand_ = true;
+	for (const char c : line) {
+		if (c >= '0' && c <= '9') { CommitNote(c, barlinenote_ == 0); }
 	}
-	block.elements.push_back(DaijiroMember{ index, false });
-	if (rollStart) { block.openRoll = true; }
+	daijiroCommand_ = false;
+}
+
+void TjaChartParser::RecordDaijiroElements(const ChartParseCommon::OpenRolls::Result& roll) {
+	const int index = (int)chart_.TJANoteDatas.size() - 1;
+	TJANoteData& note = LastNote();
+	const bool closes = note.Type == '8' && (roll.end || roll.turned); // (連打・風船は、始点と終点で 1 つ)
+	const bool drawn = note.Type >= '1' && note.Type <= '9' && !closes;
+	auto& ranges = chart_.DaijiroRanges;
+	if (note.Barline || drawn) {
+		if (note.IsBranch == BranchType::Null) { daijiroRange_ = -1; }
+		else {
+			if (daijiroRange_ < 0 || ranges[(size_t)daijiroRange_].Branch != note.IsBranch) {
+				daijiroRange_ = (int)ranges.size();
+				ranges.emplace_back().Branch = note.IsBranch;
+			}
+			ranges[(size_t)daijiroRange_].LastTime = note.DaijiroTime;
+		}
+	}
+	if (daijiroRange_ >= 0 && ranges[(size_t)daijiroRange_].Branch == note.IsBranch) { note.DaijiroRange = daijiroRange_; }
+	if (note.Barline) { chart_.DaijiroElements.push_back(DaijiroElement{ index, daijiroNumber_++, true }); } // (同じ位置なら小節線が先)
+	if (drawn) { chart_.DaijiroElements.push_back(DaijiroElement{ index, daijiroNumber_++, false }); }
+}
+
+// 要素を、同じ範囲の番号が同じものどうし (重なりの組) でまとめる。分岐の外の要素は重ならないので、1 つで 1 組
+void TjaChartParser::BuildDaijiroGroups() {
+	auto& elements = chart_.DaijiroElements;
+	const auto rangeOf = [&](const DaijiroElement& element) { return chart_.TJANoteDatas[(size_t)element.note].DaijiroRange; };
+	std::stable_sort(elements.begin(), elements.end(), [&](const DaijiroElement& a, const DaijiroElement& b) {
+		const int x = rangeOf(a), y = rangeOf(b);
+		return x != y ? x < y : x >= 0 && a.number < b.number;
+	});
+	auto& groups = chart_.DaijiroGroups;
+	for (size_t i = 0; i < elements.size(); ++i) {
+		const bool joins = i > 0 && rangeOf(elements[i]) >= 0 && rangeOf(elements[i]) == rangeOf(elements[i - 1]) && elements[i].number == elements[i - 1].number;
+		if (!joins) { groups.push_back((int)i); }
+	}
+	groups.push_back((int)elements.size());
 }
 
 // TJAPlayer3 の SUDDEN の連打・風船: 終点は始点と一緒に出現し、止まり、動き出す
@@ -1018,77 +1135,13 @@ void TjaChartParser::LinkSuddenRollEnds() {
 	}
 }
 
-int TjaChartParser::DaijiroScoreNotes() const {
-	return !scoreInitWritten_ && masterNoteCount_ > 0 ? commonNoteCount_ + masterNoteCount_ : noteCount_;
-}
-
 void TjaChartParser::ListDaijiroBarlines() {
 	const auto& notes = chart_.TJANoteDatas;
 	auto& bars = chart_.DaijiroBarlineNotes;
 	for (size_t i = 0; i < notes.size(); ++i) {
 		if (notes[i].Barline) { bars.push_back((int)i); }
 	}
-	std::stable_sort(bars.begin(), bars.end(), [&](int a, int b) { return notes[(size_t)a].AbsTime < notes[(size_t)b].AbsTime; });
-}
-
-void TjaChartParser::BuildDaijiroSlots() {
-	const auto& notes = chart_.TJANoteDatas;
-	// 要素の時刻。連打・風船 (始点と終点で 1 個) は終点の時刻で数える (重なる順・重なり先を決めるとき)。
-	// 確かめた方法: 負のスクロールの連打が、先に書かれた 8 より始点は前・終点は後ろにある譜面で、
-	// 太鼓さん大次郎の録画では 8 が消えてから連打が見える (連打が先に見えるのは、始点の時刻で並べたとき)
-	auto timeOf = [&](const DaijiroMember& member) {
-		const TJANoteData& note = notes[member.note];
-		const bool hasEnd = !member.barline && IsRollOrBalloonType(note.Type) &&
-			note.RollEndIndex > (unsigned)member.note && note.RollEndIndex < notes.size();
-		return hasEnd ? notes[note.RollEndIndex].AbsTime : note.AbsTime;
-	};
-	std::vector<char> member(notes.size(), 0);
-	for (const auto& group : daijiroGroups_) {
-		for (const BranchType branch : { BranchType::Normal, BranchType::Expert, BranchType::Master }) {
-			// 同じ分岐記号のまとまり (書かれた順)
-			// 要素はまとまりの中で書かれた順に数える (負の #DELAY で後に書いた要素が前の時刻に来ても並べ替えない。
-			// 時刻順に並べ替えると、負の #DELAY を使った連打の列が太鼓さん大次郎の録画と合わなくなる)
-			std::vector<std::vector<DaijiroMember>> blocks;
-			for (const auto& block : group) {
-				if (block.branch == branch) { blocks.push_back(block.elements); }
-			}
-			if (blocks.size() < 2) { continue; }
-			size_t count = 0;
-			for (const auto& block : blocks) { count = (std::max)(count, block.size()); }
-			for (size_t i = 0; i < count; ++i) {
-				std::vector<DaijiroMember> elements;
-				for (const auto& block : blocks) {
-					if (i < block.size()) { elements.push_back(block[i]); }
-				}
-				if (elements.size() < 2) { continue; }
-				// 重なり先: 時刻が一番後ろのもの (同じ時刻が複数なら、後に書かれたまとまりのもの)
-				size_t target = 0;
-				for (size_t k = 1; k < elements.size(); ++k) {
-					if (timeOf(elements[k]) >= timeOf(elements[target]) - DaijiroEnvironment::SameTimeEpsilon) { target = k; }
-				}
-				const double targetTime = timeOf(elements[target]);
-				// 重なるもの: 重なり先より時刻が前のもの (時刻が同じものは重ならない)。時刻順
-				DaijiroSlot slot;
-				for (size_t k = 0; k < elements.size(); ++k) {
-					if (k != target && timeOf(elements[k]) < targetTime - DaijiroEnvironment::SameTimeEpsilon) { slot.members.push_back(elements[k]); }
-				}
-				if (slot.members.empty()) { continue; }
-				std::stable_sort(slot.members.begin(), slot.members.end(),
-					[&](const DaijiroMember& a, const DaijiroMember& b) { return timeOf(a) < timeOf(b); });
-				slot.members.push_back(elements[target]);
-				const int id = (int)chart_.DaijiroSlots.size();
-				for (const DaijiroMember& m : slot.members) {
-					TJANoteData& note = chart_.TJANoteDatas[m.note];
-					(m.barline ? note.DaijiroBarlineSlot : note.DaijiroNoteSlot) = id;
-					member[m.note] = 1;
-				}
-				chart_.DaijiroSlots.push_back(std::move(slot));
-			}
-		}
-	}
-	for (size_t i = 0; i < member.size(); ++i) {
-		if (member[i]) { chart_.DaijiroMemberNotes.push_back((int)i); }
-	}
+	std::stable_sort(bars.begin(), bars.end(), [&](int a, int b) { return notes[(size_t)a].DaijiroTime < notes[(size_t)b].DaijiroTime; });
 }
 
 } // namespace tmg

@@ -148,6 +148,7 @@ public:
 	double polarDiv = 360;    // その分割数 (1 回転を何等分した角度で書くか)
 	bool imagDown = false;    // .tja の虚部の向きが下 (TJAPlayer の再現)
 	double addScroll = 1;     // 設定の AddSCROLL (読み込みでスクロールに掛かるので、書くときに割る)
+	bool daijiro = false;     // 太鼓さん大次郎の再現 (知らない命令の #SUDDEN・#JPOSSCROLL は、数字が音符として読まれるので書かない)
 	// 秒数を「240 ÷ BPM × k ÷ 分割数」(1 小節の k / 分割数) の式で書く (.tmg だけ。secDivision が 0 なら数で書く)
 	double secBpm = 0;
 	int secDivision = 0;

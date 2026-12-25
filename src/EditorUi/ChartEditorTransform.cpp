@@ -1077,7 +1077,8 @@ void ChartEditor::HandleTransformMouse(TransformCanvas& c, bool hovered, bool ac
 				const float reach = (std::max)((float)(std::abs(sprite.barlineWidth) / c.unit / 2 * c.scale), 2.0f) + 4;
 				hit = DistanceToSegment(m, Vec2(bar.x - d.x, bar.y - d.y), Vec2(bar.x + d.x, bar.y + d.y)) <= reach;
 			}
-			if (hit) { found.push_back(sprite.index); }
+			// (太鼓さん大次郎の再現では、同じノーツの小節線と音符が別々に描かれることがある)
+			if (hit && std::find(found.begin(), found.end(), sprite.index) == found.end()) { found.push_back(sprite.index); }
 		}
 		return found;
 	};

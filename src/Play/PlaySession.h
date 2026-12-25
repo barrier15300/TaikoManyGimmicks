@@ -90,6 +90,9 @@ private:
 // 出来事の時刻は、普通の音符ならノーツの時刻 (早く叩いても遅く叩いても同じ区間)、連打・風船なら叩いた時刻。
 // 時刻を過ぎただけではリセットしない (区切りの最初のノーツを早めに叩いた分が消えたり、直前のノーツの見逃しが
 // 新しい区間に数えられたりしないように)。ただし分岐を決めるときは、判定時刻までの区切りをすべて済ませる (BranchDirector)
+//
+// 太鼓さん大次郎の再現 (EnvironmentMode = Taikodaijiro) では、区切りの時刻を過ぎた瞬間にリセットする (DaijiroBranches が Pass を呼ぶ)。
+// 出来事は、いつもその瞬間の区間に数える
 class BranchSections {
 public:
 	// 譜面から区切りの時刻を集める (演奏画面に入るとき)
@@ -98,12 +101,19 @@ public:
 	// 数えてよければ true (前の区間の出来事なら false)
 	bool Enter(ChartData& chart, double time);
 
+	// 太鼓さん大次郎の再現用: 区切りの数・時刻・time より前の区切りの数・区切りを 1 つ過ぎる
+	size_t Count() const { return starts_.size(); }
+	double StartAt(size_t index) const { return starts_[index]; }
+	size_t CountBefore(double time) const { return (size_t)(std::lower_bound(starts_.begin(), starts_.end(), time) - starts_.begin()); }
+	void Pass(ChartData& chart) { ResetBranchScore(chart); }
+
 private:
 	template<class Note> void Collect(const std::vector<Note>& notes);
 	static void ResetBranchScore(ChartData& chart);
 
 	std::vector<double> starts_; // 区切りの時刻 (昇順)
 	size_t current_ = 0;         // 今の区間 (= 区間の出来事の時刻以下にある区切りの数)
+	bool passed_ = false;        // 過ぎた瞬間にリセットする (太鼓さん大次郎の再現)
 };
 
 // 叩いている (最後に叩いた) 連打・風船 (スキンの要素が「連打!!」の数・風船の残りを出すのに使う。game.roll_count など)
@@ -146,8 +156,10 @@ public:
 	// ---- 成績を数える (手で叩いた NoteJudge・オート AutoPlayer・見逃し NoteProgress に共通。演出・音は呼ぶ側) ----
 	// countBranch: 分岐用の成績 (Branch*) にも数えるか (sections.Enter の結果)。
 	// どの #SECTION の区間に数えるかで分岐が変わるので、sections.Enter は呼ぶ側が今までと同じ所・同じ順で呼ぶ
-	int AwardGood(bool countBranch); // 良。足した点を返す
-	int AwardOk(bool countBranch);   // 可。足した点を返す
+	template<class Note>
+	int AwardGood(const Note& note, bool countBranch) { return AwardHit(HitKind::Good, ScoreOf(note, HitKind::Good), countBranch); } // 良。足した点を返す
+	template<class Note>
+	int AwardOk(const Note& note, bool countBranch) { return AwardHit(HitKind::Ok, ScoreOf(note, HitKind::Ok), countBranch); }       // 可。足した点を返す
 	void AwardBad(bool countBranch); // 不可 (叩いた・見逃した)
 	// 連打・風船のノーツ note (番号) を 1 打叩いた (roll に数える。remaining: 風船の残りの打数)
 	void TallyRoll(int note, char type, int remaining = 0) {
@@ -159,21 +171,56 @@ public:
 		++roll.count;
 		roll.remaining = (std::max)(0, remaining);
 	}
-	// 連打の 1 打 (連打数と、叩いた時刻の区間の分岐用の連打数に数える)
+	// 連打の 1 打 (連打数と、叩いた時刻の区間の分岐用の連打数に数える)。足した点を返す
+	template<class Note>
+	int AwardRoll(const Note& note) {
+		CountRoll();
+		const int score = ScoreOf(note, HitKind::Roll);
+		AddScore(chart.Score, score);
+		return score;
+	}
+	// 風船・くす玉を 1 打叩いた結果
+	class BalloonHit {
+	public:
+		bool popped = false; // 割れた
+		int score = 0;       // 足した点
+	};
+	// 風船を 1 打叩く: 残りの打数を減らして連打数に数える (割れた 1 打は、ちょうど 0 になったときだけ数える)
+	template<class Note>
+	BalloonHit AwardBalloon(Note& note) {
+		BalloonHit hit;
+		note.BalloonCount--;
+		if (note.BalloonCount >= 0) {
+			if (chart.Daijiro()) { ++chart.Roll; } // (太鼓さん大次郎の r の分岐は、風船の打数を数えない)
+			else { CountRoll(); }
+		}
+		hit.popped = note.BalloonCount <= 0;
+		if constexpr (std::is_same_v<Note, TJANoteData>) {
+			if (chart.Daijiro()) { hit.score = chart.DaijiroScore.BalloonHit(note, hit.popped, DaijiroScoring::PopsEarly(chart, note, chart.NowTime)); }
+		}
+		AddScore(chart.Score, hit.score);
+		return hit;
+	}
+
+private:
+	// 点を足す (とても大きい点の譜面でも、あふれて負にならないように、上限で止める)
+	static void AddScore(long& total, int score) {
+		total = (long)(std::min)((long long)total + score, (long long)(std::numeric_limits<long>::max)());
+	}
 	void CountRoll() {
 		++chart.Roll;
 		if (sections.Enter(chart, chart.NowTime)) { ++chart.BranchRoll; }
 	}
-	// 風船を 1 打叩く: 残りの打数を減らして連打数に数える (割れた 1 打は、ちょうど 0 になったときだけ数える)。割れたら true
+	int AwardHit(HitKind kind, int score, bool countBranch);
+	// これから数える 1 打の点。譜面ごとに決まった点 (可は半分。連打には付かない)。
+	// 太鼓さん大次郎の再現では、コンボ・大音符・ゴーゴーで変わり、連打にも付く (DaijiroScoring)
 	template<class Note>
-	bool CountBalloonHit(Note& note) {
-		note.BalloonCount--;
-		if (note.BalloonCount <= 0) {
-			if (note.BalloonCount == 0) { CountRoll(); }
-			return true;
+	int ScoreOf(const Note& note, HitKind kind) const {
+		if constexpr (std::is_same_v<Note, TJANoteData>) {
+			if (chart.Daijiro()) { return kind == HitKind::Roll ? chart.DaijiroScore.RollHit(note) : chart.DaijiroScore.Hit(chart.Combo + 1, note, kind == HitKind::Ok); }
 		}
-		CountRoll();
-		return false;
+		const int good = chart.AddScore * 10;
+		return kind == HitKind::Good ? good : kind == HitKind::Ok ? good / 2 : 0;
 	}
 };
 

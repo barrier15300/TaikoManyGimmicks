@@ -71,6 +71,10 @@ public:
 	bool IsWaitingFix() const { return phase_ == Phase::WaitingFix; }
 	void GiveUpFix();
 
+	// 読んだ譜面の、ノーツの索引・描くノーツを選ぶ表・SE 音符の文字を作る。重い譜面では時間が掛かるので、演奏を始める前に済ませる
+	// (読み込み画面の終わりと、譜面制作モードで譜面を差し替えたとき)
+	static void PrepareNotes(GameContext& ctx);
+
 private:
 	enum class Phase {
 		Idle,

@@ -14,6 +14,7 @@ namespace tmg {
 //
 // #LAYERSTART で重ねた譜面 (.tmg) では、重ねたノーツ (TMGNoteData::Layer) が配列では後ろ、時刻では前になる。
 // 順序が結果に効くもの (叩く相手・JPOSSCROLL・ゴーゴー・歌詞) は、重ねた譜面だけ時刻の順にする (Before・JposNotes・EventNotes・LyricNotes)。
+// 太鼓さん大次郎の再現でも、段の中に同じ時間のまとまりを重ねて書けるので、叩く相手だけは時刻の順にする (Before)。
 //
 // 時刻 (AbsTime) は読み込み後に変わらない。分岐 (IsBranch) は分岐が決まったとき (BranchDirector) に変わるので、
 // 分岐ごとの一覧は ChartData::BranchRevision が変わったら作り直す。
@@ -29,6 +30,7 @@ public:
 		};
 		std::vector<Entry> entries;
 		std::vector<int> prefixMaxNote; // 先頭から i 番目までのノーツ番号の最大 (= 配列でいちばん後ろのもの。分岐ごとの一覧では、重ねたノーツは数えない)
+		std::vector<int> prefixMaxElement; // 同じものを、音符か消していない小節線 (ChartData::DaijiroElements) だけで見たもの (太鼓さん大次郎の再現の、分岐ごとの一覧だけ)
 
 		size_t Size() const { return entries.size(); }
 		double TimeAt(size_t i) const { return entries[i].time; }
@@ -41,6 +43,8 @@ public:
 		std::pair<size_t, size_t> Range(double from, double to) const;
 		// 先頭 count 個のうち、配列でいちばん後ろのノーツ番号 (無ければ -1)
 		int LastNoteIn(size_t count) const { return count == 0 ? -1 : prefixMaxNote[count - 1]; }
+		// 同じものを、音符か消していない小節線だけで見る (太鼓さん大次郎の再現でなければ -1)
+		int LastElementIn(size_t count) const { return count == 0 || prefixMaxElement.empty() ? -1 : prefixMaxElement[count - 1]; }
 
 		void Clear();
 		void Add(double time, int note);
@@ -99,10 +103,10 @@ public:
 
 	// 重ねたノーツのある譜面か
 	bool Layered() const { return layered_; }
-	// ノーツ a が b より先か: 普通は配列の順 (旧実装と同じ)、重ねた譜面では時刻の順 (同じ時刻なら配列の順)
+	// ノーツ a が b より先か: 普通は配列の順 (旧実装と同じ)、重ねた譜面と太鼓さん大次郎の再現では時刻の順 (同じ時刻なら配列の順)
 	template<class Note>
 	bool Before(const std::vector<Note>& notes, int a, int b) const {
-		if (layered_ && notes[a].AbsTime != notes[b].AbsTime) { return notes[a].AbsTime < notes[b].AbsTime; }
+		if (timeOrder_ && notes[a].AbsTime != notes[b].AbsTime) { return notes[a].AbsTime < notes[b].AbsTime; }
 		return a < b;
 	}
 
@@ -120,7 +124,7 @@ public:
 
 private:
 	template<class Note> void BuildFrom(const std::vector<Note>& notes, const ChartData& chart);
-	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, BranchType now);
+	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, const ChartData& chart);
 	void BuildOverlayNotes(const std::vector<TMGNoteData>& notes, BranchType now);
 	template<class Note> void BuildFlow(const std::vector<Note>& notes, const ChartData& chart);
 	bool Matches(const ChartData& chart) const;
@@ -147,6 +151,7 @@ private:
 	std::vector<int> gradationSlotOf_;
 	std::vector<int> eventNotes_;
 	bool layered_ = false;
+	bool timeOrder_ = false; // Before を時刻の順にするか
 	std::vector<OverlayNote> overlayNotes_;
 	std::vector<FlowRun> flow_;
 	std::vector<FlowLane> lanes_;

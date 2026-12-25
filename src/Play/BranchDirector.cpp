@@ -5,7 +5,15 @@ namespace tmg {
 
 void BranchDirector::Update() {
 	ChartData& cd = session_.chart;
+	if (cd.Daijiro()) {
+		daijiro_.Update();
+		return;
+	}
 	cd.ForEachNoteList([&]<class Note>(std::vector<Note>&) { UpdateFor<Note>(); });
+}
+
+std::optional<double> BranchDirector::NextStop(double now) {
+	return session_.chart.Daijiro() ? daijiro_.NextStop(now) : std::nullopt;
 }
 
 template<class Note>
@@ -28,43 +36,30 @@ void BranchDirector::UpdateFor() {
 		}
 		const std::optional<BranchType> next = value ? std::optional<BranchType>(Decide(*value, branch)) : std::nullopt;
 
-		// 分岐の開始より前のノーツは、今の (直前の) 分岐で確定させる。
-		// 太鼓さん大次郎の再現では、この #BRANCHSTART に書かれたノーツだけを確定する (SettleDaijiroGroup)
-		const bool daijiro = cd.Environment == GameEnvironment::Taikodaijiro && cd.TJAChartFlag;
-		if constexpr (!std::is_same_v<Note, TMGNoteData>) {
-			if (daijiro) {
-				if (next) { SettleDaijiroGroup((int)group, branch.StartTime, *next); }
-			}
-			else { SettleNotesBefore<Note>((int)group); }
-		}
-		else { SettleNotesBefore<Note>((int)group); }
+		// 分岐の開始より前のノーツは、今の (直前の) 分岐で確定させる
+		SettleNotesBefore<Note>((int)group);
 		if (next) { branch.Chosen = *next; }
 		++cd.BranchRevision; // ノーツの IsBranch が書き換わった
 
-		// 段の切り替えのアニメーション。太鼓さん大次郎の再現では、分岐が変わったときだけ始める
-		// (大次郎用の譜面は同じ分岐を選ぶ #BRANCHSTART が続けて決まることが多く、そのたびに「変わらない」で上書きすると
-		//  始まったばかりのアニメーションが消える)
-		const bool restartAnimation = !daijiro || (next && *next != cd.NowBranchFlag);
+		// 段の切り替えのアニメーション
 		if (next) {
-			if (restartAnimation) {
-				if constexpr (!std::is_same_v<Note, TMGNoteData>) {
-					if (daijiro) { SwitchDaijiroLane((int)group, branch.StartTime, *next); }
-				}
-				cd.NowBranchAnimation = TransitionOf(cd.NowBranchFlag, *next);
-				cd.DaijiroAnimationGroup = daijiro ? (int)group : -1;
-			}
+			cd.NowBranchAnimation = TransitionOf(cd.NowBranchFlag, *next);
 			cd.NowBranchFlag = *next;
 		}
 
 		branch.BranchFlag = false;
 		branch.Start = false;
-		if (restartAnimation) { session_.anim[Anim::Branch] = session_.anim[Anim::NowTime]; }
+		session_.anim[Anim::Branch] = session_.anim[Anim::NowTime];
 	}
 }
 
 void BranchDirector::SkipBefore(double time) {
 	ChartData& cd = session_.chart;
 	if (cd.NowBranchFlag == BranchType::Null) { return; }
+	if (cd.Daijiro()) {
+		daijiro_.SkipToNow();
+		return;
+	}
 	for (size_t group = 0; group < cd.BranchDatas.size(); ++group) {
 		BranchData& branch = cd.BranchDatas[group];
 		if (!(branch.AbsTime < time && branch.Start)) { continue; }
@@ -94,58 +89,6 @@ void BranchDirector::SettleNotesBefore(int group) {
 		}
 		else if (note.IsBranch == cd.NowBranchFlag) {
 			note.SetBranch(BranchType::Null);
-		}
-	}
-}
-
-void BranchDirector::SwitchDaijiroLane(int group, double startTime, BranchType next) {
-	const BranchType previous = session_.chart.NowBranchFlag;
-	for (DaijiroRange& range : session_.chart.DaijiroRanges) {
-		const bool shown = range.Shows(previous);
-		if (range.LastTime < startTime - DaijiroEnvironment::RangeTimeEpsilon) {
-			range.Kept = shown;
-			continue;
-		}
-		range.Kept.reset();
-		if (range.Shows(next) != shown) { range.ChangedBy = group; }
-	}
-}
-
-// 太鼓さん大次郎: 分岐を決めたときの、判定できるかの確定 (group はこの #BRANCHSTART の添字、chosen は選んだ分岐、直前の分岐は今の NowBranchFlag)。
-// 見えるかはここでは決めない (SwitchDaijiroLane)
-//   この #BRANCHSTART に書かれたノーツ:
-//     - 開始より前に置かれたもの (負の #DELAY で前へ出たもの): 直前の分岐と同じ記号なら判定する (共通にする)。違えば判定しない
-//     - 開始から後のもの: 選んだ分岐のものは判定する (共通にする。後の #BRANCHSTART で分岐が変わっても判定する)。ほかは判定しない
-//   ほかの #BRANCHSTART に書かれたノーツで、この #BRANCHSTART の開始より前にあるもの:
-//     - 直前の分岐と同じ記号なら判定する (共通にする。大次郎の再現でないときと同じ)。違えば判定しない
-void BranchDirector::SettleDaijiroGroup(int group, double startTime, BranchType chosen) {
-	ChartData& cd = session_.chart;
-	const BranchType previous = cd.NowBranchFlag;
-	for (TJANoteData& note : cd.TJANoteDatas) {
-		if (note.IsBranch == BranchType::Null || note.IsBranch == BranchType::NotDisplay) { continue; }
-		if (cd.BranchGroupOf(note) != group) {
-			if (note.AbsTime >= startTime) { continue; }
-			if (note.IsBranch == previous) { note.SetBranch(BranchType::Null); }
-			else { note.DummyFlag = true; }
-			continue;
-		}
-		if (note.AbsTime < startTime) {
-			if (note.IsBranch == chosen && note.IsBranch != previous) {
-				note.DummyFlag = true;
-				note.SetBranch(BranchType::Null);
-			}
-			else if (note.IsBranch == previous) { note.SetBranch(BranchType::Null); }
-			else {
-				note.HitFlag = true;
-				note.SetBranch(BranchType::NotDisplay);
-			}
-		}
-		else if (note.IsBranch == chosen) {
-			if (note.Type != '8') { note.SetBranch(BranchType::Null); }
-		}
-		else {
-			note.HitFlag = true;
-			note.SetBranch(BranchType::NotDisplay);
 		}
 	}
 }

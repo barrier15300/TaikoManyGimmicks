@@ -14,6 +14,7 @@
 #include "Record/RecordState.h"
 #include "Record/AudioEncoders.h"
 #include "Record/VideoEncoders.h"
+#include "Render/DaijiroSprites.h"
 #include "Render/EditorGrid.h"
 #include "Render/NoteCuller.h"
 #include "Render/PlayField.h"
@@ -60,7 +61,9 @@ public:
 	SongSelection selection;
 	PlaySession session;
 	PlayField field;
-	NoteCuller culler;     // 描くノーツの候補 (読み込み画面の終わりに作る。ChartLoader::Finish)
+	// 描くノーツを選ぶ表 (読み込み画面の終わりに作る。ChartLoader::PrepareNotes)
+	NoteCuller culler;             // 描くノーツの候補
+	DaijiroSprites daijiroSprites; // 太鼓さん大次郎の再現で描くもの (culler は使わない)
 	EditorGrid grid;       // 譜面制作モードのグリッド設定
 	RecordState record;    // 演奏の録画の予約・記録した入力 (/ Record)
 	VideoEncoders encoders; // 録画に使える映像のエンコーダ (設定画面のプルダウンと Auto。調べるのは裏のスレッド)

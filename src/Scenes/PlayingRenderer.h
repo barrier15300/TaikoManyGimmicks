@@ -24,10 +24,7 @@ public:
 	void SyncTimeline();
 
 	// 譜面制作モードで止めているときに譜面を差し替える前: 演奏の進みで書き換わった状態を、読み込んだときの値に戻す
-	void RestoreBeforeSwap() {
-		timeline_.RestoreInitial();
-		daijiroVisible_.clear(); // (重なりの組が変わるかもしれないので、作り直す)
-	}
+	void RestoreBeforeSwap() { timeline_.RestoreInitial(); }
 
 	// 演奏画面に入ったとき: それまで (選曲画面など) のクリックを、ノーツの中身の一覧の開閉に数えないようにする
 	void ResetInspector() { inspector_.Reset(ctx_.mouse); }
@@ -71,19 +68,8 @@ private:
 	int VisibleNoteCount(double ox, double oy) const;
 	NoteCounts noteCounts_;
 
-	// 太鼓さん大次郎の再現 (EnvironmentMode = Taikodaijiro。DaijiroEnvironment)
-	// 要素 (ノーツか小節線) が消えたか: 叩かれたか、自分の位置が消える位置を過ぎたか (連打は終点で見る)
-	bool DaijiroVanished(const DaijiroMember& member, double nowTime) const;
-	// 要素 (の始点) が、判定枠の、消える所までと同じ距離だけ手前より近くに来たか。重なり先が来るまでは、見えているものを自分の位置に描く
-	bool DaijiroNear(const DaijiroMember& member, double nowTime) const;
-	// 要素が出ているか: 上の距離より近くに来ていて、まだ消えていない
-	bool DaijiroAlive(const DaijiroMember& member, double nowTime) const;
-	// 重なりの組ごとに、今見えている要素 (daijiroVisible_) を求める (DaijiroEnvironment の「見えるもの」)。前のコマから引き継ぐ
-	void UpdateDaijiroOverlap(double nowTime);
-	// 重なりの組 slot の要素 (index, barline) を描く位置のずれ (重なり先の位置 - 自分の位置)。見えていなければ nullopt
-	std::optional<std::pair<double, double>> DaijiroShift(int slot, int index, bool barline, double nowTime, double ownX, double ownY) const;
-	// 途中出現: #SCROLL の無い譜面で、この時刻 (秒) より後ろの要素は描かない (近くに来ていない、いちばん前の小節線の時刻。無ければ無限大)
-	double DaijiroAppearLimit(double nowTime) const;
+	// 太鼓さん大次郎の再現 (EnvironmentMode = Taikodaijiro): 描くものと位置の決まりがほかと違うので、別に決める
+	void PlanDaijiroNotes(double nowTime, double originX, double originY);
 	void DrawEditPosition();
 	FixedText<128> EditPositionText() const;
 	void DrawDebugInfo();
@@ -108,13 +94,6 @@ private:
 	NoteTimeline timeline_;
 	NoteInspector inspector_;
 	DebugTextPadder debugPadder_; // デバッグ表示の数字の桁をそろえる
-	std::vector<int> daijiroVisible_;      // 重なりの組ごとの、見えている要素 (DaijiroSlot::members の添字。-1 なら無し)。前のコマから引き継ぐ
-	std::vector<std::vector<char>> daijiroGone_;         // 重なりの組ごとの、要素が消えているか (前のコマ。消えた瞬間を見つける)
-	std::vector<std::vector<int>> daijiroWrittenOrder_;  // 重なりの組ごとの、要素の書かれた順 (DaijiroSlot::members の添字)
-	double daijiroOverlapTime_ = 0;                      // daijiroVisible_ を求めた時刻
-	int daijiroRevision_ = -1;                           // daijiroVisible_ を作ったときの譜面 (NoteIndex::BuildRevision)
-	std::vector<int> daijiroCandidates_;   // 描く候補に重なりの要素を足したもの
-	double daijiroAppearLimit_ = std::numeric_limits<double>::infinity(); // このフレームの DaijiroAppearLimit
 	CullCheck cullCheck_;     // noteRenderer_ より後に置く (コンストラクタで参照する)
 
 	double branchMotion_ = 0; // 分岐切り替えアニメの進み (px)

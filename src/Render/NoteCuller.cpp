@@ -189,12 +189,10 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 			};
 			const auto kOf = [&](const TJANoteData& n) { return rate * std::abs(n.BPM) / 240 * speedOf(n); };
 			if (rollOrBalloon) {
-				// 始点か終点が描画範囲に入れば描かれる。叩いている間は位置に関係なく描かれる (旗を毎フレーム見る)。
-				// 太鼓さん大次郎の再現では、始点と終点の間 (胴体) が描画範囲を通れば描くので、いつも候補にする
+				// 始点か終点が描画範囲に入れば描かれる。叩いている間は位置に関係なく描かれる (旗を毎フレーム見る)
 				const int end = (int)note.RollEndIndex;
 				const bool suddenAtEnds = end >= size || sudden[i] || sudden[end];
-				const bool daijiro = chart.Environment == GameEnvironment::Taikodaijiro;
-				if (suddenAtEnds || daijiro ||
+				if (suddenAtEnds ||
 					!rangeSet_.Add(note.AbsTime, 0, kOf(note), 0, i) ||
 					!rangeSet_.Add(notes[end].AbsTime, 0, kOf(notes[end]), 0, i)) {
 					always_.push_back(i);

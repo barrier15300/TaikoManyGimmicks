@@ -641,7 +641,7 @@ std::vector<std::string> TransformWriter::Commands(const NoteTransform& from, co
 	if (changed(Group::Measure)) { commands.push_back(tmg ? "#MEASURE(" + MeasureText(to.beat) + ")" : "#MEASURE " + MeasureText(to.beat)); }
 	if (tmg && changed(Group::HiSpeed)) { commands.push_back("#HISPEED(" + Number(to.hiSpeed) + ")"); }
 	// 判定枠を動かす (.tja: #JPOSSCROLL 秒 距離 向き (1 で右、0 で左)。縦にも動かすなら、距離を複素数 x+yi で書いて向き 1 (虚部が正なら下))
-	if (changed(Group::Jpos)) {
+	if (changed(Group::Jpos) && !daijiro) {
 		if (!to.jpos) {
 			if (removed != nullptr) { removed->push_back("#JPOSSCROLL"); }
 		}
@@ -674,7 +674,7 @@ std::vector<std::string> TransformWriter::Commands(const NoteTransform& from, co
 			commands.push_back(Differs(up, 0) ? "#SCROLL(" + Number(real) + ", " + Number(up) + ")" : "#SCROLL(" + Number(real) + ")");
 		}
 	}
-	if (changed(Group::Sudden)) {
+	if (changed(Group::Sudden) && !daijiro) {
 		commands.push_back(tmg ? "#SUDDEN(" + SecText(to.suddenSpawn) + ", " + SecText(to.suddenMotion) + ")" : "#SUDDEN " + Number(to.suddenSpawn) + " " + Number(to.suddenMotion));
 	}
 	if (barline && changed(Group::BarlineShow)) {

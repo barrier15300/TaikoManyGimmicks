@@ -1682,6 +1682,7 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 		barline.AbsTime = current_.AbsTime;
 		barline.SourceFile = noteSource_.file;
 		barline.SourceLine = noteSource_.line;
+		barline.Branch = current_.IsBranch;
 		barline.FirstNote = (int)chart_.TMGNoteDatas.size();
 		barline.Beat = current_.Beat;
 		chart_.BarlineDatas.push_back(barline);

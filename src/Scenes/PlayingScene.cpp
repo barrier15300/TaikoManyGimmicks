@@ -1,8 +1,8 @@
 ﻿#include "Scenes/PlayingScene.h"
+#include "App/ChartLoader.h"
 #include "App/ChartSetup.h"
 #include "Core/Clock.h"
 #include "Core/Dialog.h"
-#include "Play/SeNotes.h"
 #include "Render/LabelText.h"
 #include "Util/Encoding.h"
 #include "Util/NumberParse.h"
@@ -21,7 +21,7 @@ PlayingScene::PlayingScene(GameContext& ctx)
 void PlayingScene::OnEnter() {
 	barMotion_.Reset();
 	ctx_.session.pause = {};
-	// ノーツの索引とカリングの準備は、読み込み画面の終わりに作ってある (ChartLoader::Finish)。判定・オートは最初のティックで全ノーツを見直す
+	// ノーツの索引と描くノーツを選ぶ表は、読み込み画面の終わりに作ってある (ChartLoader::Finish)。判定・オートは最初のティックで全ノーツを見直す
 	ctx_.session.sections.Build(ctx_.session.chart);
 	ctx_.session.maxCombo = 0;
 	ctx_.session.roll = {};
@@ -139,7 +139,8 @@ void PlayingScene::UpdateEditMode() {
 	position = std::clamp(position, 0.0, (double)last);
 	const int lower = std::clamp((int)std::floor(position), 0, last);
 	const int upper = (std::min)(lower + 1, last);
-	cd.NowTime = bars[lower].AbsTime + (bars[upper].AbsTime - bars[lower].AbsTime) * (position - lower);
+	cd.NowTime = bars[lower].AbsTime;
+	if (position > lower) { cd.NowTime += (bars[upper].AbsTime - bars[lower].AbsTime) * (position - lower); } // (次の小節線が無限大でも、小節の頭なら時刻は決まる)
 	ctx_.session.anim[Anim::NowTime] = cd.NowTime;
 
 	// ノーツの状態はカーソルの小節を境に決める (表示が追いかけている途中でも、カーソルの位置で決まる)
@@ -194,10 +195,7 @@ void PlayingScene::SwapChart(ChartData& next) {
 	renderer_.RestoreBeforeSwap();
 	cd.SwapParsed(next);
 	cd.ClampBarlineIndex();
-	// (読み込み画面の終わり (ChartLoader::Finish) と同じ準備)
-	ctx_.session.index.Build(cd);
-	ctx_.culler.Prepare(cd, ctx_.session.index, NoteCuller::MetricsFor(ctx_.skin, ctx_.field));
-	ctx_.session.seNotes = SeNotes::Build(cd);
+	ChartLoader::PrepareNotes(ctx_);
 	ctx_.session.roll = {};
 	silentEndTime_ = cd.SilentEndTime();
 	ctx_.session.sections.Build(cd);
@@ -217,12 +215,13 @@ void PlayingScene::StartFrom(double time) {
 	//   - ノーツ: カーソルより前は通過済み、以降は未判定。BMSCROLL/HBSCROLL の見え方もカーソルの時刻
 	//   - 演出状態 (ゴーゴー・LEVELHOLD・SUDDEN・JPOSSCROLL・NOTESPAWN・GRADATION・BPM・歌詞など): カーソルの時刻まで進めた状態
 	//   - 分岐: 判定時刻がカーソルより前の分岐は、停止中に見ていた分岐に決まったことにする
+	//     (太鼓さん大次郎の再現では、どんな成績でも同じ段になる #BRANCHSTART なら、その段へ切り替える)
 	progress_.Update(true, cursorTime);
 	renderer_.SyncTimeline();
 	branches_.SkipBefore(cursorTime);
 	cd.ChartCreateMode = false;
 	progress_.Restart();
-	autoPlayer_.Restart();
+	autoPlayer_.Restart(cursorTime);
 	cd.NowClock.Start(cd.PlaySpeed, cursorTime); // この小節から
 	playFrom_ = cursorTime; // (カーソルより前の #FORCEEND では止めない)
 	forceEnded_ = false;
@@ -280,7 +279,7 @@ void PlayingScene::UpdatePlayMode() {
 	}
 
 	ApplyChartSeVolume(cd.NowTime);
-	AdvanceLogic();
+	AdvanceLogic(config.AutoPlayFlag);
 
 	PlayPerf& perf = ctx_.session.perf;
 	if (config.AutoPlayFlag) {
@@ -299,7 +298,25 @@ void PlayingScene::UpdatePlayMode() {
 	}
 }
 
-void PlayingScene::AdvanceLogic() {
+void PlayingScene::AdvanceLogic(bool autoPlay) {
+	if (!autoPlay) { autoPlayer_.Restart(); } // (途中でオートに切り替えたら、続いている連打は、そこから叩き始める)
+	ChartData& cd = ctx_.session.chart;
+	const double now = cd.NowTime;
+	double last = -std::numeric_limits<double>::infinity();
+	while (const std::optional<double> stop = branches_.NextStop(now)) {
+		if (*stop <= last) { break; } // (念のため。同じ時刻で止まり続けない)
+		last = *stop;
+		for (const double time : { *stop, std::nextafter(*stop, now) }) { // (その時刻より前のことを済ませてから、その時刻のことを起こす)
+			cd.NowTime = time;
+			AdvanceStep();
+			if (autoPlay) { autoPlayer_.Update(); }
+		}
+	}
+	cd.NowTime = now;
+	AdvanceStep();
+}
+
+void PlayingScene::AdvanceStep() {
 	PlayPerf& perf = ctx_.session.perf;
 	{
 		PerfMeter::Scope measure(perf.progress);
@@ -307,9 +324,16 @@ void PlayingScene::AdvanceLogic() {
 	}
 	// 分岐は最新の精度で決める (見逃しの不可・前のティックの判定を数えた後の精度)
 	progress_.UpdateRates();
+	const ChartData& cd = ctx_.session.chart;
+	const int decided = cd.BranchRevision;
 	{
 		PerfMeter::Scope measure(perf.branches);
 		branches_.Update();
+	}
+	// 太鼓さん大次郎の再現: 段が変わったら、ちょうどその時刻に始まる連打・風船 (その #BRANCHSTART より後のもの) を、変わった後の段で決め直す
+	if (cd.Daijiro() && cd.BranchRevision != decided) {
+		PerfMeter::Scope measure(perf.progress);
+		progress_.Update(false);
 	}
 }
 
@@ -611,7 +635,7 @@ void PlayingScene::RunExportTick(double now) {
 	}
 
 	ApplyChartSeVolume(now);
-	AdvanceLogic();
+	AdvanceLogic(exportAuto_);
 	// 演奏データの出来事: 演奏中と同じく、オート演奏の切り替えはそのティックの判定から効き、叩いた打面はオートでない間だけある
 	const auto& events = exportReplay_.events;
 	while (replayIndex_ < events.size() && events[replayIndex_].time <= now) {

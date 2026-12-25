@@ -49,7 +49,7 @@ public:
 	double NoteDrawRate() const { return noteDrawRate_; }
 	// 譜面の px (エミュレート解像度の px) → 画面の px の倍率 (Skin::ChartScale)
 	double ChartScale() const { return chartScale_; }
-	// 太鼓さん大次郎の再現: ノーツが消える所までの、判定枠からの道のり (小節。NoteTravel と同じ測り方。画面の幅 1 つ分。DaijiroEnvironment の「消える位置」)
+	// 太鼓さん大次郎の再現: 判定枠から、ノーツが出る・消える所までの道のり (小節。スクロール 1 の 4/4 の 1 小節が 1。画面の幅 1 つ分。DaijiroEnvironment の「描く範囲」)
 	double DaijiroVanishTravel() const { return daijiroVanishTravel_; }
 
 	// 判定枠の画面座標 (演奏画面の描画開始時に毎フレーム更新。描画スレッドのみが使う)
@@ -60,9 +60,6 @@ public:
 	// 判定枠から見たノーツの x, y 座標。
 	std::pair<double, double> NoteOffsets(const TJANoteData& note, const ChartData& chart, double nowTime, double nowBpm) const;
 	std::pair<double, double> NoteOffsets(const TMGNoteData& note, const ChartData& chart, double nowTime, double nowBpm, double nowHiSpeed) const;
-	// TJA のノーツの、判定枠までの残りの距離 (小節。スクロール 1 の 4/4 の 1 小節が 1。進む向きに沿って測り、過ぎると負。
-	// SUDDEN の停止は見ない。太鼓さん大次郎の消える位置に使う)
-	static double NoteTravel(const TJANoteData& data, const ChartData& chart, double nowtime, double nowbpm);
 
 private:
 	// 判定枠までの残り (小節。スクロールを掛ける前。SUDDEN の停止と次郎の補正は含まない)

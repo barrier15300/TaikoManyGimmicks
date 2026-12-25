@@ -93,16 +93,8 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 		const int file = bar.SourceFile == 0 ? 0 : bar.SourceFile < (int)fileOf.size() ? fileOf[(size_t)bar.SourceFile] : -1;
 		return source.IndexAt(file, bar.SourceLine);
 	};
-	// 行ごとの分岐 (#BRANCHSTART の後の #N・#E・#M から #BRANCHEND まで)
-	std::vector<BranchType> branchOf(lines.size(), BranchType::Null);
-	BranchType branch = BranchType::Null;
 	for (size_t i = 0; i < lines.size(); ++i) {
 		const std::string_view name = CommandName(lines[i]);
-		if (name == "N") { branch = BranchType::Normal; }
-		else if (name == "E") { branch = BranchType::Expert; }
-		else if (name == "M") { branch = BranchType::Master; }
-		else if (name == "BRANCHEND" || name == "BRANCHSTART" || name == "END") { branch = BranchType::Null; }
-		branchOf[i] = branch;
 		if (const LayerMark mark = LayerMarkOf(lines[i]); mark != LayerMark::None) { layerLines_.emplace_back((int)i, mark); }
 		if (name == "LAYERSTART" || name == "LOOP" || name == "IF") { blockLines_.emplace_back((int)i, true); }
 		else if (name == "LAYEREND" || name == "LOOPEND" || name == "IFEND") { blockLines_.emplace_back((int)i, false); }
@@ -124,7 +116,7 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 		m.start = barlines[b].AbsTime;
 		m.beat = barlines[b].Beat;
 		m.spans = barlines[b].SlotSpans;
-		m.branch = branchOf[(size_t)first];
+		m.branch = barlines[b].Branch;
 		m.layer = barlines[b].Layer;
 		bool closed = false;
 		for (int i = first; i < (int)lines.size() && !closed; ++i) {

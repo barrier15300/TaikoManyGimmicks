@@ -22,8 +22,7 @@ void PlayField::UpdateOrigin(const Skin& skin, const ChartData& chart) {
 	originX_ = lane.Left() + lane.judge + chart.Note_addx * chartScale_;
 	originY_ = lane.y + chart.Note_addy * chartScale_;
 	// 1 小節の長さ: スクロール枠の幅。太鼓さん大次郎の再現では、それに大次郎の側で掛かる倍速を掛ける (DaijiroEnvironment)
-	const bool daijiro = chart.Environment == GameEnvironment::Taikodaijiro && chart.TJAChartFlag;
-	noteDrawRate_ = daijiro ? lane.width * DaijiroEnvironment::NoteDistribution : lane.width;
+	noteDrawRate_ = chart.Daijiro() ? lane.width * DaijiroEnvironment::NoteDistribution : lane.width;
 	daijiroVanishTravel_ = skin.ScreenX / noteDrawRate_;
 }
 
@@ -68,12 +67,6 @@ std::pair<double, double> PlayField::NoteOffsets(const TJANoteData& data, const 
 	const double x = posX * (noteDrawRate_ * (!bmScroll ? data.Scroll : 1)) + jiroX * noteDrawRate_;
 	const double y = posY * (noteDrawRate_ * (!bmScroll ? data.Scrolli : 0)) + jiroY * noteDrawRate_;
 	return { x, y };
-}
-
-double PlayField::NoteTravel(const TJANoteData& data, const ChartData& chart, double nowtime, double nowbpm) {
-	const double pos = NotePosition(data, chart, nowtime, nowbpm);
-	const double speed = chart.ScrollType == SCROLLType::BMScroll ? 1 : std::hypot(data.Scroll, data.Scrolli);
-	return pos * speed;
 }
 
 std::pair<double, double> PlayField::NoteOffsets(const TMGNoteData& data, const ChartData& chart, double nowtime, double nowbpm, double nowhispeed) const {

@@ -258,6 +258,10 @@ public:
 	double JPOSMotionPx_y = 0; // 縦 (下が正。距離を複素数で書いた #JPOSSCROLL の虚部)
 	double JPOSAddPx_y = 0;
 
+	// EnvironmentMode = Taikodaijiro: 大次郎と同じ足し方をした時刻 (秒。曲の始まりからではなく、譜面の頭から)。
+	// 見えるか・叩けるか・どれが先かを比べるときに使う (DaijiroEnvironment の「時刻」)
+	double DaijiroTime = 0;
+
 	// ---- 4 バイト ----
 	int JiroBreakCount = 0;     // このノーツまで (このノーツを含む) の BPMCHANGE (区間の区切り) の数 (TjaChartParser)
 	int JiroFollowNote = -1;   // 逆走くす玉の始点に使う同時刻の音符
@@ -272,11 +276,8 @@ public:
 
 	int LyricIndex = 0; // ChartData::Lyrics の添字 (0 は歌詞なし)。ノーツごとに文字列を持たない (メモリの断片化を防ぐ)
 
-	// EnvironmentMode = Taikodaijiro の重なり (ChartData::DaijiroSlots の添字。-1 なら重ならない。DaijiroEnvironment)
-	int DaijiroNoteSlot = -1;    // ノーツ
-	int DaijiroBarlineSlot = -1; // このノーツの位置の小節線
 	// 書かれている #N/#E/#M のまとまり (ChartData::BranchBlocks の添字。分岐の外なら -1)。IsBranch と違い、分岐を決めても書き換えない。
-	// 分岐の中のノーツの流れをたどる (NoteIndex::Flow) のと、大次郎の再現で、どの #BRANCHSTART に書かれたノーツかを見る (BranchDirector) のに使う
+	// 分岐の中のノーツの流れをたどる (NoteIndex::Flow) のと、大次郎の再現で、どの段に書かれたノーツかを見る (ChartData::LaneOf) のに使う
 	int BranchBlock = -1;
 	// EnvironmentMode = Taikodaijiro: 見えるかがまとめて決まる範囲 (ChartData::DaijiroRanges の添字。分岐の外なら -1)
 	int DaijiroRange = -1;
@@ -305,6 +306,8 @@ public:
 	bool HitFlag = false;
 
 	bool Barline = false;
+
+	bool DaijiroGogo = false; // EnvironmentMode = Taikodaijiro: ゴーゴーの中に書いたか (点数と炎が変わる。DaijiroScoring・NoteTimeline)
 
 	// (重ねる #LAYERSTART は .tmg だけなので、いつも元の流れ。TMGNoteData::Layer)
 	static constexpr int Layer = 0;
@@ -463,6 +466,8 @@ public:
 	// 譜面エディター (Editor/ChartSourceMap) が文と時刻を対応させるためだけに使う (演奏には使わない)
 	int SourceFile = 0;
 	int SourceLine = -1;
+	// この小節を書いてある段 (#N・#E・#M の中か)。譜面エディター (Editor/ChartSourceMap) だけが使う
+	BranchType Branch = BranchType::Null;
 	// この小節線を置いたときの、次に置くノーツの番号 (TJANoteDatas・TMGNoteDatas)。この小節のノーツは、ここから次の小節線のものの前まで。
 	// 譜面エディター (ノーツエディター) が、時間の重なった小節のノーツを見分けるためだけに使う (演奏には使わない)
 	int FirstNote = -1;
@@ -480,6 +485,7 @@ class BranchData {
 public:
 	double AbsTime = 0;   // 分岐判定を行う時刻
 	double StartTime = 0;   // 分岐区間の開始時刻
+	double DaijiroTime = 0; // EnvironmentMode = Taikodaijiro: 分岐区間の開始時刻 (TJANoteData::DaijiroTime と同じ測り方)
 	bool Start = false;
 	bool BranchFlag = false;
 	IfBranchType Type = IfBranchType::Null;

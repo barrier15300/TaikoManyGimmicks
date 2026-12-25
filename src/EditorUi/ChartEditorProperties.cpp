@@ -559,12 +559,18 @@ void ChartEditor::SetSpan(std::optional<double> VisibleSpan::* member, std::opti
 	TouchTransform();
 }
 
+bool ChartEditor::DrawUnknownToDaijiro(const char* command) {
+	if (!ctx_.session.chart.Daijiro()) { return false; }
+	ui_->TextWrapped(ctx_.lang.Format("太鼓さん大次郎の環境では使えません ({0} の数字が、音符として読まれます)", command));
+	return true;
+}
+
 void ChartEditor::DrawSpanProperties() {
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
 	const bool tmg = ctx_.session.chart.TMGChartFlag;
 	const TransformEntry* primary = PrimaryEntry();
-	if (primary == nullptr || !BeginProperties(*ui_, "##span")) { return; }
+	if (DrawUnknownToDaijiro("#SUDDEN") || primary == nullptr || !BeginProperties(*ui_, "##span")) { return; }
 	const VisibleSpan span = VisibleSpan::Of(primary->desired);
 	auto row = [&](const std::string& label, const char* id, std::optional<double> VisibleSpan::* member, double initial, bool enabled, const std::string& tip) {
 		// (まとまりは SUDDEN と NOTESPAWN のどちらかが変わっていれば色を付ける)
@@ -712,7 +718,7 @@ void ChartEditor::TypeTestValue(const std::string& name, const std::string& text
 void ChartEditor::DrawJposProperties(const TransformEntry& primary) {
 	const Localization& lang = ctx_.lang;
 	const bool tmg = ctx_.session.chart.TMGChartFlag;
-	if (!ui_->CollapsingHeader(EditorUi::Label(lang.Tr("判定枠を動かす"), "jposHeader"), true) || !BeginProperties(*ui_, "##jpos")) { return; }
+	if (!ui_->CollapsingHeader(EditorUi::Label(lang.Tr("判定枠を動かす"), "jposHeader"), true) || DrawUnknownToDaijiro("#JPOSSCROLL") || !BeginProperties(*ui_, "##jpos")) { return; }
 	PropertyCheck(lang.Tr("この音符で動かす"), "jpos", Group::Jpos, &NoteTransform::jpos, lang.Tr("この音符の時刻から何秒かけて、判定枠をどれだけ動かすか (#JPOSSCROLL)。画面のひし形をつまんでも決められる。後ろの音符には続かない"));
 	if (primary.desired.jpos) {
 		PropertyStyle style;
@@ -1176,6 +1182,7 @@ void ChartEditor::DrawNearbyList(float height) {
 			if (SpriteInRange(sprite)) { items.push_back({ sprite.index, 0, true }); }
 		}
 		std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.note < b.note; });
+		items.erase(std::unique(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.note == b.note; }), items.end());
 	}
 	// (譜面を読み直した・入れ替えた直後は、前の譜面の番号が残っていることがある。一覧の途中の行を飛ばすと、一覧の高さが合わなくなるので先に除く)
 	int noteCount = 0;

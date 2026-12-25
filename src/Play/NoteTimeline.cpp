@@ -629,15 +629,26 @@ void NoteTimeline::ApplyPassedEvents(std::vector<Note>& notes) {
 	// BPM・歌詞・HiSpeed は位置と表示にだけ効くので描画の時刻で決める (UpdateTja/UpdateTmg を参照)
 	const auto passedIn = [&](const NoteIndex::TimeList& list) { return cd.ChartCreateMode ? list.CountAtOrBefore(drawTime_) : list.CountBefore(drawTime_); };
 	int last = -1;
+	int lastElement = -1; // (太鼓さん大次郎の再現) 音符か消していない小節線のうちで
 	for (int l = 0; l < index.OnBranchListCount(); ++l) {
 		const NoteIndex::TimeList& list = index.OnBranchList(l);
-		last = (std::max)(last, list.LastNoteIn(passedIn(list)));
+		const size_t passed = passedIn(list);
+		last = (std::max)(last, list.LastNoteIn(passed));
+		lastElement = (std::max)(lastElement, list.LastElementIn(passed));
 	}
 	if (last >= 0) {
 		const Note& item = notes[last];
 		cd.NowBPM = item.BPM;
 		cd.NowLyricIndex = item.LyricIndex;
 		if constexpr (std::is_same_v<Note, TMGNoteData>) { cd.NowHiSpeed = item.HiSpeed; }
+	}
+	if constexpr (std::is_same_v<Note, TJANoteData>) {
+		// (太鼓さん大次郎の再現では、ゴーゴーは、過ぎた音符・消していない小節線のうち配列でいちばん後ろのもので決まる: DaijiroEnvironment の「ゴーゴー」)
+		if (cd.Daijiro()) {
+			const bool gogo = lastElement >= 0 && notes[lastElement].DaijiroGogo;
+			if (gogo && !cd.GOGOFlag) { session_.anim[Anim::GOGOTime] = cd.NowTime; }
+			cd.GOGOFlag = gogo;
+		}
 	}
 	if (index.Layered()) {
 		cd.NowLyricIndex = initialLyric_;
@@ -649,10 +660,12 @@ void NoteTimeline::ApplyPassedEvents(std::vector<Note>& notes) {
 		}
 	}
 
+	const bool daijiro = cd.Daijiro();
 	for (int i : index.EventNotes()) {
 		Note& item = notes[i];
 		if (!(Passed(item) && OnBranch(item))) { continue; }
-		if (item.LevelHold) {
+		// (太鼓さん大次郎の再現では、今の段の中のものだけ。演奏中は DaijiroBranches が、分岐を決めるのと時刻の順にそろえて見る)
+		if (item.LevelHold && (!daijiro || (cd.ChartCreateMode && cd.OnOwnLane(item)))) {
 			cd.LevelHold = true;
 		}
 		if (item.GOGOFlag == GOGOTime::GOGOStart) {

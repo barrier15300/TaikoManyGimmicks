@@ -14,17 +14,19 @@ function M.draw(res)
 	-- (レーンの位置と大きさは、ゲームの処理も使うので skinconfig.json の Lane に書く)
 	local x, y, width, height = game.lane_x, game.lane_y, game.lane_width, game.lane_height
 	res.bg:draw(x, y)
-	if game.branch == "none" then return end
+	-- (太鼓さん大次郎の環境では、すぐに往復した段が隠れて "none" になることがある。抜けていく段 (branch_from) は、動きの終わりまで描く)
+	local shown = game.branch ~= "none"
+	local from, to = game.branch_from, game.branch_to
+	if not shown and not from then return end
 
 	gfx.clip(x - width / 2, y - height / 2, x + width / 2, y + height / 2)
-	res[game.branch]:draw(x, y)
+	if shown then res[game.branch]:draw(x, y) end
 	-- 分岐の切り替え: 難しいほうへは上から、易しいほうへは下から入ってくる
-	local from, to = game.branch_from, game.branch_to
 	if from and to then
 		local moved = height * ease(game.branch_progress, "out", "sine")
 		local up = ORDER[to] > ORDER[from]
 		res[from]:draw(x, y + (up and moved or -moved))
-		res[to]:draw(x, y + (up and moved - height or height - moved))
+		if shown then res[to]:draw(x, y + (up and moved - height or height - moved)) end
 	end
 end
 

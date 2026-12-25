@@ -50,7 +50,10 @@ private:
 	// 譜面制作モードの停止中: 譜面の中身を next と入れ替える (譜面エディターが、動かしている値をゲームに映すのに使う)
 	void SwapChart(ChartData& next);
 	// ノーツの進行・分岐・成績 (演奏中と書き出しで共通)
-	void AdvanceLogic();
+	// 前のゲーム処理から今 (ChartData::NowTime) までを進める (叩くのは、この後に呼ぶ側が行う)。
+	// 太鼓さん大次郎の再現では、途中の分岐などで区切って進める (autoPlay: 区切りまでの間は、オート演奏もここで進める)
+	void AdvanceLogic(bool autoPlay);
+	void AdvanceStep();
 
 	// ---- 録画 ----
 	void BeginRecording();             // 演奏画面に入ったとき: 予約・書き出し待ちに応じて始める

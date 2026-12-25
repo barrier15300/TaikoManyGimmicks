@@ -538,6 +538,7 @@ private:
 	void DrawPropertiesPanel();
 	void DrawScrollProperties();
 	void DrawLookProperties(const TransformEntry& primary);
+	bool DrawUnknownToDaijiro(const char* command); // 太鼓さん大次郎の再現なら、command を使う欄の代わりに、使えない訳を出す (出したら true)
 	void DrawSpanProperties();
 	void DrawJposProperties(const TransformEntry& primary);
 	void DrawGradationProperties();

@@ -31,6 +31,15 @@ public:
 	// line が命令 name で始まるか。直後が英大文字か '_' なら別の命令 (例: "#N" と "#NOTESPAWN") とみなす
 	static bool IsCommand(std::string_view line, std::string_view name);
 
+	// 行の先頭の命令の名前 ("#SCROLL 2" なら "#SCROLL"。'#' と、その後の英大文字・'_')。命令の行でなければ空
+	static std::string_view CommandName(std::string_view line) {
+		return Head(line, [](char c) { return (c >= 'A' && c <= 'Z') || c == '_'; });
+	}
+	// 小文字も名前に含めたもの ("#barlineon" なら "#barlineon"、"#BRANCHSTARTp,0,0" なら "#BRANCHSTARTp")
+	static std::string_view CommandLetters(std::string_view line) {
+		return Head(line, [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; });
+	}
+
 	// TMG 形式 "#CMD(a, b(c, d), e)" の括弧内をトップレベルの ',' で分割する (旧 GetStringData)
 	static std::vector<std::string> Arguments(const std::string& line);
 
@@ -71,6 +80,16 @@ public:
 		}
 		return last;
 	}
+
+private:
+	// '#' と、その後の belongs(文字) の続くところ
+	template<class Belongs>
+	static std::string_view Head(std::string_view line, Belongs&& belongs) {
+		if (line.empty() || line.front() != '#') { return {}; }
+		size_t end = 1;
+		while (end < line.size() && belongs(line[end])) { ++end; }
+		return line.substr(0, end);
+	}
 };
 
 // 命令名 → 処理 の表 (BaseTaikoProject の handler マップに相当)
@@ -102,10 +121,9 @@ public:
 
 	std::optional<Match> Find(std::string_view line) const {
 		if (tokenLookup_) {
-			if (line.empty() || line[0] != '#') { return std::nullopt; }
-			size_t end = 1;
-			while (end < line.size() && ((line[end] >= 'A' && line[end] <= 'Z') || line[end] == '_')) { ++end; }
-			const auto it = byName_.find(std::string(line.substr(0, end)));
+			const std::string_view name = ChartSyntax::CommandName(line);
+			if (name.empty()) { return std::nullopt; }
+			const auto it = byName_.find(std::string(name));
 			if (it == byName_.end()) { return std::nullopt; }
 			const Entry& entry = entries_[it->second];
 			return Match{ entry.handler, entry.name.size() };

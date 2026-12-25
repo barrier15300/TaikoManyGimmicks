@@ -1058,6 +1058,7 @@ TransformWriter ChartEditor::TransformFormat(double noteBpm) const {
 	writer.polarDiv = s.polarDiv;
 	writer.imagDown = ctx_.session.chart.Environment == GameEnvironment::TJAPlayer;
 	writer.addScroll = ctx_.config.AddSCROLL;
+	writer.daijiro = ctx_.session.chart.Daijiro();
 	writer.secBpm = s.timeBpm > 0 ? s.timeBpm : std::abs(noteBpm);
 	writer.secDivision = s.timeByMeasure ? s.timeDivision : 0;
 	return writer;

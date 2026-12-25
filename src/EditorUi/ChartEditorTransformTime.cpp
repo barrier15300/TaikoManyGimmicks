@@ -173,10 +173,15 @@ void ChartEditor::DrawTransformBands(const TimeAxisView& view, float top, float 
 			else { draw->Triangle(a, b, c, Faded(kSpanColor, 150)); }
 		};
 		triangle(appearX, 1, span.appear.has_value());
-		handles.push_back({ TransformDrag::Appear, Vec2(appearX + 3, spanMid), -1, span.appear.has_value(), span.appear ? lang.Format("出る: 判定の {0} 秒前", NumberParse::ToTrimmed(*span.appear, 4)) : lang.Tr("出る: 初めから (ドラッグで決める)") });
+		const bool settable = !ctx_.session.chart.Daijiro(); // (太鼓さん大次郎の再現では #SUDDEN を書けない)
+		if (settable) {
+			handles.push_back({ TransformDrag::Appear, Vec2(appearX + 3, spanMid), -1, span.appear.has_value(), span.appear ? lang.Format("出る: 判定の {0} 秒前", NumberParse::ToTrimmed(*span.appear, 4)) : lang.Tr("出る: 初めから (ドラッグで決める)") });
+		}
 		const float moveHandle = span.move ? moveX : (span.appear ? appearX : view.left + 8) + 16;
 		Diamond(draw, Vec2(moveHandle, spanMid), 5.5f, span.move ? Rgba(255, 255, 255) : Faded(kSpanColor, 150), span.move.has_value());
-		handles.push_back({ TransformDrag::Motion, Vec2(moveHandle, spanMid), -1, span.move.has_value(), span.move ? lang.Format("動き出す: 判定の {0} 秒前", NumberParse::ToTrimmed(*span.move, 4)) : lang.Tr("動き出す: 止まらない (右へドラッグで、止まる時間を決める)") });
+		if (settable) {
+			handles.push_back({ TransformDrag::Motion, Vec2(moveHandle, spanMid), -1, span.move.has_value(), span.move ? lang.Format("動き出す: 判定の {0} 秒前", NumberParse::ToTrimmed(*span.move, 4)) : lang.Tr("動き出す: 止まらない (右へドラッグで、止まる時間を決める)") });
+		}
 		if (tmg) {
 			triangle(vanishX, -1, span.vanish.has_value());
 			handles.push_back({ TransformDrag::Vanish, Vec2(vanishX - 3, spanMid), -1, span.vanish.has_value(), span.vanish ? lang.Format("消える: 判定の {0} 秒前", NumberParse::ToTrimmed(*span.vanish, 4)) : lang.Tr("消える: 消えない (ドラッグで決める)") });

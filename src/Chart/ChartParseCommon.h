@@ -79,8 +79,8 @@ class OpenRolls {
 public:
 	class Result {
 	public:
-		bool start = false; // 始点
-		bool end = false;   // 終点
+		bool end = false;    // 終点
+		bool turned = false; // くす玉の 2 つ目の 9 (点の変わり目)
 	};
 	// notes の最後の音符 (今置いたもの) を見る
 	template<class Note>
@@ -100,6 +100,7 @@ public:
 				if (type == '9' && start.Type == '9' && !roll.turned) {
 					start.RollEndIndex = (unsigned int)index;
 					roll.turned = true;
+					result.turned = true;
 					note.Type = '8'; // (新しいくす玉にはしない)
 					continue;
 				}
@@ -113,7 +114,6 @@ public:
 			}
 			if (IsRollOrBalloonType(type)) {
 				roll.start = index;
-				result.start = true;
 			}
 		}
 		return result;
@@ -150,14 +150,14 @@ private:
 	std::array<Roll, kLanes> rolls_;
 };
 
-// BALLOON: の打数を風船・くす玉に順に割り当てる
+// BALLOON: の打数を風船・くす玉に順に割り当てる (missing: BALLOON: に書いてある数より後ろのものの打数)
 template<class Note>
-void AssignBalloonCounts(std::vector<Note>& notes, const std::vector<int>& balloons) {
-	for (int i = 0, b = 0; i < (int)notes.size() && b < (int)balloons.size(); ++i) {
-		if (IsBalloonType(notes[i].Type)) {
-			notes[i].BalloonCount = balloons[b];
-			b++;
-		}
+void AssignBalloonCounts(std::vector<Note>& notes, const std::vector<int>& balloons, int missing = 0) {
+	size_t b = 0;
+	for (Note& note : notes) {
+		if (!IsBalloonType(note.Type)) { continue; }
+		note.BalloonCount = b < balloons.size() ? balloons[b] : missing;
+		++b;
 	}
 }
 

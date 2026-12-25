@@ -26,20 +26,21 @@ public:
 	//     - 判定済みかどうか: カーソルの小節 (cursorTime) より前のノーツは判定済み、以降は未判定
 	//     - BMSCROLL/HBSCROLL の見え方: 表示している時刻 (chart.NowTime) まで通過したものとして作り直す。
 	//       表示時刻ちょうどのノーツも通過済みにする (小節の頭の BPM 変化が、その小節を表示した時点で効くように)
+	// 演奏中は、同じ時刻でもう 1 度呼んでもよい (段が変わった後に、連打・風船の始まりを決め直す。PlayingScene::AdvanceStep)
 	void Update(bool editMode, double cursorTime = 0);
 
 	// 精度 (Rate / BranchRate) を再計算する (分岐を決める前に呼ぶ)
 	void UpdateRates();
 
-	// 次の演奏のティックで全ノーツを処理し直す (演奏画面に入ったとき・譜面制作モードから再生するとき)
-	void Restart() { needFullPass_ = true; }
+	// 次の演奏のティックで全ノーツを処理し直す (演奏画面に入ったとき・譜面制作モードから再生するとき。chart.NowTime から始まる)
+	void Restart();
 
 private:
 	template<class Note> void UpdatePlay(std::vector<Note>& notes, int& activeRolls, int& activeBalloons);
-	// 旧実装と同じく全ノーツを処理する
 	// 1 ノーツ分 (旧実装のループの中身)
-
 	template<class Note> void AdvanceNote(Note& note, int& activeRolls, int& activeBalloons);
+	// 始まりを過ぎた連打・風船が、もう終わったか
+	template<class Note> bool RollEnded(const Note& roll) const;
 	template<class Note> void ApplyEditBoundary(std::vector<Note>& notes, double cursorTime, double displayTime);
 
 	// TJA の BMSCROLL/HBSCROLL: 通過した BPMCHANGE が負 BPM (逆走) へ切り替わる区間かを判定し BpmSpawnFlag を付ける
@@ -58,6 +59,8 @@ private:
 	size_t missCursor_ = 0;       // 時刻順で「時刻 < 現在時刻 - 不可の幅」を処理し終えた数
 	double lastMissLine_ = -DBL_MAX; // 前のティックの「現在時刻 - 不可の幅」
 	double missFloor_ = -DBL_MAX;    // この時刻より前のノーツは見逃しにしない (太鼓さん大次郎で、分岐が決まった後の見直し)
+	double now_ = 0;                 // このティックの現在時刻
+	double lastNow_ = 0;             // 前のティックの現在時刻 (最初のティックでは、始めた時刻。太鼓さん大次郎の連打・風船)
 	std::vector<int> events_;     // このティックに処理するノーツ (使い回す)
 
 	// RebuildBpmSpawnForEdit の作業用 (毎ティック使うので、確保した領域を使い回す)

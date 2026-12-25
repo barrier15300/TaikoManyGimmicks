@@ -4,7 +4,7 @@
 
 namespace tmg {
 
-class Skin;
+class PlayField;
 
 // 譜面制作モードのグリッド (旧 C# 版の cgrid* / pgrid* / gridtype / gridmode)
 //   gridtype 0: 直交グリッド (複素数スクロール用)
@@ -14,7 +14,7 @@ class Skin;
 class EditorGrid {
 public:
 	// ---- 直交グリッド ----
-	int cgridbeatwidth = 16;    // スクロール枠の幅を何分割するか (横)
+	int cgridbeatwidth = 16;    // 1 小節の長さを何分割するか (横)
 	int cgridbeatheight = 16;   // 同 (縦)
 	double cgridratewidth = 1;  // 補助線の間隔 (マス単位、横)
 	double cgridrateheight = 1; // 同 (縦)
@@ -28,8 +28,8 @@ public:
 	int gridtype = 0;
 	int gridmode = 0;
 
-	// (originX, originY) を原点にグリッドとマウス位置のスナップ点を描く
-	void Draw(const Skin& skin, double originX, double originY) const;
+	// 判定枠を原点に、グリッドとマウス位置のスナップ点を描く
+	void Draw(const PlayField& field) const;
 
 	// 小節番号表示に添える現在の設定 ("{16, 16}, {1, 1}" など) を text の後ろに足す
 	template<size_t N>
@@ -44,7 +44,7 @@ public:
 	static std::string NumberLabel(double value);
 
 private:
-	// chartScale: px 単位の目盛りを譜面の px (スキンのエミュレート解像度の px) で出すための倍率 (Skin::ChartScale)
+	// chartScale: px 単位の目盛りを譜面の px (スキンのエミュレート解像度の px) で出すための倍率 (PlayField::ChartScale)
 	void DrawRectangular(double unit, double ox, double oy, double chartScale) const;
 	void DrawPolar(double unit, double ox, double oy) const;
 };

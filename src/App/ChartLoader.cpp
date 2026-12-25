@@ -507,11 +507,7 @@ void ChartLoader::Finish(bool loaded) {
 			Dialog::Notify(text, "Chart", false);
 		}
 
-		// ノーツの索引と、描くノーツの候補 (カリング) の準備を、読み込み画面のうちに作る
-		// (前は演奏画面の最初のフレームで作っていたので、重い譜面では演奏が始まってから止まっていた)
-		ctx_.session.index.Build(cd);
-		ctx_.culler.Prepare(cd, ctx_.session.index, NoteCuller::MetricsFor(ctx_.skin, ctx_.field));
-		ctx_.session.seNotes = SeNotes::Build(cd);
+		PrepareNotes(ctx_);
 
 		// 演奏開始時刻は PlayingScene::OnEnter で、実際に演奏画面へ入った時点に設定する
 		cd.ChartCreateMode = ctx_.config.ChartCreateMode;
@@ -523,6 +519,15 @@ void ChartLoader::Finish(bool loaded) {
 		cd.Reset();
 		ctx_.scene.FadeTo(SceneId::SongSelect);
 	}
+}
+
+void ChartLoader::PrepareNotes(GameContext& ctx) {
+	const ChartData& cd = ctx.session.chart;
+	ctx.session.index.Build(cd);
+	ctx.field.UpdateOrigin(ctx.skin, cd); // (1 小節の長さは、譜面の環境で変わる)
+	if (cd.Daijiro()) { ctx.daijiroSprites.Prepare(cd, ctx.session.index.BuildRevision(), ctx.field.DaijiroVanishTravel()); }
+	else { ctx.culler.Prepare(cd, ctx.session.index, NoteCuller::MetricsFor(ctx.skin, ctx.field)); }
+	ctx.session.seNotes = SeNotes::Build(cd);
 }
 
 void ChartLoader::AbortToSongSelect(bool resetChart) {

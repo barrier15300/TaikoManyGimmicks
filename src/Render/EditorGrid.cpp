@@ -1,5 +1,5 @@
 ﻿#include "Render/EditorGrid.h"
-#include "Skin/Skin.h"
+#include "Render/PlayField.h"
 #include "Util/MathEx.h"
 #include "Util/NumberParse.h"
 
@@ -17,7 +17,7 @@ std::string EditorGrid::NumberLabel(double value) {
 	return text;
 }
 
-void EditorGrid::Draw(const Skin& skin, double originX, double originY) const {
+void EditorGrid::Draw(const PlayField& field) const {
 	// コマンド以外から値を書き換えられてもゼロ除算・描画ループの暴走を防ぐ。
 	if (cgridbeatwidth < 1 || cgridbeatheight < 1 || cgridbeatwidth > 256 || cgridbeatheight > 256 ||
 		pgridbeat < 1 || pgriddivvalue < 1 || pgridbeat > 256 || pgriddivvalue > 256 ||
@@ -25,10 +25,10 @@ void EditorGrid::Draw(const Skin& skin, double originX, double originY) const {
 		cgridratewidth <= 0 || cgridrateheight <= 0 || pgridrate <= 0 || std::abs(pgridsita) < 0.000001 ||
 		cgridbeatwidth / cgridratewidth > 1024 || cgridbeatheight / cgridrateheight > 1024 ||
 		pgridbeat / pgridrate > 1024) { return; }
-	const double unit = skin.Lane.width; // 1 小節分の長さ
+	const double unit = field.NoteDrawRate(); // 1 小節分の長さ
 	if (unit <= 0) { return; }
-	if (gridtype == 0) { DrawRectangular(unit, originX, originY, skin.ChartScale()); }
-	if (gridtype == 1) { DrawPolar(unit, originX, originY); }
+	if (gridtype == 0) { DrawRectangular(unit, field.OriginX(), field.OriginY(), field.ChartScale()); }
+	if (gridtype == 1) { DrawPolar(unit, field.OriginX(), field.OriginY()); }
 }
 
 void EditorGrid::DrawRectangular(double unit, double ox, double oy, double chartScale) const {

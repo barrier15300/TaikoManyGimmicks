@@ -4,6 +4,12 @@
 
 namespace tmg {
 
+void NoteProgress::Restart() {
+	needFullPass_ = true;
+	now_ = session_.chart.NowTime;
+	lastNow_ = now_;
+}
+
 void NoteProgress::Update(bool editMode, double cursorTime) {
 	ChartData& cd = session_.chart;
 	int activeRolls = 0;
@@ -30,13 +36,16 @@ void NoteProgress::UpdatePlay(std::vector<Note>& notes, int& activeRolls, int& a
 	NoteIndex& index = session_.index;
 	index.Refresh(cd);
 	const NoteIndex::TimeList& all = index.All();
+	if (cd.NowTime != now_) {
+		lastNow_ = now_;
+		now_ = cd.NowTime;
+	}
 
 	// 全ノーツを処理し直す: 演奏を始めた最初のティック・分岐が決まった後 (索引が作り直された)
 	if (needFullPass_ || indexRevision_ != index.Revision()) {
 		// 太鼓さん大次郎の再現では、分岐が決まって判定できるようになったノーツのうち、前のティックまでに不可の幅を過ぎていたものは
 		// 見逃しにしない (そのノーツは時刻を過ぎたときに判定できなかった。大次郎では後から不可にならない)
-		const bool daijiro = cd.Environment == GameEnvironment::Taikodaijiro && cd.TJAChartFlag;
-		missFloor_ = daijiro && !needFullPass_ ? lastMissLine_ : -DBL_MAX;
+		missFloor_ = cd.Daijiro() && !needFullPass_ ? lastMissLine_ : -DBL_MAX;
 		needFullPass_ = false;
 		indexRevision_ = index.Revision();
 		for (auto& note : notes) {
@@ -98,12 +107,27 @@ void NoteProgress::UpdateRates() {
 }
 
 template<class Note>
+bool NoteProgress::RollEnded(const Note& roll) const {
+	const ChartData& cd = session_.chart;
+	const Note& end = cd.Notes<Note>()[roll.RollEndIndex];
+	const bool passed = end.AbsTime < cd.NowTime;
+	if constexpr (std::is_same_v<Note, TJANoteData>) {
+		if (cd.Daijiro() && roll.RollEndIndex > 0) {
+			// 太鼓さん大次郎の再現: 長さがちょうど 0 なら叩けない。1 コマより短くても、始まりから 1 コマの間 (1 コマより長いティックでは、始まりを過ぎた最初のティック) は叩ける
+			if (end.DaijiroTime <= roll.DaijiroTime) { return true; }
+			const bool going = roll.RollFlag || roll.BalloonFlag == 1;
+			const bool firstFrame = going && cd.NowTime <= roll.AbsTime + DaijiroEnvironment::FrameLength;
+			return passed && !firstFrame && roll.AbsTime < lastNow_;
+		}
+	}
+	return passed;
+}
+
+template<class Note>
 void NoteProgress::AdvanceNote(Note& item, int& activeRolls, int& activeBalloons) {
 	ChartData& cd = session_.chart;
-	auto& notes = cd.Notes<Note>();
 	const bool onBranch = cd.OnPlayableBranch(item);
 	auto judgeable = [&] { return !item.HitFlag && !item.DummyFlag && onBranch; };
-	auto endPassed = [&] { return notes[item.RollEndIndex].AbsTime < cd.NowTime; };
 
 	// 見逃し → 不可
 	if (item.AbsTime < cd.NowTime - config_.JudgeBadSec() && item.AbsTime >= missFloor_ && item.Type >= '1' && item.Type <= '4' && judgeable()) {
@@ -112,16 +136,25 @@ void NoteProgress::AdvanceNote(Note& item, int& activeRolls, int& activeBalloons
 		item.HitFlag = true;
 	}
 
+	// 太鼓さん大次郎の再現: 連打・風船は、今の段が自分の段でなければ始まらない。始まった後は、段が変わっても続く
+	const bool canRoll = cd.CanRoll(item) || (onBranch && (item.RollFlag || item.BalloonFlag == 1));
+	if (cd.Daijiro() && !canRoll) {
+		item.RollFlag = false;
+		if (item.BalloonFlag == 1) { item.BalloonFlag = 0; }
+	}
+
 	// 連打・風船の区間内かどうか
-	if (item.AbsTime < cd.NowTime && judgeable()) {
+	if (item.AbsTime < cd.NowTime && judgeable() && canRoll) {
 		if (IsRollType(item.Type)) {
-			const bool ended = endPassed();
+			const bool ended = RollEnded(item);
 			item.RollFlag = !ended;
 			if (!ended) { activeRolls++; }
 		}
 		if (IsBalloonType(item.Type)) {
-			const bool ended = endPassed();
-			item.BalloonFlag = ended ? 2 : 1;
+			const bool ended = RollEnded(item);
+			// (太鼓さん大次郎の再現では、叩けないうちに終わった風船は、叩ける段に変わっても終わったことにならない。流れたまま残る)
+			const bool missed = cd.Daijiro() && ended && item.BalloonFlag == 0 && item.AbsTime < lastNow_;
+			if (!missed) { item.BalloonFlag = ended ? 2 : 1; }
 			if (!ended) { activeBalloons++; }
 		}
 	}
