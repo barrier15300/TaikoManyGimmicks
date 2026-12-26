@@ -48,7 +48,7 @@ private:
 	int NextGroup() const;
 	// それを決める時刻 (r では、叩いた数によって変わる。before 以降なら、いつかは正確でなくてよい)
 	double DecisionTime(const BranchData& branch, double before) const;
-	// 叩いている連打と、今の段で叩ける連打のうち、その #BRANCHSTART の始まりより前に終わるものの、最後の終わりの時刻 (無ければ -inf)
+	// その #BRANCHSTART の始まりより前に終わる連打 (どの段のものでも) の、最後の終わりの時刻 (無ければ -inf)
 	double LastRollEnd(const BranchData& branch) const;
 	// その #BRANCHSTART を at (秒) に決めるとき、条件の値はいくつまで大きくなれるか
 	// (精度は 100、連打数と点数は限りなし。最後の #SECTION からそれまでに、数える音符・連打が無ければ 0)

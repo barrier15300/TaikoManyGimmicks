@@ -137,7 +137,7 @@ void TjaChartParser::Finish() {
 	chart_.Environment = options_.EnvironmentMode;
 	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
 		BuildDaijiroGroups();
-		if (!scrollWritten_) { ListDaijiroBarlines(); }
+		chart_.DaijiroNoScroll = !scrollWritten_;
 	}
 
 	chart_.TJANoteDatas[0].BpmchangeFlag = true;
@@ -689,7 +689,7 @@ void TjaChartParser::GogoEnd(const std::string&) {
 
 void TjaChartParser::WriteGogo(bool on) {
 	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
-		// (演奏中の炎は、音符ごとに覚えた状態から決まる (NoteTimeline)。書いてあった所の印は、譜面エディターが見る)
+		// (演奏中の炎は、ノーツごとに覚えた状態から決まる (NoteIndex::GogoNotes)。書いてあった所の印は、譜面エディターが見る)
 		current_.DaijiroGogo = on;
 		current_.WrittenEvents = on ? WrittenEvent::GogoStart : WrittenEvent::GogoEnd;
 		return;
@@ -902,9 +902,7 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 	current_.Type = type;
 
 	// 何も起きない空白は独立したノーツにせず、直前のノーツの間隔に足し込む
-	// (太鼓さん大次郎では、段の最初と分岐の後の最初の文字も残す: そこから、ゴーゴーの状態が変わることがある)
 	const bool removeflag =
-		!(daijiro && current_.BranchBlock != LastNote().BranchBlock) &&
 		!current_.Barline &&
 		!current_.BpmchangeFlag &&
 		current_.GOGOFlag == GOGOTime::Null &&
@@ -1088,32 +1086,21 @@ void TjaChartParser::RecordDaijiroElements(const ChartParseCommon::OpenRolls::Re
 	const bool drawn = note.Type >= '1' && note.Type <= '9' && !closes;
 	auto& ranges = chart_.DaijiroRanges;
 	if (note.Barline || drawn) {
-		if (note.IsBranch == BranchType::Null) { daijiroRange_ = -1; }
-		else {
-			if (daijiroRange_ < 0 || ranges[(size_t)daijiroRange_].Branch != note.IsBranch) {
-				daijiroRange_ = (int)ranges.size();
-				ranges.emplace_back().Branch = note.IsBranch;
-			}
-			ranges[(size_t)daijiroRange_].LastTime = note.DaijiroTime;
-		}
+		if (ranges.empty() || ranges.back().Branch != note.IsBranch) { ranges.emplace_back().Branch = note.IsBranch; }
+		ranges.back().LastTime = note.DaijiroTime;
 	}
-	if (daijiroRange_ >= 0 && ranges[(size_t)daijiroRange_].Branch == note.IsBranch) { note.DaijiroRange = daijiroRange_; }
+	if (!ranges.empty() && ranges.back().Branch == note.IsBranch) { note.DaijiroRange = (int)ranges.size() - 1; }
 	if (note.Barline) { chart_.DaijiroElements.push_back(DaijiroElement{ index, daijiroNumber_++, true }); } // (同じ位置なら小節線が先)
 	if (drawn) { chart_.DaijiroElements.push_back(DaijiroElement{ index, daijiroNumber_++, false }); }
 }
 
-// 要素を、同じ範囲の番号が同じものどうし (重なりの組) でまとめる。分岐の外の要素は重ならないので、1 つで 1 組
 void TjaChartParser::BuildDaijiroGroups() {
 	auto& elements = chart_.DaijiroElements;
-	const auto rangeOf = [&](const DaijiroElement& element) { return chart_.TJANoteDatas[(size_t)element.note].DaijiroRange; };
-	std::stable_sort(elements.begin(), elements.end(), [&](const DaijiroElement& a, const DaijiroElement& b) {
-		const int x = rangeOf(a), y = rangeOf(b);
-		return x != y ? x < y : x >= 0 && a.number < b.number;
-	});
+	const auto placeOf = [&](const DaijiroElement& element) { return std::pair(chart_.TJANoteDatas[(size_t)element.note].DaijiroRange, element.number); };
+	std::stable_sort(elements.begin(), elements.end(), [&](const DaijiroElement& a, const DaijiroElement& b) { return placeOf(a) < placeOf(b); });
 	auto& groups = chart_.DaijiroGroups;
 	for (size_t i = 0; i < elements.size(); ++i) {
-		const bool joins = i > 0 && rangeOf(elements[i]) >= 0 && rangeOf(elements[i]) == rangeOf(elements[i - 1]) && elements[i].number == elements[i - 1].number;
-		if (!joins) { groups.push_back((int)i); }
+		if (i == 0 || placeOf(elements[i]) != placeOf(elements[i - 1])) { groups.push_back((int)i); }
 	}
 	groups.push_back((int)elements.size());
 }
@@ -1133,15 +1120,6 @@ void TjaChartParser::LinkSuddenRollEnds() {
 		end.SuddenSpawnSec = head.SuddenSpawnSec + length;
 		end.SuddenMotionSec = head.SuddenMotionSec + length;
 	}
-}
-
-void TjaChartParser::ListDaijiroBarlines() {
-	const auto& notes = chart_.TJANoteDatas;
-	auto& bars = chart_.DaijiroBarlineNotes;
-	for (size_t i = 0; i < notes.size(); ++i) {
-		if (notes[i].Barline) { bars.push_back((int)i); }
-	}
-	std::stable_sort(bars.begin(), bars.end(), [&](int a, int b) { return notes[(size_t)a].DaijiroTime < notes[(size_t)b].DaijiroTime; });
 }
 
 } // namespace tmg

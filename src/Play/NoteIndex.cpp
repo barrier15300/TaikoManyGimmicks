@@ -24,7 +24,6 @@ std::pair<size_t, size_t> NoteIndex::TimeList::Range(double from, double to) con
 void NoteIndex::TimeList::Clear() {
 	entries.clear();
 	prefixMaxNote.clear();
-	prefixMaxElement.clear();
 }
 
 void NoteIndex::TimeList::Add(double time, int note) {
@@ -172,18 +171,7 @@ void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, const ChartData
 			list.prefixMaxNote[i] = last;
 		}
 	}
-	if (chart.Daijiro()) {
-		std::vector<bool> isElement(notes.size(), false);
-		for (const DaijiroElement& element : chart.DaijiroElements) { isElement[(size_t)element.note] = true; }
-		for (auto& list : byBranch_) {
-			list.prefixMaxElement.resize(list.entries.size());
-			int last = -1;
-			for (size_t i = 0; i < list.entries.size(); ++i) {
-				if (isElement[(size_t)list.entries[i].note]) { last = (std::max)(last, list.entries[i].note); }
-				list.prefixMaxElement[i] = last;
-			}
-		}
-	}
+	BuildGogoNotes(chart);
 	overlayNotes_.clear();
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
 		if (layered_) { BuildOverlayNotes(notes, now); }
@@ -195,6 +183,51 @@ void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, const ChartData
 		onBranch_[1] = &byBranch_[(int)now];
 		onBranchCount_ = 2;
 	}
+}
+
+// 叩ける段 (と分岐の外) の音符・小節線を時刻の順に見て、過ぎるとゴーゴーの炎が切り替わるものを集める (DaijiroEnvironment の「ゴーゴー」)
+void NoteIndex::BuildGogoNotes(const ChartData& chart) {
+	gogoNotes_.Clear();
+	if (!chart.Daijiro()) { return; }
+	const std::vector<TJANoteData>& notes = chart.TJANoteDatas;
+	std::vector<bool> hittable(notes.size(), false); // 音符 (叩いた音符の Type は '0' に書き換わるので、要素の一覧で見る)
+	for (const DaijiroElement& element : chart.DaijiroElements) {
+		if (!element.barline) { hittable[(size_t)element.note] = notes[(size_t)element.note].Type != '8'; }
+	}
+	bool gogo = false;    // そこまでの炎
+	int lastHit = -1;     // そこまでに過ぎた音符のうち、いちばん後ろに書いたもの
+	int lastNote = -1;    // 〃 音符と 8
+	int lastBarline = -1; // 〃 小節線
+	std::vector<TimeList::Entry> same; // 同時に過ぎるもの (足し算の端数だけで前後していても、書いた順に見る)
+	const auto pass = [&] {
+		const double time = same.front().time;
+		std::sort(same.begin(), same.end(), [](const TimeList::Entry& a, const TimeList::Entry& b) { return a.note < b.note; });
+		int last = -1; // 効くもののうち、いちばん後ろに書いたもの
+		for (const TimeList::Entry& entry : same) {
+			const TJANoteData& note = notes[(size_t)entry.note];
+			const bool hit = hittable[(size_t)entry.note];
+			const bool end = note.Type == '8'; // (連打・風船の終わりか、始点の無いもの)
+			const bool barline = note.Barline && entry.note > lastBarline && (note.DaijiroGogo || entry.note > lastHit); // (炎を消すほうだけ、音符とも比べる)
+			if (hit || (end && entry.note > lastNote) || barline) { last = entry.note; }
+			if (hit) { lastHit = (std::max)(lastHit, entry.note); }
+			if (hit || end) { lastNote = (std::max)(lastNote, entry.note); }
+			if (note.Barline) { lastBarline = (std::max)(lastBarline, entry.note); }
+		}
+		same.clear();
+		if (last >= 0 && notes[(size_t)last].DaijiroGogo != gogo) { // (炎が変わらないものは入れない)
+			gogo = !gogo;
+			gogoNotes_.Add(time, last);
+		}
+	};
+	for (const TimeList::Entry& entry : all_.entries) {
+		const TJANoteData& note = notes[(size_t)entry.note];
+		const bool passes = hittable[(size_t)entry.note] || note.Type == '8' || note.Barline;
+		if (!passes || !chart.OnPlayableBranch(note)) { continue; }
+		if (!same.empty() && !(entry.time - same.back().time < DaijiroEnvironment::SameTime)) { pass(); }
+		same.push_back(entry);
+	}
+	if (!same.empty()) { pass(); }
+	gogoNotes_.Sort(); // (もう時刻の順。prefixMaxNote をそろえるだけ)
 }
 
 template<class Note>

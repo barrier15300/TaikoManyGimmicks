@@ -21,12 +21,6 @@ std::optional<BranchType> ForcedLane(const BranchData& branch, double highest) {
 	return lane == LaneAt(branch, highest) ? std::optional(lane) : std::nullopt;
 }
 
-// i 番目の連打・風船の終わりの音符 (無ければ nullptr)
-const TJANoteData* EndOf(const std::vector<TJANoteData>& notes, int i) {
-	const size_t end = notes[(size_t)i].RollEndIndex;
-	return (int)end > i && end < notes.size() ? &notes[end] : nullptr;
-}
-
 } // namespace
 
 void DaijiroBranches::Update() { Advance(true); }
@@ -105,7 +99,6 @@ void DaijiroBranches::SkipToNow() {
 	}
 	Advance(false);
 	++cd.BranchRevision;
-	++cd.DaijiroShownRevision;
 }
 
 int DaijiroBranches::NextGroup() const {
@@ -127,14 +120,10 @@ double DaijiroBranches::DecisionTime(const BranchData& branch, double before) co
 
 double DaijiroBranches::LastRollEnd(const BranchData& branch) const {
 	const ChartData& cd = session_.chart;
-	const auto& notes = cd.TJANoteDatas;
 	double last = -std::numeric_limits<double>::infinity();
 	for (const int i : session_.index.RollNotes()) {
-		const TJANoteData& roll = notes[(size_t)i];
-		const TJANoteData* end = EndOf(notes, i);
-		if (!IsRollType(roll.Type) || end == nullptr) { continue; }
-		if (!roll.RollFlag && !cd.CanRoll(roll)) { continue; }
-		if (end->DaijiroTime < branch.DaijiroTime) { last = (std::max)(last, end->AbsTime); }
+		const TJANoteData* end = cd.RollEndOf(i);
+		if (IsRollType(cd.TJANoteDatas[(size_t)i].Type) && end != nullptr && end->DaijiroTime < branch.DaijiroTime) { last = (std::max)(last, end->AbsTime); }
 	}
 	return last;
 }
@@ -151,7 +140,7 @@ double DaijiroBranches::HighestValue(const BranchData& branch, double at) const 
 		const auto& rolls = session_.index.RollNotes();
 		const bool any = std::any_of(rolls.begin(), rolls.end(), [&](int i) {
 			const TJANoteData& roll = notes[(size_t)i];
-			const TJANoteData* end = EndOf(notes, i);
+			const TJANoteData* end = cd.RollEndOf(i);
 			return (score || IsRollType(roll.Type)) && end != nullptr && end->DaijiroTime > roll.DaijiroTime // (長さがちょうど 0 なら叩けない)
 				&& cd.OnPlayableBranch(roll) && roll.AbsTime < at && end->AbsTime > from;
 		});
@@ -216,9 +205,8 @@ void DaijiroBranches::Switch(int group, BranchType next, double at) {
 	cd.DaijiroAnimationGroup = group;
 	cd.NowBranchFlag = next;
 	state.hidden = false;
-	state.hides.push_back({ moved + DaijiroEnvironment::BranchAnimationDelay + DaijiroEnvironment::BranchAnimationDuration, previous, start });
+	state.hides.push_back({ moved + DaijiroEnvironment::LaneHideDelay, previous, start });
 	++cd.BranchRevision; // (ノーツの IsBranch が書き換わった)
-	++cd.DaijiroShownRevision;
 }
 
 void DaijiroBranches::HideLane(const DaijiroLaneState::Hide& hide) {
@@ -229,7 +217,6 @@ void DaijiroBranches::HideLane(const DaijiroLaneState::Hide& hide) {
 		range.ChangedBy = -1; // (段の切り替えの動きとは別に、その場で消える)
 	}
 	if (hide.lane == cd.NowBranchFlag) { cd.DaijiroLane.hidden = true; }
-	++cd.DaijiroShownRevision;
 }
 
 void DaijiroBranches::CollectHolds() {

@@ -629,12 +629,9 @@ void NoteTimeline::ApplyPassedEvents(std::vector<Note>& notes) {
 	// BPM・歌詞・HiSpeed は位置と表示にだけ効くので描画の時刻で決める (UpdateTja/UpdateTmg を参照)
 	const auto passedIn = [&](const NoteIndex::TimeList& list) { return cd.ChartCreateMode ? list.CountAtOrBefore(drawTime_) : list.CountBefore(drawTime_); };
 	int last = -1;
-	int lastElement = -1; // (太鼓さん大次郎の再現) 音符か消していない小節線のうちで
 	for (int l = 0; l < index.OnBranchListCount(); ++l) {
 		const NoteIndex::TimeList& list = index.OnBranchList(l);
-		const size_t passed = passedIn(list);
-		last = (std::max)(last, list.LastNoteIn(passed));
-		lastElement = (std::max)(lastElement, list.LastElementIn(passed));
+		last = (std::max)(last, list.LastNoteIn(passedIn(list)));
 	}
 	if (last >= 0) {
 		const Note& item = notes[last];
@@ -643,9 +640,15 @@ void NoteTimeline::ApplyPassedEvents(std::vector<Note>& notes) {
 		if constexpr (std::is_same_v<Note, TMGNoteData>) { cd.NowHiSpeed = item.HiSpeed; }
 	}
 	if constexpr (std::is_same_v<Note, TJANoteData>) {
-		// (太鼓さん大次郎の再現では、ゴーゴーは、過ぎた音符・消していない小節線のうち配列でいちばん後ろのもので決まる: DaijiroEnvironment の「ゴーゴー」)
+		// (太鼓さん大次郎の再現のゴーゴーは、命令を書いた時刻ではなく、過ぎた音符・小節線で決まる: DaijiroEnvironment の「ゴーゴー」)
 		if (cd.Daijiro()) {
-			const bool gogo = lastElement >= 0 && notes[lastElement].DaijiroGogo;
+			// (停止中と、そこから再生し始めた最初のコマでは、ちょうどの時刻に切り替わるものも過ぎたことにする。丸めの差しか無いものも同じ)
+			if (cd.ChartCreateMode) { stoppedAt_ = cd.NowTime; }
+			else if (cd.NowTime != stoppedAt_) { stoppedAt_ = std::numeric_limits<double>::quiet_NaN(); } // (動き出したら忘れる)
+			const bool stopped = cd.NowTime == stoppedAt_;
+			const NoteIndex::TimeList& switches = index.GogoNotes();
+			const size_t passed = stopped ? switches.CountAtOrBefore(cd.NowTime + DaijiroEnvironment::SameTime) : switches.CountBefore(cd.NowTime);
+			const bool gogo = passed > 0 && notes[switches.NoteAt(passed - 1)].DaijiroGogo;
 			if (gogo && !cd.GOGOFlag) { session_.anim[Anim::GOGOTime] = cd.NowTime; }
 			cd.GOGOFlag = gogo;
 		}

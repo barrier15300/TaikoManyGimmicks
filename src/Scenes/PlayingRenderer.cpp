@@ -369,21 +369,17 @@ void PlayingRenderer::PlanDaijiroNotes(double nowTime, double ox, double oy) {
 	ctx_.session.index.Refresh(cd);
 	for (const DaijiroSprites::Item& item : ctx_.daijiroSprites.Update(cd, ctx_.session.index.BuildRevision(), field.DaijiroVanishTravel(), nowTime)) {
 		const DaijiroElement& picture = cd.DaijiroElements[(size_t)item.picture];
-		const DaijiroElement& place = cd.DaijiroElements[(size_t)item.place];
 		const TJANoteData& note = notes[(size_t)picture.note];
 		if (!picture.barline && note.Type == '8') { continue; } // (始点の無い 8 は、数えるだけで絵が無い)
 		auto offsetsOf = [&](const TJANoteData& n) { return field.NoteOffsets(n, cd, nowTime, cd.NowBPM); };
-
-		// 叩いている風船・くす玉は判定枠に留まる
-		const TJANoteData& placeNote = notes[(size_t)place.note];
-		const bool held = !place.barline && IsBalloonType(placeNote.Type) && placeNote.BalloonFlag == 1;
-		const auto [x, y] = held ? std::pair{ 0.0, 0.0 } : offsetsOf(placeNote);
+		const TJANoteData* flow = DaijiroSprites::FlowOf(cd, item, nowTime);
+		const auto [x, y] = flow != nullptr ? offsetsOf(*flow) : std::pair(0., 0.);
 		// 連打は、絵の要素の長さのまま、始点を位置の要素に合わせる
 		double endX = x, endY = y;
 		const bool roll = !picture.barline && IsRollType(note.Type);
-		if (roll && (int)note.RollEndIndex > picture.note && note.RollEndIndex < notes.size()) {
+		if (const TJANoteData* end = roll ? cd.RollEndOf(picture.note) : nullptr) {
 			const auto [headX, headY] = offsetsOf(note);
-			const auto [tailX, tailY] = offsetsOf(notes[note.RollEndIndex]);
+			const auto [tailX, tailY] = offsetsOf(*end);
 			// (終わりの時刻が無限大になる連打 (途中に #BPMCHANGE 0) は、始点だけ描く)
 			if (std::isfinite(tailX) && std::isfinite(tailY)) {
 				endX += tailX - headX;
@@ -392,15 +388,11 @@ void PlayingRenderer::PlanDaijiroNotes(double nowTime, double ox, double oy) {
 		}
 		if (!(roll ? field.SegmentInRange(ox + x, oy + y, ox + endX, oy + endY) : field.InRange(ox + x, oy + y))) { continue; }
 
-		// 段の切り替えのアニメーション: 見えるかが変わった範囲だけを、段と一緒に動かす (前から見えていて残るダミーなどは動かさない)
+		// 段の切り替えのアニメーション: 見えるかが変わった範囲だけを、段と一緒に動かす
 		double slideY = 0;
-		if (slideEnds && note.DaijiroRange >= 0 && cd.DaijiroRanges[(size_t)note.DaijiroRange].ChangedBy == cd.DaijiroAnimationGroup) {
-			slideY = BranchSlideOffset(cd.Shows(note) ? slideEnds->second : slideEnds->first).value_or(0);
-		}
+		if (slideEnds && cd.MovesWithLane(note)) { slideY = BranchSlideOffset(cd.Shows(note) ? slideEnds->second : slideEnds->first).value_or(0); }
 
-		// 小節線のすぐ手前に、同じノーツの音符を描くなら、1 つにまとめる (ふつうの譜面では、いつもそうなる)
-		const bool joins = !picture.barline && !plannedNotes_.empty() && plannedNotes_.back().index == picture.note && plannedNotes_.back().barline && !plannedNotes_.back().IsNote();
-		NoteSprite& sprite = joins ? plannedNotes_.back() : plannedNotes_.emplace_back();
+		NoteSprite& sprite = plannedNotes_.emplace_back();
 		sprite.index = picture.note;
 		sprite.x = x;
 		sprite.y = y + slideY;

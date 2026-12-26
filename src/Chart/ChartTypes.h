@@ -279,7 +279,7 @@ public:
 	// 書かれている #N/#E/#M のまとまり (ChartData::BranchBlocks の添字。分岐の外なら -1)。IsBranch と違い、分岐を決めても書き換えない。
 	// 分岐の中のノーツの流れをたどる (NoteIndex::Flow) のと、大次郎の再現で、どの段に書かれたノーツかを見る (ChartData::LaneOf) のに使う
 	int BranchBlock = -1;
-	// EnvironmentMode = Taikodaijiro: 見えるかがまとめて決まる範囲 (ChartData::DaijiroRanges の添字。分岐の外なら -1)
+	// EnvironmentMode = Taikodaijiro: 書かれている範囲 (ChartData::DaijiroRanges の添字。要素 (DaijiroEnvironment の「重なり」) には必ずある)
 	int DaijiroRange = -1;
 
 	// ---- 1 バイト ----
@@ -307,7 +307,7 @@ public:
 
 	bool Barline = false;
 
-	bool DaijiroGogo = false; // EnvironmentMode = Taikodaijiro: ゴーゴーの中に書いたか (点数と炎が変わる。DaijiroScoring・NoteTimeline)
+	bool DaijiroGogo = false; // EnvironmentMode = Taikodaijiro: ゴーゴーの中に書いたか (点数と炎が変わる。DaijiroScoring・NoteIndex::GogoNotes)
 
 	// (重ねる #LAYERSTART は .tmg だけなので、いつも元の流れ。TMGNoteData::Layer)
 	static constexpr int Layer = 0;

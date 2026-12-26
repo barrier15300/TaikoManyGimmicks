@@ -14,7 +14,7 @@ namespace tmg {
 //
 // #LAYERSTART で重ねた譜面 (.tmg) では、重ねたノーツ (TMGNoteData::Layer) が配列では後ろ、時刻では前になる。
 // 順序が結果に効くもの (叩く相手・JPOSSCROLL・ゴーゴー・歌詞) は、重ねた譜面だけ時刻の順にする (Before・JposNotes・EventNotes・LyricNotes)。
-// 太鼓さん大次郎の再現でも、段の中に同じ時間のまとまりを重ねて書けるので、叩く相手だけは時刻の順にする (Before)。
+// 太鼓さん大次郎の再現でも、段の中に同じ時間のまとまりを重ねて書けるので、叩く相手とゴーゴーの炎は時刻の順にする (Before・GogoNotes)。
 //
 // 時刻 (AbsTime) は読み込み後に変わらない。分岐 (IsBranch) は分岐が決まったとき (BranchDirector) に変わるので、
 // 分岐ごとの一覧は ChartData::BranchRevision が変わったら作り直す。
@@ -30,7 +30,6 @@ public:
 		};
 		std::vector<Entry> entries;
 		std::vector<int> prefixMaxNote; // 先頭から i 番目までのノーツ番号の最大 (= 配列でいちばん後ろのもの。分岐ごとの一覧では、重ねたノーツは数えない)
-		std::vector<int> prefixMaxElement; // 同じものを、音符か消していない小節線 (ChartData::DaijiroElements) だけで見たもの (太鼓さん大次郎の再現の、分岐ごとの一覧だけ)
 
 		size_t Size() const { return entries.size(); }
 		double TimeAt(size_t i) const { return entries[i].time; }
@@ -43,8 +42,6 @@ public:
 		std::pair<size_t, size_t> Range(double from, double to) const;
 		// 先頭 count 個のうち、配列でいちばん後ろのノーツ番号 (無ければ -1)
 		int LastNoteIn(size_t count) const { return count == 0 ? -1 : prefixMaxNote[count - 1]; }
-		// 同じものを、音符か消していない小節線だけで見る (太鼓さん大次郎の再現でなければ -1)
-		int LastElementIn(size_t count) const { return count == 0 || prefixMaxElement.empty() ? -1 : prefixMaxElement[count - 1]; }
 
 		void Clear();
 		void Add(double time, int note);
@@ -121,10 +118,14 @@ public:
 	int GradationSlotOf(int note) const { return note >= 0 && note < (int)gradationSlotOf_.size() ? gradationSlotOf_[note] : -1; }
 	const std::vector<int>& EventNotes() const { return eventNotes_; }      // ゴーゴー・LEVELHOLD
 	const TimeList& LyricNotes() const { return lyricNotes_; }              // 歌詞が変わるノーツ (重ねた譜面だけ。時刻の順)
+	// 太鼓さん大次郎の再現: 過ぎるとゴーゴーの炎が切り替わるノーツ (時刻の順。最後に過ぎたものの TJANoteData::DaijiroGogo が、炎の状態になる)。
+	// どの段が叩けるかで変わるので、分岐ごとの一覧と一緒に作り直す
+	const TimeList& GogoNotes() const { return gogoNotes_; }
 
 private:
 	template<class Note> void BuildFrom(const std::vector<Note>& notes, const ChartData& chart);
 	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, const ChartData& chart);
+	void BuildGogoNotes(const ChartData& chart);
 	void BuildOverlayNotes(const std::vector<TMGNoteData>& notes, BranchType now);
 	template<class Note> void BuildFlow(const std::vector<Note>& notes, const ChartData& chart);
 	bool Matches(const ChartData& chart) const;
@@ -156,6 +157,7 @@ private:
 	std::vector<FlowRun> flow_;
 	std::vector<FlowLane> lanes_;
 	TimeList lyricNotes_;
+	TimeList gogoNotes_;
 };
 
 } // namespace tmg

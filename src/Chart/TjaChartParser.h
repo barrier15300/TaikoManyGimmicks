@@ -188,7 +188,6 @@ private:
 	// 1 文字分 (空の小節なら 1 小節分) 進める
 	void AdvanceDaijiroTime(bool newMeasure, bool emptyBar);
 	int daijiroNumber_ = 0;         // 次の要素の番号
-	int daijiroRange_ = -1;         // 今の範囲 (ChartData::DaijiroRanges の添字。切れていれば -1)
 	bool daijiroBarlineOn_ = false; // 今のまとまりで #BARLINEON を書いたか
 	bool daijiroCommand_ = false;   // 知らない命令の数字を音符として読んでいるか
 	bool scrollWritten_ = false;    // #SCROLL を書いてあったか
@@ -201,9 +200,8 @@ private:
 	void ReadDaijiroCommand(const ChartSource& source, int lineIndex, int endLine);
 	// 置いたノーツの要素 (小節線・音符) に番号を付け、範囲に入れる
 	void RecordDaijiroElements(const ChartParseCommon::OpenRolls::Result& roll);
+	// 要素を範囲と番号の順に並べて、同じもの (重なりの組) でまとめる
 	void BuildDaijiroGroups();
-	// #SCROLL の無い譜面の小節線を、時刻の順に並べる (ChartData::DaijiroBarlineNotes)
-	void ListDaijiroBarlines();
 
 	void LinkSuddenRollEnds();
 	// ノーツごとの、かたまりの頭からの時間の 1ms 未満 (切り捨てて早める分。添字は TJANoteDatas と同じ。QuantizeJiroTimes で使う)

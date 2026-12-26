@@ -25,7 +25,7 @@ public:
 	//   今の BPM・HiSpeed・歌詞 (どれも位置か表示にだけ効く) もこの時刻で決める。逆走式ダミーのように BPM が極端だと、
 	//   1ms の違いで位置が何小節分も変わるので、位置を求める時刻と食い違うとフレームによって表示が崩れる。
 	//   LEVELHOLD・ゴーゴー (成績・分岐に効く)、JPOSSCROLL、GRADATION (JUDGEDELAY を動かしうる) は旧実装どおり
-	//   ゲーム処理の時刻で決める。録画の書き出しでは 2 つの時刻は同じ
+	//   ゲーム処理の時刻で決める。録画の書き出しでは、2 つの時刻の差は設定 JudgeOffset の分だけ
 	//
 	// 譜面制作モードの停止中は、一度きりで進む状態 (SUDDEN・JPOSSCROLL・NOTESPAWN・ゴーゴー・LEVELHOLD、今の BPM・HiSpeed・歌詞) を
 	// 毎回読み込んだときの値に戻してから、表示している時刻まで進め直す (カーソルを戻せば元に戻る。RestoreForEdit)。
@@ -123,6 +123,7 @@ private:
 	bool gogoWasOn_ = false;
 	double gogoStart_ = 0;
 	double drawTime_ = 0; // UpdateTja/UpdateTmg に渡された描画の時刻
+	double stoppedAt_ = std::numeric_limits<double>::quiet_NaN(); // 譜面制作モードで停止している時刻。動き出したら忘れる (大次郎の炎)
 
 	// UpdateBmScroll: 時刻順の一覧 (NoteIndex::All) のうち処理し終えた数。演奏を始め直したら初めから
 	size_t bmCursor_ = 0;

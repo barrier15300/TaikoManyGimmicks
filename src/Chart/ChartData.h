@@ -51,11 +51,9 @@ public:
 	// EnvironmentMode = Taikodaijiro (決まりは DaijiroEnvironment)
 	std::vector<DaijiroElement> DaijiroElements; // 描くもの (重なりの組ごとにまとめて、組の中は書かれた順)
 	std::vector<int> DaijiroGroups;              // 組ごとの、DaijiroElements の始まり (最後に、全体の数)
-	std::vector<DaijiroRange> DaijiroRanges;     // 見えるかがまとめて決まる範囲 (書かれた順。TJANoteData::DaijiroRange)
-	// #SCROLL を 1 つも書いていない譜面の、消していない小節線のあるノーツ (DaijiroTime の順、同じなら書かれた順。#SCROLL があれば空。途中出現に使う)
-	std::vector<int> DaijiroBarlineNotes;
+	std::vector<DaijiroRange> DaijiroRanges;     // 同じ分岐記号 (か、分岐の外) の要素が続くところ (書かれた順。TJANoteData::DaijiroRange)
+	bool DaijiroNoScroll = false;                // #SCROLL を 1 つも書いていないか (途中出現が起きる)
 	DaijiroLaneState DaijiroLane;                // 段の切り替えの、演奏中の状態
-	int DaijiroShownRevision = 0;                // 見える範囲が変わるたびに増える (DaijiroSprites が、途中出現の時刻を作り直す)
 	DaijiroScoring DaijiroScore;                 // 点数
 	// 太鼓さん大次郎の再現で演奏しているか (.tja だけ)
 	bool Daijiro() const { return Environment == GameEnvironment::Taikodaijiro && TJAChartFlag; }
@@ -146,6 +144,11 @@ public:
 	// 段の中に書かれたノーツで、その段が今の段か
 	template<class Note>
 	bool OnOwnLane(const Note& note) const { return note.BranchBlock >= 0 && LaneOf(note) == NowBranchFlag; }
+	// index 番目の連打・風船・くす玉の終点 (.tja。無ければ nullptr)
+	const TJANoteData* RollEndOf(int index) const {
+		const size_t end = TJANoteDatas[(size_t)index].RollEndIndex;
+		return (int)end > index && end < TJANoteDatas.size() ? &TJANoteDatas[end] : nullptr;
+	}
 	// 連打・風船を今叩き始められる段か (OnPlayableBranch に加えて、太鼓さん大次郎の再現では、今の段が自分の段か、分岐の外。
 	// 始まった連打・風船は、段が変わっても続く: NoteProgress::AdvanceNote)
 	template<class Note>
@@ -296,6 +299,10 @@ public:
 			if (note.DaijiroRange >= 0) { return DaijiroRanges[(size_t)note.DaijiroRange].Shows(NowBranchFlag); }
 		}
 		return OnPlayableBranch(note);
+	}
+	// 太鼓さん大次郎の再現: 段の切り替えのアニメーションで、段と一緒に動いている要素か (前から見えていて残るダミーや、分岐の外の要素は動かない)
+	bool MovesWithLane(const TJANoteData& element) const {
+		return NowBranchAnimation != ABranchType::Null && DaijiroRanges[(size_t)element.DaijiroRange].ChangedBy == DaijiroAnimationGroup;
 	}
 
 	// ノーツ型に応じた配列
