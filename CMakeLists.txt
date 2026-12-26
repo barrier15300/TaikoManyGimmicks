@@ -341,6 +341,17 @@ if(TMG_VULKAN_VIDEO)
 	target_compile_definitions(TaikoManyGimmicks PRIVATE TMG_VULKAN_VIDEO=1 VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1)
 endif()
 
+# 部品の試験 (tests/。画面・音・譜面のフォルダを使わない)。-DTMG_TESTS=ON で構成して、tmg_tests をビルドし、ctest で動かす
+option(TMG_TESTS "部品の試験 (tests/) を作る" OFF)
+if(TMG_TESTS)
+	file(GLOB TMG_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h")
+	add_executable(tmg_tests ${TMG_TEST_SOURCES})
+	tmg_use_common(tmg_tests)
+	target_link_libraries(tmg_tests PRIVATE tmg_editor tmg_chart)
+	enable_testing()
+	add_test(NAME tmg_tests COMMAND tmg_tests)
+endif()
+
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
 	${TMG_THIRDPARTY_SOURCES} ${TMG_UTIL_SOURCES} ${TMG_SDL_SOURCES} ${TMG_GUI_SOURCES} ${TMG_CORE_SOURCES} ${TMG_CHART_SOURCES} ${TMG_EDITOR_LIB_SOURCES} ${GAME_SOURCES})
 

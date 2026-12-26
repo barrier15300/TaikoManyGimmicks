@@ -2,6 +2,7 @@
 // 斜めの線と丸の縁は、外側 1 px を薄くしてなめらかにする (描画先のマルチサンプルだけでは、細い線の段が残る)
 #include "Gui/GuiInternal.h"
 #include "Sdl/Graphics.h"
+#include "Util/TextLines.h"
 
 #include <algorithm>
 #include <array>
@@ -246,15 +247,13 @@ void DrawList::Text(Vec2 at, ColorA color, std::string_view text) {
 	const Rml::FontFaceHandle font = state_.CurrentFont();
 	const float size = state_.CurrentSize();
 	if (Invisible(color) || font == 0) { return; }
-	for (std::size_t start = 0; start <= text.size();) {
-		const std::size_t end = (std::min)(text.find('\n', start), text.size());
+	for (const std::string_view line : TextLines(text)) {
 		if (!Hidden({ at.x, at.y - size }, { FLT_MAX, at.y + size * 2 })) {
-			sdl::RmlFonts().PlaceGlyphs(font, text.substr(start, end - start), at.x, at.y,
+			sdl::RmlFonts().PlaceGlyphs(font, line, at.x, at.y,
 				[&](const std::shared_ptr<sdl::GpuImage>& page, float x, float y, float w, float h, float u0, float v0, float u1, float v1) {
 					if (!Hidden({ x, y }, { x + w, y + h })) { ImageQuad(page, { x, y }, { x + w, y + h }, u0, v0, u1, v1, color); }
 				});
 		}
-		start = end + 1;
 		at.y += size;
 	}
 }

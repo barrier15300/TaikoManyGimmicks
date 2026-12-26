@@ -35,7 +35,12 @@ void NoteInspector::ConsiderNote(int index, double screenX, double screenY, doub
 	}
 }
 
-void NoteInspector::Draw(const TMGNoteData& note, const Skin& skin) {
+void NoteInspector::Draw(int index, const ChartData& chart, NoteTimeline& timeline, const Skin& skin) {
+	const TMGNoteData& note = chart.TMGNoteDatas[(size_t)index];
+	const TMGNoteParams params = timeline.ParamsOf(index);
+	const NoteMotion motion = timeline.MotionOf(index);
+	const JposState jpos = timeline.JposOf(index);
+	const NoteState& state = chart.NoteStates[(size_t)index];
 	constexpr int kVisibleLines = 16;
 	const int lineHeight = gfx::ConsoleLineHeight();
 
@@ -63,62 +68,62 @@ void NoteInspector::Draw(const TMGNoteData& note, const Skin& skin) {
 
 	print("AbsTime        : ", note.AbsTime);
 	print("RelaTime       : ", note.RelaTime);
-	print("BMTime         : ", note.BMTime);
-	print("BMDistance     : ", note.BMDistance);
+	print("BMTime         : ", motion.anchorTime);
+	print("BMDistance     : ", motion.distance);
 	print("DelayTime      : ", note.DelayTime);
 
-	print("Scroll         : ", note.Scroll);
-	print("Scrolli        : ", note.Scrolli);
+	print("Scroll         : ", params.Scroll);
+	print("Scrolli        : ", params.Scrolli);
 
-	print("ScrollRadius   : ", note.ScrollRadius);
-	print("ScrollDivValue : ", note.ScrollDivValue);
-	print("ScrollTheta    : ", note.ScrollTheta);
+	print("ScrollRadius   : ", params.ScrollRadius);
+	print("ScrollDivValue : ", params.ScrollDivValue);
+	print("ScrollTheta    : ", params.ScrollTheta);
 
 	print("HiSpeed        : ", note.HiSpeed);
 
 	print("BPM            : ", note.BPM);
-	print("BMFlag         : ", (int)note.BMFlag);
+	print("BMFlag         : ", (int)motion.passed);
 	print("Beat           : ", note.Beat);
 
-	print("IsBranch       : ", (int)note.IsBranch);
+	print("IsBranch       : ", (int)state.branch);
 	print("BranchStart    : ", (int)note.BranchStart);
 	print("Section        : ", (int)note.Section);
 	print("LevelHold      : ", (int)note.LevelHold);
 
-	print("SuddenFlag     : ", note.SuddenFlag);
+	print("SuddenFlag     : ", motion.sudden);
 	print("SuddenSpawnSec  : ", note.SuddenSpawnSec);
 	print("SuddenMotionSec : ", note.SuddenMotionSec);
 
-	print("JPOSFlag       : ", note.JPOSFlag);
+	print("JPOSFlag       : ", jpos.flag);
 	print("JPOSMotionSec   : ", note.JPOSMotionSec);
-	print("JPOSMotionPx_x : ", note.JPOSMotionPx_x);
-	print("JPOSMotionPx_y : ", note.JPOSMotionPx_y);
-	print("JPOSAddPx_x    : ", note.JPOSAddPx_x);
-	print("JPOSAddPx_y    : ", note.JPOSAddPx_y);
+	print("JPOSMotionPx_x : ", jpos.motionX);
+	print("JPOSMotionPx_y : ", jpos.motionY);
+	print("JPOSAddPx_x    : ", jpos.addX);
+	print("JPOSAddPx_y    : ", jpos.addY);
 
-	print("JudgeDelaySec   : ", note.JudgeDelaySec);
-	print("JudgeDelayX    : ", note.JudgeDelayX);
-	print("JudgeDelayY    : ", note.JudgeDelayY);
+	print("JudgeDelaySec   : ", params.JudgeDelaySec);
+	print("JudgeDelayX    : ", params.JudgeDelayX);
+	print("JudgeDelayY    : ", params.JudgeDelayY);
 
-	print("ColorR         : ", note.ColorR);
-	print("ColorG         : ", note.ColorG);
-	print("ColorB         : ", note.ColorB);
-	print("Alpha          : ", note.Alpha);
+	print("ColorR         : ", params.ColorR);
+	print("ColorG         : ", params.ColorG);
+	print("ColorB         : ", params.ColorB);
+	print("Alpha          : ", params.Alpha);
 
-	print("Size           : ", note.Size);
+	print("Size           : ", params.Size);
 
-	print("Angle          : ", note.Angle);
+	print("Angle          : ", params.Angle);
 
 	print("Barline        : ", (int)note.Barline);
-	print("BarlineSizeW   : ", note.BarlineSizeW);
-	print("BarlineSizeH   : ", note.BarlineSizeH);
+	print("BarlineSizeW   : ", params.BarlineSizeW);
+	print("BarlineSizeH   : ", params.BarlineSizeH);
 
 	print("GOGOFlag       : ", (int)note.GOGOFlag);
 
 	print("DummyFlag      : ", (int)note.DummyFlag);
-	print("HitFlag        : ", (int)note.HitFlag);
-	print("DisplayFlag    : ", (int)note.DisplayFlag);
-	print("Type           : ", note.Type);
+	print("HitFlag        : ", (int)state.hit);
+	print("DisplayFlag    : ", (int)timeline.Displayed(index));
+	print("Type           : ", state.gone ? '0' : note.Type);
 
 	lineCount_ = line;
 }

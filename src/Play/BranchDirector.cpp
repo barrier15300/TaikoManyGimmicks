@@ -9,7 +9,7 @@ void BranchDirector::Update() {
 		daijiro_.Update();
 		return;
 	}
-	cd.ForEachNoteList([&]<class Note>(std::vector<Note>&) { UpdateFor<Note>(); });
+	cd.ForEachNoteList([&]<class Note>(const std::vector<Note>&) { UpdateFor<Note>(); });
 }
 
 std::optional<double> BranchDirector::NextStop(double now) {
@@ -17,10 +17,10 @@ std::optional<double> BranchDirector::NextStop(double now) {
 	if (cd.Daijiro()) { return daijiro_.NextStop(now); }
 	if (cd.NowBranchFlag == BranchType::Null || cd.LevelHold) { return std::nullopt; }
 	std::optional<double> stop;
-	for (const BranchData& branch : cd.BranchDatas) {
+	for (size_t group = 0; group < cd.BranchDatas.size(); ++group) {
 		// (演奏は時刻 0 から始まる。それより前のものは時刻 0 でまとめて、書かれた順に決める)
-		const double time = (std::max)(branch.AbsTime, 0.0);
-		if (branch.Start && time < stop.value_or(now)) { stop = time; }
+		const double time = (std::max)(cd.BranchDatas[group].AbsTime, 0.0);
+		if (!cd.BranchStates[group].decided && time < stop.value_or(now)) { stop = time; }
 	}
 	return stop;
 }
@@ -33,7 +33,7 @@ bool BranchDirector::HoldPassed(double time) const {
 	const std::vector<int>& events = session_.index.EventNotes();
 	return std::any_of(events.begin(), events.end(), [&](int i) {
 		const Note& note = notes[(size_t)i];
-		return note.LevelHold && note.AbsTime < time && cd.OnPlayableBranch(note);
+		return note.LevelHold && note.AbsTime < time && cd.OnPlayableBranch(i);
 	});
 }
 
@@ -43,8 +43,9 @@ void BranchDirector::UpdateFor() {
 	if (cd.NowBranchFlag == BranchType::Null || cd.LevelHold) { return; }
 
 	for (size_t group = 0; group < cd.BranchDatas.size(); ++group) {
-		BranchData& branch = cd.BranchDatas[group];
-		if (!(branch.AbsTime < cd.NowTime && branch.Start)) { continue; }
+		const BranchData& branch = cd.BranchDatas[group];
+		BranchState& state = cd.BranchStates[group];
+		if (!(branch.AbsTime < cd.NowTime && !state.decided)) { continue; }
 		if (HoldPassed<Note>(branch.AbsTime)) {
 			cd.LevelHold = true;
 			return;
@@ -63,8 +64,8 @@ void BranchDirector::UpdateFor() {
 
 		// 分岐の開始より前のノーツは、今の (直前の) 分岐で確定させる
 		SettleNotesBefore<Note>((int)group);
-		branch.Chosen = next.value_or(cd.NowBranchFlag);
-		++cd.BranchRevision; // ノーツの IsBranch が書き換わった
+		state.chosen = next.value_or(cd.NowBranchFlag);
+		++cd.BranchRevision; // ノーツの NoteState::branch が書き換わった
 
 		// 段の切り替えのアニメーション
 		if (next) {
@@ -72,7 +73,7 @@ void BranchDirector::UpdateFor() {
 			cd.NowBranchFlag = *next;
 		}
 
-		branch.Start = false;
+		state.decided = true;
 		session_.anim[Anim::Branch] = cd.NowTime; // (この #BRANCHSTART で区切った時刻。NextStop)
 	}
 }
@@ -85,12 +86,12 @@ void BranchDirector::SkipBefore(double time) {
 		return;
 	}
 	for (size_t group = 0; group < cd.BranchDatas.size(); ++group) {
-		BranchData& branch = cd.BranchDatas[group];
-		if (!(branch.AbsTime < time && branch.Start)) { continue; }
-		cd.ForEachNoteList([&]<class Note>(std::vector<Note>&) { SettleNotesBefore<Note>((int)group); });
-		branch.Chosen = cd.NowBranchFlag;
+		BranchState& state = cd.BranchStates[group];
+		if (!(cd.BranchDatas[group].AbsTime < time && !state.decided)) { continue; }
+		cd.ForEachNoteList([&]<class Note>(const std::vector<Note>&) { SettleNotesBefore<Note>((int)group); });
+		state.chosen = cd.NowBranchFlag;
 		++cd.BranchRevision;
-		branch.Start = false;
+		state.decided = true;
 	}
 }
 
@@ -101,18 +102,20 @@ void BranchDirector::SettleNotesBefore(int group) {
 	const double startTime = cd.BranchDatas[(size_t)group].StartTime;
 	// 前の分岐の段の終わりに置いた、命令だけの空白の音符 (パーサーの EnterBranch)。段の終わりの時刻は、この分岐の始まりの時刻と同じ
 	constexpr double kSameTime = 1e-6; // (秒。段ごとに足した時刻の丸めの分)
-	const auto closesEarlierBranch = [&](const Note& note) {
+	const auto closesEarlierBranch = [&](const Note& note, const NoteState& state) {
 		const int own = cd.BranchGroupOf(note);
-		return own >= 0 && own < group && note.Type == '0' && !note.Barline && note.AbsTime <= startTime + kSameTime;
+		return own >= 0 && own < group && (note.Type == '0' || state.gone) && !note.Barline && note.AbsTime <= startTime + kSameTime;
 	};
-	for (auto& note : cd.Notes<Note>()) {
-		if (note.AbsTime >= startTime && !closesEarlierBranch(note)) { continue; }
-		if (!cd.OnPlayableBranch(note)) {
-			note.HitFlag = true;
-			note.IsBranch = BranchType::NotDisplay;
+	const auto& notes = cd.Notes<Note>();
+	for (size_t i = 0; i < notes.size(); ++i) {
+		NoteState& state = cd.NoteStates[i];
+		if (notes[i].AbsTime >= startTime && !closesEarlierBranch(notes[i], state)) { continue; }
+		if (!cd.OnPlayableBranch((int)i)) {
+			state.hit = true;
+			state.branch = BranchType::NotDisplay;
 		}
-		else if (note.IsBranch == cd.NowBranchFlag) {
-			note.IsBranch = BranchType::Null;
+		else {
+			state.branch = BranchType::Null;
 		}
 	}
 }

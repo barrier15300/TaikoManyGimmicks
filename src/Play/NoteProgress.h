@@ -10,7 +10,7 @@ class PlaySession;
 // 時間経過によるノーツ状態の更新 (旧 ChartSubProc と PlayingProcess 内の BMSCROLL 処理)
 //   - 判定幅を過ぎたノーツを「不可」にする
 //   - 連打・風船の有効/終了を切り替え、有効数を数える
-//   - (TJA の BMSCROLL/HBSCROLL) BPM 変化の見え方を切り替える
+// (音符の状態は ChartData::NoteStates。読み終えた音符は書き換えない)
 //
 // 演奏中は全ノーツを毎ティック見るのをやめ、「このティックで状態が変わりうるノーツ」だけを処理する
 // (NoteIndex の時刻順の一覧で、前のティックから今までに時刻を過ぎたもの・判定幅を過ぎたもの + 連打・風船すべて)。
@@ -24,9 +24,7 @@ public:
 
 	// editMode: 譜面制作モードで停止中か
 	//   停止中は判定 (見逃しの不可など) を行わず、ノーツの状態を毎回はじめから決め直す (カーソルを戻せば元に戻る):
-	//     - 判定済みかどうか: カーソルの小節 (cursorTime) より前のノーツは判定済み、以降は未判定
-	//     - BMSCROLL/HBSCROLL の見え方: 表示している時刻 (chart.NowTime) まで通過したものとして作り直す。
-	//       表示時刻ちょうどのノーツも通過済みにする (小節の頭の BPM 変化が、その小節を表示した時点で効くように)
+	//   カーソルの小節 (cursorTime) より前のノーツは判定済み、以降は未判定
 	// 演奏中は、同じ時刻でもう 1 度呼んでもよい (段が変わった後に、連打・風船の始まりを決め直す。PlayLogic::Step)
 	void Update(bool editMode, double cursorTime = 0);
 
@@ -38,22 +36,16 @@ public:
 	void UpdateRates();
 
 private:
-	template<class Note> void UpdatePlay(std::vector<Note>& notes, int& activeRolls, int& activeBalloons);
-	// 1 ノーツ分 (旧実装のループの中身)
-	template<class Note> void AdvanceNote(Note& note, int& activeRolls, int& activeBalloons);
+	template<class Note> void UpdatePlay(const std::vector<Note>& notes, int& activeRolls, int& activeBalloons);
+	// 1 ノーツ分 (旧実装のループの中身)。index: ノーツの番号
+	template<class Note> void AdvanceNote(int index, int& activeRolls, int& activeBalloons);
 	// 始まりを過ぎた連打・風船が、もう終わったか
-	template<class Note> bool RollEnded(const Note& roll) const;
+	template<class Note> bool RollEnded(int index) const;
 	// この時刻より前の、まだ叩いていない音符を見逃しにする: 今の時刻 - 不可の幅。
 	// オートの間は、オートを始めた時刻 - 不可の幅 のまま (その後の音符は、どれだけ遅れてもオートが叩く)。太鼓さん大次郎の再現では、オートも遅れた音符は
 	// 叩かない (AutoPlayer::TooLate) ので、いつも今の時刻で決める
 	double MissLine() const;
-	template<class Note> void ApplyEditBoundary(std::vector<Note>& notes, double cursorTime, double displayTime);
-
-	// TJA の BMSCROLL/HBSCROLL: 通過した BPMCHANGE が負 BPM (逆走) へ切り替わる区間かを判定し BpmSpawnFlag を付ける
-	// (演奏中は NoteTimeline::UpdateBpmSpawn が描画の時刻で行う。ここは譜面制作モードで停止中のときだけ)
-	// 譜面制作モード: BpmchangeFlag は下ろさず、displayTime までに通過した BPMCHANGE をはじめから処理し直す
-	void RebuildBpmSpawnForEdit(double displayTime);
-	void RebuildLaneBpmSpawn(const NoteIndex::FlowLane& lane, double displayTime);
+	template<class Note> void ApplyEditBoundary(const std::vector<Note>& notes, double cursorTime);
 
 	PlaySession& session_;
 	const GameConfig& config_;
@@ -69,14 +61,6 @@ private:
 	double now_ = 0;                 // このティックの現在時刻
 	double lastNow_ = 0;             // 前のティックの現在時刻 (最初のティックでは、始めた時刻。太鼓さん大次郎の連打・風船)
 	std::vector<int> events_;     // このティックに処理するノーツ (使い回す)
-
-	// RebuildBpmSpawnForEdit の作業用 (毎ティック使うので、確保した領域を使い回す)
-	struct SpawnRewrite {
-		int from = 0;         // この変化点 (j) から後ろを書き換える
-		bool reverse = false; // j が逆走 (BPM * 拍子 < 0) か
-	};
-	std::vector<int> bpmChanges_;
-	std::vector<SpawnRewrite> spawnRewrites_;
 };
 
 } // namespace tmg

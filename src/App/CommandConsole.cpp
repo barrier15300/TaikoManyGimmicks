@@ -9,6 +9,7 @@
 #include "Util/Text.h"
 #include "Chart/ChartTemplate.h"
 #include "Util/FileIo.h"
+#include "Util/TextLines.h"
 
 namespace tmg {
 
@@ -724,16 +725,13 @@ void CommandConsole::ShowMessage(std::string message) {
 
 std::vector<std::string> CommandConsole::MessageLines(int width) const {
 	std::vector<std::string> lines;
-	size_t start = 0;
-	while (start <= message_.size()) {
-		const size_t end = message_.find('\n', start);
-		const std::string line = message_.substr(start, end == std::string::npos ? std::string::npos : end - start);
+	for (const std::string_view line : TextLines(message_)) {
 		// (画面の幅を超える行は、文字の切れ目で折り返す。続きの行は少し字下げする)
 		std::string current;
 		for (size_t k = 0; k < line.size();) {
 			size_t next = k + 1;
 			while (next < line.size() && ((unsigned char)line[next] & 0xC0) == 0x80) { ++next; } // (UTF-8 の 1 文字)
-			const std::string piece = line.substr(k, next - k);
+			const std::string piece(line.substr(k, next - k));
 			if (!current.empty() && gfx::ConsoleStringWidth(current + piece) > width) {
 				lines.push_back(current);
 				current = "  ";
@@ -742,8 +740,6 @@ std::vector<std::string> CommandConsole::MessageLines(int width) const {
 			k = next;
 		}
 		lines.push_back(current);
-		if (end == std::string::npos) { break; }
-		start = end + 1;
 	}
 	return lines;
 }

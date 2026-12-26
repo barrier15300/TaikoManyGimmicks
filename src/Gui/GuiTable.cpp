@@ -65,7 +65,7 @@ bool Gui::BeginTabBar(std::string_view id, int flags) {
 	if (bar.reveal) {
 		bar.reveal = false;
 		for (const TabBar::Tab& tab : bar.tabs) {
-			if (tab.id == bar.selected) { bar.scroll = std::clamp(bar.scroll, tab.x + tab.width - room, tab.x); }
+			if (tab.id == bar.selected) { bar.scroll = std::clamp(bar.scroll, (std::min)(tab.x + tab.width - room, tab.x), tab.x); }
 		}
 	}
 	bar.scroll = std::floor(std::clamp(bar.scroll, 0.f, scrollMax));

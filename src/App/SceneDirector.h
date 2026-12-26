@@ -35,7 +35,7 @@ private:
 	void HandleShortcutKeys();   // ショートカットキー (既定は 1～4 キーの設定切り替え、F1 の曲リスト再読み込みなど)
 	bool IsExporting() const;    // 録画の書き出し中 (読み込みから書き出しの終わりまで) か
 	void HandleDroppedFile();    // 譜面ファイルのドラッグ&ドロップ (と OpenOnStart)
-	void OpenChartFile(const std::string& path);
+	void OpenChartFile(const std::string& path, int course = 3);
 	void ReloadSongs();
 	// その画面にいるときに、曲の一覧を読み直してよいか (読み込み中・演奏中・設定画面では読み直さない)
 	static bool SongsReloadAllowedIn(SceneId scene);
@@ -45,6 +45,7 @@ private:
 	void PollUpdater();
 	// 再起動を頼まれていれば、設定を保存して終える (起動し直すのは Application::Shutdown。演奏中・読み込み中・書き出し中は待つ)
 	void PollRestart();
+	void PrepareRestart(); // 終わった後に起動し直すようにする (今の設定を保存してから。保存できなくても起動し直す)
 	// 画面の下の知らせを押した (action: PostNotice に渡したもの)
 	void RunNoticeAction(const std::string& action);
 	// 知らせの action

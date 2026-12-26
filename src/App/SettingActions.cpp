@@ -7,11 +7,11 @@ namespace tmg {
 
 namespace {
 
-// 音の出力を、今の設定 (AudioDriver・AudioBufferFrames) で開き直す。知らせる文を返す
+// 音の出力を、今の設定 (AudioDriver・AudioBufferFrames・LowLatencyAudio) で開き直す。知らせる文を返す
 std::string ReopenAudio(GameContext& ctx) {
 	const GameConfig& config = ctx.config;
 	const bool wasAvailable = audio::Available();
-	if (!sys::ReopenAudio(config.AudioDriver, config.AudioBufferFrames)) { return ctx.lang.Tr("音の出力を開けませんでした (音は出ません)"); }
+	if (!sys::ReopenAudio(config.AudioDriver, config.AudioBufferFrames, config.LowLatencyAudio)) { return ctx.lang.Tr("音の出力を開けませんでした (音は出ません)"); }
 	// (開けていなかった間に読んだ効果音・スキンの音は無効なので、スキンを読み直す)
 	if (!wasAvailable) { ctx.skinReloadRequested = true; }
 	const std::string driver = sys::CurrentAudioDriver();
@@ -70,6 +70,9 @@ std::string SettingActions::Apply(GameContext& ctx, const SettingInfo& info) {
 		// (呼ぶ側が間隔を決めるかを先に: 表示の方式は両方で決まるので、SetVSync で選び直すときに今の値を使うように)
 		sys::SetCallerPaces(config.UsesFastInputPacing());
 		sys::SetVSync(config.FlipWaitsVSync());
+		break;
+	case SettingEffect::PressTime:
+		input::SetPrecisePressTime(config.JudgeByPressTime);
 		break;
 	case SettingEffect::WindowSize:
 		sys::SetWindowSize(config.WindowSizeWidth, config.WindowSizeHeight);

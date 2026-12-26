@@ -123,21 +123,20 @@ public:
 	static bool IsRollStart(char type) { return type == '5' || type == '6' || type == '7' || type == '9'; }
 
 	// 1 つの譜面 (TJA か TMG) の音符を時間軸に描く (連打・風船は終わりまでの帯も。ほかの分岐とダミーは薄く)。
-	// 時刻の遅い音符から描く (重なったときは、前の音符が手前。ゲームの画面と同じ)
-	template<class Note>
-	static void Notes(const std::vector<Note>& notes, const TimeAxisView& view) {
+	// 時刻の遅い音符から描く (重なったときは、前の音符が手前。ゲームの画面と同じ)。shown(i): i 番目の音符が、濃く描く分岐のものか
+	template<class Note, class Shown>
+	static void Notes(const std::vector<Note>& notes, const TimeAxisView& view, Shown&& shown) {
 		for (size_t i = notes.size(); i-- > 0;) {
 			const Note& note = notes[i];
 			ColorA color = 0;
 			float radius = 0;
 			if (note.Type == '8' || !NoteLook(note.Type, color, radius)) { continue; }
 			radius *= view.noteScale;
-			const bool onBranch = note.IsBranch == BranchType::Null || note.IsBranch == view.branch;
 			const float x = view.X(note.AbsTime);
 			const float y = view.laneY + (view.noteLanes != nullptr && i < view.noteLanes->size() ? (float)(*view.noteLanes)[i] * view.laneStep : 0.0f);
-			const ColorA alpha = onBranch && !note.DummyFlag ? 255u : 70u;
+			const ColorA alpha = shown(i) && !note.DummyFlag ? 255u : 70u;
 			color = (color & 0x00FFFFFF) | (alpha << 24);
-			if ((note.RollFlag || IsRollStart(note.Type)) && note.RollEndIndex > i && note.RollEndIndex < notes.size()) {
+			if (IsRollStart(note.Type) && note.RollEndIndex > i && note.RollEndIndex < notes.size()) {
 				const float xEnd = view.X(notes[note.RollEndIndex].AbsTime);
 				if (xEnd >= view.left && x <= view.right) {
 					view.draw->Fill(Vec2((std::max)(x, view.left), y - radius * 0.6f),
@@ -149,6 +148,11 @@ public:
 				view.draw->Circle(Vec2(x, y), radius, Rgba(255, 255, 255, alpha / 2));
 			}
 		}
+	}
+	// 書いてある分岐が view.branch のものと、分岐の外のものを濃く描く
+	template<class Note>
+	static void Notes(const std::vector<Note>& notes, const TimeAxisView& view) {
+		Notes(notes, view, [&](size_t i) { return notes[i].IsBranch == BranchType::Null || notes[i].IsBranch == view.branch; });
 	}
 
 private:

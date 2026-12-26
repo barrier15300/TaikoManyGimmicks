@@ -43,7 +43,10 @@ public:
 	void Run() {
 		if (next_ >= actions_.size()) { return; }
 		if (start_ == 0) { start_ = NowNs(); }
-		for (; next_ < actions_.size() && (double)(NowNs() - start_) * 1e-9 >= actions_[next_].at; ++next_) { actions_[next_].run(); }
+		for (; next_ < actions_.size() && (double)(NowNs() - start_) * 1e-9 >= actions_[next_].at; ++next_) {
+			acting_ = actions_[next_].at;
+			actions_[next_].run();
+		}
 	}
 
 	TestInput state;
@@ -56,6 +59,7 @@ private:
 	};
 
 	static constexpr double kPress = 0.06; // 押してから離すまで (秒)
+	static constexpr SDL_KeyboardID kTestKeyboard = 1000; // (0 でない: 時刻の正確なキーボードとして扱う)
 
 	void Add(double at, std::string_view kind, const std::string& value) {
 		constexpr std::string_view prefix = "editor.";
@@ -150,6 +154,9 @@ private:
 			| held(SDL_SCANCODE_LALT, SDL_SCANCODE_RALT, SDL_KMOD_LALT));
 		event.key.key = SDL_GetKeyFromScancode(key, SDL_KMOD_NONE, true);
 		event.key.down = down;
+		// (押した時刻は、書いてある時刻ちょうど。気づくのは、それより後のゲーム処理になる: input::SetPrecisePressTime)
+		event.key.which = kTestKeyboard;
+		event.key.timestamp = SDL_GetTicksNS() - (Uint64)std::max<std::int64_t>(0, NowNs() - start_ - (std::int64_t)(acting_ * 1e9));
 		SDL_SetModState(event.key.mod);
 		SDL_PushEvent(&event);
 	}
@@ -189,6 +196,7 @@ private:
 	std::vector<Action> actions_;
 	std::size_t next_ = 0;
 	std::int64_t start_ = 0;
+	double acting_ = 0; // 今行っている操作の時刻 (秒)
 	std::array<bool, SDL_SCANCODE_COUNT> editorKeys_{}; // エディターのウィンドウで押しているキー
 	float editorX_ = 0, editorY_ = 0;
 };

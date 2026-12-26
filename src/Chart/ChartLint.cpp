@@ -7,7 +7,7 @@
 
 namespace tmg {
 
-std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::string text, const ChartReadOptions& options, const Localization& lang, std::optional<std::vector<Course>>* courses, const std::map<std::string, std::string>* texts) {
+std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::string text, const ChartReadOptions& options, const Localization& lang, std::optional<std::vector<Course>>* courses, const std::map<std::string, std::string>* texts, ChartNotices* notices) {
 	try {
 		const ChartFormat format = ChartFormatOf(Encoding::ToPath(path)).value_or(ChartFormat::Tmg);
 		// (#INCLUDE は、演奏と同じく、パーサーがその行に来たときに読む。取り込むファイルの文も texts から)
@@ -31,10 +31,12 @@ std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::str
 			ChartResult<void> result;
 			if (format == ChartFormat::Tja) {
 				TjaChartParser parser(options, chart, 0);
+				parser.SetNotices(notices);
 				result = parser.Parse(*source, *info, course);
 			}
 			else {
 				TmgChartParser parser(options, chart, 0, lang);
+				parser.SetNotices(notices);
 				result = parser.Parse(*source, *info, course);
 			}
 			if (!result) { return result.Error(); }

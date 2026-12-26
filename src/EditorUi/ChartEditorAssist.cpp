@@ -175,6 +175,7 @@ void ChartEditor::UpdateCompletion(Document& doc) {
 	if (at.context == Context::Command) {
 		key = at.word.substr(1); // ('#' の後)
 		for (const CommandHelp& help : CommandHelp::All()) {
+			if (!tmg && help.tja == nullptr) { continue; } // (.tja では読まない、.tmg だけの命令)
 			CompletionItem item;
 			item.label = help.name;
 			if (tmg) {
@@ -183,7 +184,7 @@ void ChartEditor::UpdateCompletion(Document& doc) {
 			}
 			else {
 				item.insert = std::string(help.name) + (help.noArgument ? "" : " ");
-				item.detail = lang.Tr(help.tja != nullptr ? help.tja : help.tmg);
+				item.detail = lang.Tr(help.tja);
 			}
 			all.push_back(std::move(item));
 		}

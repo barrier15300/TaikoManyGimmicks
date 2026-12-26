@@ -98,23 +98,31 @@ const char* TypeName(char type) {
 	}
 }
 
-// 値を音符に入れる (位置を求めるため。GRADATION で変わる値も、この値にする)
-void Assign(TMGNoteData& note, const NoteTransform& v) {
+// (この画面は譜面の px (エミュレート解像度の px) で描くので、ゲームの画面の px を PlayField::ChartScale で割る)
+std::pair<double, double> InChartPx(const PlayField& field, std::pair<double, double> screen) { return { screen.first / field.ChartScale(), screen.second / field.ChartScale() }; }
+// 今の時刻の、判定枠から見た位置。motion: その音符の様子 (ゲームに出ていない音符なら、既定のまま)
+// 音符の値を v にしたとき (GRADATION で変わる値も、この値にする)
+std::pair<double, double> OffsetsWith(const PlayField& field, const ChartData& cd, TMGNoteData note, const NoteMotion& motion, const NoteTransform& v) {
 	note.ScrollPolarFlag = false;
 	note.Scroll = v.scrollX;
 	note.Scrolli = v.scrollY;
 	note.JudgeDelayX = v.hitX;
 	note.JudgeDelayY = v.hitY;
 	note.JudgeDelaySec = v.delaySec;
+	return InChartPx(field, field.NoteOffsets(note, note, motion, cd, cd.NowTime));
 }
-void Assign(TJANoteData& note, const NoteTransform& v) {
+std::pair<double, double> OffsetsWith(const PlayField& field, const ChartData& cd, TJANoteData note, const NoteMotion& motion, const NoteTransform& v) {
+	note.JiroLaneScroll = -1; // (段で変わる #SCROLL ではなく、v の値で流す)
 	note.Scroll = v.scrollX;
 	note.Scrolli = v.scrollY;
+	return InChartPx(field, field.NoteOffsets(note, motion, cd, cd.NowTime));
 }
-// (この画面は譜面の px (エミュレート解像度の px) で描くので、ゲームの画面の px を PlayField::ChartScale で割る)
-std::pair<double, double> InChartPx(const PlayField& field, std::pair<double, double> screen) { return { screen.first / field.ChartScale(), screen.second / field.ChartScale() }; }
-std::pair<double, double> OffsetsOf(const PlayField& field, const ChartData& cd, const TMGNoteData& note, double now) { return InChartPx(field, field.NoteOffsets(note, cd, now, cd.NowBPM, cd.NowHiSpeed)); }
-std::pair<double, double> OffsetsOf(const PlayField& field, const ChartData& cd, const TJANoteData& note, double now) { return InChartPx(field, field.NoteOffsets(note, cd, now, cd.NowBPM)); }
+// ゲームに出ている音符 cd の live 番目の、今の値のまま
+std::pair<double, double> LiveOffsets(const PlayField& field, const ChartData& cd, NoteTimeline& timeline, int live) {
+	const NoteMotion motion = timeline.MotionOf(live);
+	return InChartPx(field, cd.IsTmg() ? field.NoteOffsets(cd.TMGNoteDatas[(size_t)live], timeline.ParamsOf(live), motion, cd, cd.NowTime)
+		: field.NoteOffsets(cd.TJANoteDatas[(size_t)live], motion, cd, cd.NowTime));
+}
 
 // スクロール 1 のときの速さ (px / 秒)
 double SpeedOf(const PlayField& field, const ChartData& cd, const TMGNoteData& note) {
@@ -465,14 +473,17 @@ void ChartEditor::DrawTransformPanel() {
 			if (live < 0 || live >= (int)notes.size()) { return; }
 			// (GRADATION の区間の中の音符は、キーで変わる値は今の時刻の値)
 			if (ActiveGradation() == nullptr) {
-				const NoteTransform now = NoteTransform::Of(notes, (size_t)live, chart);
+				NoteTransform now;
+				if constexpr (std::is_same_v<std::decay_t<decltype(notes.front())>, TMGNoteData>) {
+					const TMGNoteParams params = primary->live >= 0 ? ctx_.timeline.ParamsOf(live) : TMGNoteParams(notes[(size_t)live]);
+					now = NoteTransform::Of(notes, (size_t)live, chart, &params);
+				}
+				else { now = NoteTransform::Of(notes, (size_t)live, chart); }
 				for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 					if (primary->locked[(size_t)g]) { c.value.Copy((Group)g, now); }
 				}
 			}
-			auto copy = notes[(size_t)live];
-			Assign(copy, c.value);
-			const auto [px, py] = OffsetsOf(ctx_.field, cd, copy, cd.NowTime);
+			const auto [px, py] = OffsetsWith(ctx_.field, cd, notes[(size_t)live], primary->live >= 0 ? ctx_.timeline.MotionOf(live) : NoteMotion(), c.value);
 			c.travel = TransformTravel(*primary, c.value);
 			c.hitX = c.originX + (c.tmg ? c.value.hitX : 0);
 			c.hitY = c.originY + (c.tmg ? c.value.hitY : 0);
@@ -566,15 +577,13 @@ double ChartEditor::TransformTravel(const TransformEntry& entry, const NoteTrans
 	chart.ForEachNoteList([&](const auto& notes) {
 		if (live < 0 || live >= (int)notes.size()) { return; }
 		// (スクロール 1 と 0 のときの差)
-		auto copy = notes[(size_t)live];
+		const NoteMotion motion = entry.live >= 0 ? ctx_.timeline.MotionOf(live) : NoteMotion();
 		NoteTransform unit = value;
 		unit.scrollX = 1;
 		unit.scrollY = 0;
-		Assign(copy, unit);
-		const double one = OffsetsOf(ctx_.field, cd, copy, cd.NowTime).first;
+		const double one = OffsetsWith(ctx_.field, cd, notes[(size_t)live], motion, unit).first;
 		unit.scrollX = 0;
-		Assign(copy, unit);
-		travel = one - OffsetsOf(ctx_.field, cd, copy, cd.NowTime).first;
+		travel = one - OffsetsWith(ctx_.field, cd, notes[(size_t)live], motion, unit).first;
 	});
 	return std::isfinite(travel) ? travel : 0;
 }
@@ -828,7 +837,7 @@ bool ChartEditor::PickedCenter(const TransformCanvas& c, double& x, double& y) {
 		for (const TransformKey& key : t.picks) {
 			const auto it = t.draft.entries.find(key);
 			if (it == t.draft.entries.end() || it->second.live < 0 || it->second.live >= (int)notes.size()) { continue; }
-			const auto [px, py] = OffsetsOf(ctx_.field, cd, notes[(size_t)it->second.live], cd.NowTime);
+			const auto [px, py] = LiveOffsets(ctx_.field, cd, ctx_.timeline, it->second.live);
 			if (!std::isfinite(px) || !std::isfinite(py)) { continue; }
 			sumX += px;
 			sumY += py;

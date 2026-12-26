@@ -1,5 +1,6 @@
 // 譜面エディターの画面の部品: ドッキング (パネルを、分割とタブで並べる。タブを持って、ほかの枠や、浮いた枠に移せる)
 #include "Gui/GuiInternal.h"
+#include "Util/TextLines.h"
 
 #include <algorithm>
 #include <charconv>
@@ -77,12 +78,7 @@ std::string WritePlace(const Rect& rect) { return std::format("{},{},{},{}", (in
 // .ini の行ごとに use(見出し, 行) を呼ぶ (見出しの行では、行は空)
 void EachLine(std::string_view text, const std::function<void(std::string_view, std::string_view)>& use) {
 	std::string_view section;
-	for (std::size_t start = 0; start < text.size();) {
-		std::size_t end = text.find('\n', start);
-		if (end == std::string_view::npos) { end = text.size(); }
-		std::string_view line = text.substr(start, end - start);
-		start = end + 1;
-		if (!line.empty() && line.back() == '\r') { line.remove_suffix(1); }
+	for (const std::string_view line : TextLines(text)) {
 		if (line.empty()) { continue; }
 		if (line.front() == '[') {
 			section = line;

@@ -353,9 +353,9 @@ void TextEditor::DrawMargin(int line, float y) {
 		draw.Fill(row.min, row.max, focused_ ? colors_.line : colors_.lineInactive);
 		draw.Frame(row.min, row.max, colors_.lineEdge);
 	}
-	if (const auto error = errors_.find(line); error != errors_.end()) {
-		draw.Fill(row.min, row.max, colors_.error);
-		if (drag_ == Drag::None && ui_.IsWindowHovered() && ui_.IsMouseIn(row)) { ui_.SetTooltip(error->second); }
+	if (const auto mark = marks_.find(line); mark != marks_.end()) {
+		draw.Fill(row.min, row.max, mark->second.error ? colors_.error : colors_.notice);
+		if (drag_ == Drag::None && ui_.IsWindowHovered() && ui_.IsMouseIn(row)) { ui_.SetTooltip(mark->second.text); }
 	}
 	const float right = view_.min.x + textLeft_ - kFoldWidth;
 	const std::string number = std::to_string(line + 1);

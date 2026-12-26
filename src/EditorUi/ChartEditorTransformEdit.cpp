@@ -144,7 +144,7 @@ bool GradationEdit::Moving(Group group) const {
 	// (極座標で 1 周回るものは、キーの向きが同じでも動いている)
 	if (group == Group::Scroll && polar && setting.polarTurns != 0) { return true; }
 	// (書いてあった半径・角度の並びが変わるもの: 半径が 0 を通るなど、キーの向きが同じでも間で動く)
-	if (group == Group::Scroll && polar && fromChart && loadedPolar.Fits(keys.size()) && loadedPolar.Varies()) { return true; }
+	if (group == Group::Scroll && polar && polarSeries.Fits(keys.size()) && polarSeries.Varies()) { return true; }
 	return TransformWriter::Gradable(group) && std::any_of(keys.begin(), keys.end(), [&](const NoteTransform& key) { return !keys.front().Same(group, key); });
 }
 
@@ -556,7 +556,8 @@ void ChartEditor::ReadTransformGradation(const TransformEntry& first) {
 	// (書く形は、この GRADATION に書いてあった形のまま。全体の「書く形」は変えない: 変えると、ほかの GRADATION の形まで変わる)
 	grad.polar = read.polar;
 	grad.polarDiv = read.polarDiv;
-	grad.loadedPolar = read.polarSeries;
+	grad.polarSeries = read.polarSeries;
+	grad.polarKeys = read.keys;
 	t.draft.grads.push_back(std::move(grad));
 	t.activeGrad = (int)t.draft.grads.size() - 1;
 }
@@ -1055,6 +1056,13 @@ bool ChartEditor::TransformHasChanges() const { return transform_.HasChanges(); 
 // 書く
 // ------------------------------------------------------------
 
+TransformWriter ChartEditor::TransformFormat(const GradationEdit& grad) const {
+	TransformWriter writer = TransformFormat(grad.bpm);
+	writer.polar = grad.polar; // (書く形は GRADATION ごと)
+	writer.polarDiv = grad.polarDiv;
+	return writer;
+}
+
 TransformWriter ChartEditor::TransformFormat(double noteBpm) const {
 	const TransformSettings& s = transform_.settings;
 	TransformWriter writer;
@@ -1329,9 +1337,7 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 				!locator.Position(grad.first.barline, grad.first.slot, firstSlot) || !locator.Position(grad.last.barline, grad.last.slot, lastSlot)) {
 				continue;
 			}
-			TransformWriter writer = TransformFormat(grad.bpm);
-			writer.polar = grad.polar; // (書く形は GRADATION ごと)
-			writer.polarDiv = grad.polarDiv;
+			const TransformWriter writer = TransformFormat(grad);
 			// 始めの音符の前で効いている値 (書いてあった GRADATION は取り除くので、その前の音符の値)
 			NoteTransform state = valuesAt(grad.firstNote);
 			NoteTransform::GroupMask forced{}; // (前の値が分からないので、値が変わらなくても書くまとまり)
@@ -1369,9 +1375,7 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 			head.gradation = true;
 			append(head.before, writer.Commands(state, fixed, true, &head.removed, forced));
 			// (書いてあった極座標のものを、同じ分割数で書き直すなら、書いてあった半径と角度に合わせる)
-			const bool samePolar = grad.fromChart && grad.polar && grad.polarDiv == writer.polarDiv;
-			head.block = grad.enabled ? writer.GradationBlock(keys, grad.setting, true, samePolar ? std::span<const NoteTransform>(grad.loadedKeys) : std::span<const NoteTransform>(),
-				samePolar ? &grad.loadedPolar : nullptr) : std::vector<std::string>();
+			head.block = grad.enabled ? writer.GradationBlock(keys, grad.setting, true, grad.polarKeys, &grad.polarSeries) : std::vector<std::string>();
 			// 終わり: 新しい GRADATION・区間を変えたもの・終わりの値を変えたもの・消したもの
 			const bool tailChanged = !grad.fromChart || !grad.enabled || head.block.empty() || grad.last != grad.loadedLast ||
 				(grad.hasEnd && std::any_of(changed.begin(), changed.end(), [](bool value) { return value; }));

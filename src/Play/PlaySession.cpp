@@ -10,9 +10,12 @@ void BranchSections::Build(const ChartData& chart) {
 	starts_.clear();
 	current_ = 0;
 	passed_ = chart.Daijiro();
-	// 旧実装と同じく、分岐に関係なく #SECTION の付いたすべてのノーツが区切りになる
-	chart.ForEachNoteList([&](const auto& notes) { Collect(notes); });
-	std::sort(starts_.begin(), starts_.end());
+	chart.ForEachNoteList([&](const auto& notes) {
+		for (size_t i = 0; i < notes.size(); ++i) {
+			if (notes[i].Section && std::isfinite(notes[i].AbsTime)) { starts_.push_back({ notes[i].AbsTime, i }); }
+		}
+	});
+	std::ranges::stable_sort(starts_, {}, &Start::time);
 }
 
 // 良・可 (score: 足す点)
@@ -36,22 +39,18 @@ void PlaySession::AwardBad(bool countBranch) {
 	chart.SoulProgress -= chart.SoulAddProgress * 2;
 }
 
-template<class Note>
-void BranchSections::Collect(const std::vector<Note>& notes) {
-	for (const auto& note : notes) {
-		if (note.Section && std::isfinite(note.AbsTime)) { starts_.push_back(note.AbsTime); }
-	}
+bool BranchSections::Divides(const ChartData& chart, size_t from, size_t to) const {
+	return std::any_of(starts_.begin() + (std::ptrdiff_t)from, starts_.begin() + (std::ptrdiff_t)to, [&](const Start& start) { return chart.OnPlayableBranch((int)start.note); });
 }
 
 bool BranchSections::Enter(ChartData& chart, double time) {
 	if (passed_ || std::isnan(time)) { return true; } // 時刻の分からない出来事は今の区間に数える
 	// 時刻 <= time の区切りの数 = 出来事の区間 (区切りのノーツと同じ時刻の出来事は新しい区間)
-	const size_t section = (size_t)(std::upper_bound(starts_.begin(), starts_.end(), time) - starts_.begin());
-	if (section < current_) { return false; }
-	if (section > current_) {
-		current_ = section;
-		ResetBranchScore(chart);
-	}
+	const size_t section = (size_t)(std::ranges::upper_bound(starts_, time, {}, &Start::time) - starts_.begin());
+	if (section < current_) { return !Divides(chart, section, current_); }
+	const bool divided = Divides(chart, current_, section);
+	current_ = section;
+	if (divided) { ResetBranchScore(chart); }
 	return true;
 }
 

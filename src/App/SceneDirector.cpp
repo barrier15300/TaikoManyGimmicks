@@ -122,6 +122,8 @@ void SceneDirector::Run() {
 		if (frameLog_) { LogFrame(scheduled, start); }
 	}
 
+	// 再起動を頼まれたまま終わるとき (演奏中・書き出し中に /Restart を打ってから、ウィンドウを閉じたなど) も、起動し直す
+	if (ctx_.restartRequested) { PrepareRestart(); }
 	ctx_.scene.ForceChangeTo(SceneId::End);
 }
 
@@ -181,7 +183,8 @@ void SceneDirector::Proc() {
 		const auto canOpen = [&] { return !ctx_.scene.Is(SceneId::ChartLoad) && !IsExporting(); };
 		if (canOpen()) { HandleDroppedFile(); }
 		std::string path;
-		if (canOpen() && ctx_.editor.TakeLoadRequest(path)) { OpenChartFile(path); }
+		int course = 0;
+		if (canOpen() && ctx_.editor.TakeLoadRequest(path, course)) { OpenChartFile(path, course); }
 	}
 	EnterCurrentScene();
 	// (テスト: TMG_TEST_COMMAND があれば、選曲画面に来たら 1 回だけ実行する)
@@ -297,6 +300,15 @@ void SceneDirector::PollRestart() {
 	sys::Log("restart");
 	ctx_.restartOnExit = true;
 	ctx_.scene.FadeTo(SceneId::End);
+}
+
+void SceneDirector::PrepareRestart() {
+	ctx_.restartRequested = false;
+	ctx_.record.RestoreSettings(ctx_.config); // (書き出し中に終わるなら、演奏データの値にしていた設定を戻してから保存する)
+	std::string notice;
+	if (!SettingActions::Save(ctx_, notice)) { sys::Log("restart: settings not saved: " + notice); }
+	sys::Log("restart");
+	ctx_.restartOnExit = true;
 }
 
 void SceneDirector::RunNoticeAction(const std::string& action) {
@@ -436,9 +448,9 @@ void SceneDirector::HandleDroppedFile() {
 	OpenChartFile(files.front());
 }
 
-// .tja / .tmg なら鬼のコースで読み込む (無ければ最後に書かれたコース。ChartLoader::SelectCourse)
+// .tja / .tmg なら course のコース (ふつうは鬼) で読み込む (無ければ最後に書かれたコース。ChartLoader::SelectCourse)
 // .tmgreplay (演奏データ) なら録画を書き出す (/Record 名前 と同じ)
-void SceneDirector::OpenChartFile(const std::string& path) {
+void SceneDirector::OpenChartFile(const std::string& path, int course) {
 	const std::filesystem::path filePath = Encoding::ToPath(path);
 	if (Replay::IsReplayPath(filePath)) {
 		std::string error;
@@ -455,7 +467,7 @@ void SceneDirector::OpenChartFile(const std::string& path) {
 	if (ChartFormatOf(filePath).has_value()) {
 		ctx_.EndCreateModeAfterEditor(); // (エディターを閉じた後に別の譜面を開いたら、ふつうに演奏する)
 		ctx_.dragFilePath = path;
-		ctx_.selection.course = 3; // Oni
+		ctx_.selection.course = course;
 		ctx_.scene.ChangeTo(SceneId::ChartLoad);
 	}
 	else {

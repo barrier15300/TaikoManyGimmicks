@@ -41,12 +41,20 @@ public:
 
 	// 鳴らす。fromTop: 最初から (鳴っていれば次の声で) / false: 止めた位置から
 	void PlayBack(bool fromTop = true) const;
+	// 止めた位置から、時刻 atSec (秒。sys::NowNs と同じ時計) に鳴り始めるように鳴らす。先の時刻なら、それまで待つ (その間も IsPlaying)。
+	// 過ぎた時刻なら、その分だけ先の位置から鳴らす。(鳴り始める時刻は、PlayBack(false) を atSec に呼んだときと同じになる。ストリーミングの音は、待たない)
+	void PlayBackAt(double atSec) const;
+	// 時刻 atSec に、最初から鳴るように予約する (空いている声を、鳴り始めるときに選ぶ)。音量 volume255 は、この 1 回のもの (SetVolume255 の音量は掛けない)。
+	// 過ぎた時刻なら、すぐに最初から鳴らす。予約の番号を返す (0: 予約できない)
+	std::uint64_t Reserve(double atSec, int volume255) const;
+	// まだ鳴り始めていなければ、予約を取りやめる
+	void CancelReserved(std::uint64_t id) const;
 	// 最初から鳴らす (鳴っていれば次の声で。PlayBack と同じ)。この声だけの音量 volume255 (SetVolume255 の音量に掛ける。同じ曲線)・
 	// 速さの倍率 speed (周波数に掛ける)・繰り返すか loop を決める (スキンの要素が鳴らす音。ストリーミングの音には使えない)
 	void PlayVoice(int volume255, double speed, bool loop) const;
 	// 繰り返し鳴らす。startSeconds の位置から鳴らし、終わったらまたそこへ戻る (曲の長さを超えていれば最初から。ストリーミングでない音は、2 回目からは最初から)
 	void PlayLoop(double startSeconds = 0) const;
-	void Stop() const;
+	void Stop() const; // (予約も取りやめる)
 	bool IsPlaying() const;
 
 	// 音量 0..255 (DxLib の ChangeVolumeSoundMem と同じ曲線)

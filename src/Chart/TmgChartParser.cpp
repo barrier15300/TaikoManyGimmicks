@@ -205,6 +205,9 @@ ChartResult<void> TmgChartParser::Parse(ChartSource& source, const ChartInfo& in
 			if (line.find('#') != std::string::npos) {
 				command = commands_.Find(line);
 				if (command) { (this->*(command->handler))(line); }
+				else if (const std::string_view name = ChartSyntax::LineCommand(line); notices_ != nullptr && name.size() > 1) {
+					notices_->Add(source.DiagnoseAt(ChartError::ParseError, file, i).Message(ChartParseCommon::UnknownCommandText, { std::string(name) }));
+				}
 				continue; // 知らない命令は無視する
 			}
 			ReadNoteLine(line);
@@ -243,6 +246,7 @@ ChartResult<void> TmgChartParser::Parse(ChartSource& source, const ChartInfo& in
 		progress_->Begin(LoadProgress::Stage::Finishing);
 	}
 	Finish();
+	chart_.ResetStates();
 	source_ = nullptr;
 	return {};
 }
@@ -673,9 +677,8 @@ void TmgChartParser::Finish() {
 	}
 	slotSpans_.Close(chart_.BarlineDatas.back());
 	ChartParseCommon::AssignBalloonCounts(chart_.TMGNoteDatas, balloon_);
-	ChartParseCommon::MarkWrittenEvents(chart_.TMGNoteDatas);
 
-	ChartParseCommon::SetFirstTempo(chart_, chart_.TMGNoteDatas);
+	chart_.SetFirstTempo();
 	ChartParseCommon::ApplyScoring(chart_, noteCount_, branchstartfindflag_);
 }
 
@@ -1011,7 +1014,6 @@ void TmgChartParser::BranchStart(const std::string& line) {
 	branchcount_ = 0;
 	item.AbsTime = barlineTime_ - 0.150; // 分岐する小節の 150ms 前に判定
 	item.StartTime = current_.AbsTime;
-	item.Start = true;
 	chart_.BranchDatas.push_back(item);
 	nowbranchstartflag_ = true;
 	branchLayer_ = layers_.size();
@@ -1155,7 +1157,7 @@ void TmgChartParser::JposScroll(const std::string& line) {
 
 void TmgChartParser::Lyric(const std::string& line) {
 	current_.LyricChangeFlag = true;
-	current_.LyricIndex = chart_.AddLyric(ChartSyntax::Arguments(line).at(0));
+	current_.LyricIndex = chart_.AddLyric(ChartSyntax::WholeArgument(line)); // (コンマも歌詞のうち)
 }
 
 void TmgChartParser::ChangeSeVolume(const std::string& line) {
@@ -1322,6 +1324,7 @@ void TmgChartParser::ResetCommand(const std::string&) {
 	current_.JPOSMotionSec = before.JPOSMotionSec;
 	current_.JPOSMotionPx_x = before.JPOSMotionPx_x;
 	current_.JPOSMotionPx_y = before.JPOSMotionPx_y;
+	current_.LyricChangeFlag = true; // (歌詞も消す)
 	pending_.spawns.assign(1, NoteSpawnData{ 0, NoteSpawnType::Init });
 	pending_.gradation = GradationData();
 	pending_.gradation.Flag = GradationType::End;

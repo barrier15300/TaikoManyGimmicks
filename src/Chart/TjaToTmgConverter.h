@@ -28,8 +28,12 @@ namespace tmg {
 //     .tmg はすべての値を戻すので、旧版で戻らなかった値は命令を足して前の分岐の終わりの値に合わせる
 class TjaToTmgConverter {
 public:
-	// lines を .tmg の行に置き換える。失敗時は false を返し、ErrorLine() に元の行番号 (1 から) が入る
-	bool Convert(std::vector<std::string>& lines);
+	// ver0.6α 以前の TMG の命令 (今の .tja では読まない) の行か。1 行でもあれば、譜面を読む前に .tmg への変換が要る
+	static bool IsOldTmgCommand(std::string_view line);
+	// .tja の文 (元の行の並び。コメントも含めて渡す) を .tmg の文にする (改行は "\n"。コメントは残す)。
+	// 昔の TMG の命令がある譜面は、旧版の動きに合わせる (時刻も、旧版の計算のずれまで)。無い譜面は、今の .tja と同じ動きのまま書き換える (PlainTjaConverter)。
+	// 失敗時は nullopt を返し、ErrorLine() に元の行番号 (1 から) が入る
+	std::optional<std::string> Convert(const std::vector<std::string_view>& rawLines);
 	int ErrorLine() const { return errorLine_; }
 
 private:

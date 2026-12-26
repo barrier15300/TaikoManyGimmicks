@@ -23,6 +23,7 @@ public:
 	double JudgeGood = 25;
 	double JudgeOk = 75;
 	double JudgeBad = 100;
+	bool JudgeByPressTime = true; // 太鼓の打面を、押した時刻で判定する (false なら、押したことに気づいたゲーム処理の時刻。PlayingScene::StepPlay)
 	double JudgeOffset = 0;     // ノーツの表示のずれ (ms。正の値でノーツが早く判定枠に着くように描く。判定は変えない。PlayingRenderer::NoteClock)
 	double SongPlaySpeed = 1;
 	double SongBlankTime = 0;
@@ -32,12 +33,16 @@ public:
 	int SEVolume = 100;
 	// 全体の音量 (0..255。audio::SetMasterVolume255 に渡す値)
 	int MasterVolume255() const { return (int)(255 * (MasterVolume / 100.)); }
-	// 効果音の音量 (0..255。Skin::SetSeVolume に渡す値)
-	int SeVolume255() const { return (int)(255 * (SEVolume / 100.)); }
+	// 効果音の音量 (0..255。Skin::SetSeVolume に渡す値)。chartPercent: 譜面が決めた音量 (SEVOL・#CHANGESEVOL。百分率)
+	int SeVolume255(double chartPercent = 100) const {
+		const double volume = 255 * (chartPercent / 100) * (SEVolume / 100.);
+		return (int)(std::isfinite(volume) ? std::clamp(volume, 0.0, 255.0) : 255 * (SEVolume / 100.));
+	}
 	// SongFolders を ; で区切ったフォルダ (前後の空白と空の項目は除く。書いた順、同じものは 1 つに)
 	std::vector<std::filesystem::path> SongFolderPaths() const;
 	std::string AudioDriver = "Auto"; // 音を出す仕組み (SDL のオーディオドライバ。Auto なら SDL の既定。変えたら音の出力を開き直す)
-	int AudioBufferFrames = 0;        // 音のバッファの大きさ (フレーム数。0 なら自動: 512、WSL では 2048。変えたら音の出力を開き直す)
+	int AudioBufferFrames = 0;        // 音のバッファの大きさ (48kHz でのフレーム数。0 なら自動: 512 (LowLatencyAudio なら 144)、WSL では 2048。変えたら音の出力を開き直す)
+	bool LowLatencyAudio = false;     // 音の遅れを減らす (sys::WindowSettings::lowLatencyAudio。変えたら音の出力を開き直す)
 	double SongSyncThreshold = 10; // 曲の再生位置と演奏の時計がこれ (実時間 ms) 以上ずれたら曲の位置を合わせる (0 以下で合わせない)
 	bool ChartHeaderSound = true;
 	bool SEFollowPlaySpeed = true; // 効果音 (ドン・カッ・風船) も SongPlaySpeed の速さ (音の高さ) で鳴らす
@@ -84,7 +89,12 @@ public:
 	bool WaitVSyncFlag = true;
 	// 高速入力 (WaitVSyncFlag と併用):
 	//   true なら VSync 待ちをせずに、キーなどが来るたび (来なければ約 2ms ごと) にロジックを回し、描画だけを 1 フレームに 1 回挟む
+	//   (描く時刻は、画面の垂直同期の時刻を測って決める。測れるのは Windows だけなので、ほかの OS では既定で切にする)
+#ifdef _WIN32
+	bool FastInput = true;
+#else
 	bool FastInput = false;
+#endif
 	// VSync の合図から何フレーム分 (0..1) 遅らせて描画するか
 	double FastDrawRate = 0.5;
 	int WindowSizeWidth = 1280;
@@ -240,6 +250,7 @@ enum class SettingWhen {
 enum class SettingEffect {
 	None,        // 次に使うときにそのまま使われる
 	VSync,       // VSync 待ちの設定をし直す
+	PressTime,   // 押した時刻を正確に取るかを決め直す (input::SetPrecisePressTime)
 	WindowSize,  // ウィンドウの大きさを変える
 	Fullscreen,  // フルスクリーンにする・やめる
 	MasterVolume, // 全体の音量を合わせる
@@ -248,7 +259,7 @@ enum class SettingEffect {
 	DrawRange,   // 描画範囲を作り直す
 	JudgeWindow, // 判定の幅を Good ≦ Ok ≦ Bad にそろえる
 	Restart,     // 再起動後に反映 (知らせを出し、押すとゲームを再起動する: SceneDirector)
-	Audio,       // 音の出力を、今の設定 (AudioDriver・AudioBufferFrames) で開き直す (鳴っている音はそのまま)
+	Audio,       // 音の出力を、今の設定 (AudioDriver・AudioBufferFrames・LowLatencyAudio) で開き直す (鳴っている音はそのまま)
 	RecordFormat, // 録画の入れ物 (拡張子) に、映像・音声のエンコーダが入らないと分かっていれば知らせる (変えはしない)
 	Language,    // 画面に出す言葉を読み直す (Localization)
 	ConsoleFont, // デバッグ表示・コマンドコンソールのフォントを変える (gfx::SetConsoleFont)

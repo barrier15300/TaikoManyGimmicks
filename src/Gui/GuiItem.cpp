@@ -1,6 +1,7 @@
 // 譜面エディターの画面の部品: 文字・ボタン・チェック・選ぶ行・見出しと木・つまみ
 #include "Gui/GuiInternal.h"
 #include "Sdl/Graphics.h"
+#include "Util/TextLines.h"
 
 #include <algorithm>
 #include <charconv>
@@ -119,9 +120,10 @@ PartElement& State::Part(std::string_view look, const Rect& rect, Id key, int pa
 		key = Mix(key, 0x20000000u + (Id)part);
 	}
 	Rect shown = rect;
-	if (w.cell) { // (表の枠から、隣にはみ出さない)
-		shown.min.x = std::clamp(rect.min.x, w.clip.min.x, w.clip.max.x);
-		shown.max.x = std::clamp(rect.max.x, shown.min.x, (std::max)(w.clip.max.x, shown.min.x));
+	if (w.cell) { // (表の枠から、隣にはみ出さない。とても狭い枠では、切り取る範囲の左右が入れ替わる)
+		const float right = (std::max)(w.clip.min.x, w.clip.max.x);
+		shown.min.x = std::clamp(rect.min.x, w.clip.min.x, right);
+		shown.max.x = std::clamp(rect.max.x, shown.min.x, right);
 	}
 	PartElement& element = w.layer->Part(key, look, shown);
 	element.SetLooks(looks | (IsDisabled() ? PartElement::Disabled : 0u));
@@ -148,14 +150,7 @@ void State::PlainText(std::string_view text, std::string_view look, std::optiona
 	// (前後の、見えない行は作らない)
 	std::vector<std::string_view> lines;
 	if (l.wrap >= 0) { lines = Wrap(text, (l.wrap > 0 ? l.wrap : l.right) - at.x); }
-	else {
-		for (std::size_t start = 0;;) {
-			const std::size_t end = text.find('\n', start);
-			lines.push_back(text.substr(start, end == std::string_view::npos ? end : end - start));
-			if (end == std::string_view::npos) { break; }
-			start = end + 1;
-		}
-	}
+	else { lines = TextLines(text).All(); }
 	float width = 0;
 	for (const std::string_view part : lines) { width = (std::max)(width, TextWidth(part)); }
 	const float step = LineStepOf(line); // (何行もある文は、行の間を少し空ける)

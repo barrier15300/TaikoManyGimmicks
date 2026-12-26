@@ -28,7 +28,8 @@ struct WindowSettings {
 	bool callerPaces = false; // 垂直同期を待たないとき、描く間隔は呼ぶ側が決めている (FastInput。SetCallerPaces)
 	int iconResourceId = 0;  // Windows: exe のリソースのアイコンの ID (0 なら付けない)
 	std::string audioDriver; // 音を出す仕組み (SDL のオーディオドライバの名前。空か "Auto" なら SDL の既定。開けなければ既定に戻す)
-	int audioBufferFrames = 0; // 音のバッファの大きさ (SDL に頼むフレーム数。0 以下なら自動: 512、WSL では 2048)
+	int audioBufferFrames = 0; // 音のバッファの大きさ (SDL に頼む長さ。48kHz でのフレーム数。0 以下なら自動: 512 (lowLatencyAudio なら 144)、WSL では 2048)
+	bool lowLatencyAudio = false; // 音の遅れを減らす: 装置の周波数のままで開き、短い長さを頼む
 	std::string renderDriver; // 描画エンジン (SDL_GPU のドライバの名前。空か "Auto" なら SDL が選ぶ。作れなければ SDL が選ぶものに戻す。
 	                          // 環境変数 SDL_GPU_DRIVER があれば、そちらが勝つ)
 };
@@ -80,8 +81,8 @@ bool TakePickedFolder(std::string& path);
 // 選べる音を出す仕組み (SDL のオーディオドライバの名前。音を出さないもの (dummy・disk) は除く)・今使っているもの (無ければ空)
 std::vector<std::string> AudioDrivers();
 std::string CurrentAudioDriver();
-// 音の出力を閉じて、driver・bufferFrames (WindowSettings と同じ意味) で開き直す。鳴っている音 (Sound) はそのまま続く。開けなければ false
-bool ReopenAudio(const std::string& driver, int bufferFrames);
+// 音の出力を閉じて、driver・bufferFrames・lowLatency (WindowSettings と同じ意味) で開き直す。鳴っている音 (Sound) はそのまま続く。開けなければ false
+bool ReopenAudio(const std::string& driver, int bufferFrames, bool lowLatency);
 // 選べる描画エンジン (SDL_GPU のドライバの名前。ゲームのシェーダー (SPIR-V・DXIL) を読めるもの)。今使っているものは gfx::DriverName
 std::vector<std::string> RenderDrivers();
 // 動いている実行ファイルの絶対パス (UTF-8。分からなければ空)

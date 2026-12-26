@@ -15,7 +15,7 @@ void NoteJudge::OnDrumHit(DrumPad pad) {
 	}
 
 	const bool isDon = pad == DrumPad::LeftDon || pad == DrumPad::RightDon;
-	cd.ForEachNoteList([&]<class Note>(std::vector<Note>&) { HitNotes<Note>(isDon); });
+	cd.ForEachNoteList([&]<class Note>(const std::vector<Note>&) { HitNotes<Note>(isDon); });
 }
 
 template<class Note>
@@ -30,7 +30,7 @@ void NoteJudge::HitNotes(bool isDon) {
 		session_.anim[Anim::SCROLLFIELD_KA] = cd.NowTime;
 	}
 
-	auto& notes = cd.Notes<Note>();
+	const auto& notes = cd.Notes<Note>();
 	session_.index.Refresh(cd);
 	const int judged = FindJudgedNote<Note>(isDon);
 
@@ -38,22 +38,23 @@ void NoteJudge::HitNotes(bool isDon) {
 	events_.clear();
 	for (int i : session_.index.RollNotes()) {
 		if (judged >= 0 && !session_.index.Before(notes, i, judged)) { continue; }
-		if (notes[i].RollFlag || notes[i].BalloonFlag == 1) { events_.push_back(i); }
+		if (cd.NoteStates[(size_t)i].Going()) { events_.push_back(i); }
 	}
 	if (judged >= 0) { events_.push_back(judged); }
 	for (int i : events_) {
-		if (TryHit(notes[i], isDon)) { break; }
+		if (TryHit<Note>(i, isDon)) { break; }
 	}
 }
 
 // TryHit の「普通の音符」の条件 (良/可/不可のいずれかの幅に入っている)
 template<class Note>
-bool NoteJudge::CanJudge(const Note& item, bool isDon) const {
+bool NoteJudge::CanJudge(int index, bool isDon) const {
 	const ChartData& cd = session_.chart;
+	const Note& item = cd.Notes<Note>()[(size_t)index];
+	const NoteState& state = cd.NoteStates[(size_t)index];
 	auto within = [&](double window) { return item.AbsTime - window < cd.NowTime && item.AbsTime + window > cd.NowTime; };
 	const bool typeMatches = isDon ? item.Type == '1' || item.Type == '3' : item.Type == '2' || item.Type == '4';
-	const bool onBranch = cd.OnPlayableBranch(item);
-	return typeMatches && onBranch && !item.HitFlag && !item.DummyFlag &&
+	return typeMatches && cd.OnPlayableBranch(index) && !state.Settled() && !item.DummyFlag &&
 		(within(config_.JudgeGoodSec()) || within(config_.JudgeOkSec()) || within(config_.JudgeBadSec()));
 }
 
@@ -78,15 +79,17 @@ int NoteJudge::FindJudgedNote(bool isDon) const {
 		const auto [begin, end] = list.Range(from, to);
 		for (size_t k = begin; k < end; ++k) {
 			const int i = list.NoteAt(k);
-			if ((judged < 0 || index.Before(notes, i, judged)) && CanJudge(notes[i], isDon)) { judged = i; }
+			if ((judged < 0 || index.Before(notes, i, judged)) && CanJudge<Note>(i, isDon)) { judged = i; }
 		}
 	}
 	return judged;
 }
 
 template<class Note>
-bool NoteJudge::TryHit(Note& item, bool isDon) {
+bool NoteJudge::TryHit(int index, bool isDon) {
 	ChartData& cd = session_.chart;
+	const Note& item = cd.Notes<Note>()[(size_t)index];
+	NoteState& state = cd.NoteStates[(size_t)index];
 	AnimationTimers& anim = session_.anim;
 	auto within = [&](double window) { return item.AbsTime - window < cd.NowTime && item.AbsTime + window > cd.NowTime; };
 
@@ -94,11 +97,10 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 	const bool okHit = within(config_.JudgeOkSec());
 	const bool badHit = within(config_.JudgeBadSec());
 	const bool typeMatches = isDon ? item.Type == '1' || item.Type == '3' : item.Type == '2' || item.Type == '4';
-	const bool onBranch = cd.OnPlayableBranch(item);
 	bool judged = false;
 
 	// ---- 普通の音符 ----
-	if (typeMatches && onBranch && !item.HitFlag && !item.DummyFlag) {
+	if (typeMatches && cd.OnPlayableBranch(index) && !state.Settled() && !item.DummyFlag) {
 		// 分岐用の成績はノーツの時刻の区間に数える (判定した瞬間に #SECTION の区切りを済ませる。BranchSections)
 		const bool countBranch = (goodHit || okHit || badHit) && session_.sections.Enter(cd, item.AbsTime);
 		if (goodHit) {
@@ -123,34 +125,33 @@ bool NoteJudge::TryHit(Note& item, bool isDon) {
 			judged = true;
 		}
 		if (judged) {
-			item.HitFlag = true;
-			item.Type = '0';
+			state.hit = true;
+			state.gone = true;
 		}
 	}
 
 	// ---- 連打 (ドン・カッどちらでも可) ----
-	if (cd.NowActiveRollNum > 0 && item.RollFlag) {
+	if (cd.NowActiveRollNum > 0 && state.rolling) {
 		anim[Anim::SCROLLFIELD_ROLL] = cd.NowTime;
 		anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 		anim[Anim::SCOREBOUNCE] = cd.NowTime;
 		const int score = session_.AwardRoll(item, cd.NowTime); // (連打は叩いた時刻の区間に数える)
 		session_.hits.Add({ HitKind::Roll, item.Type, score, session_.chart.NowTime });
-		session_.TallyRoll((int)(&item - cd.Notes<Note>().data()), item.Type);
+		session_.TallyRoll(index, item.Type);
 	}
 
 	// ---- 風船 (ドンのみ) ----
-	if (isDon && cd.NowActiveBalloonNum > 0 && item.BalloonFlag == 1) {
+	if (isDon && cd.NowActiveBalloonNum > 0 && state.balloon == BalloonPhase::Open) {
 		anim[Anim::SCROLLFIELD_ROLL] = cd.NowTime;
 		anim[Anim::SCROLLFIELD_HIT] = cd.NowTime;
 		anim[Anim::SCOREBOUNCE] = cd.NowTime;
-		const char type = item.Type;
-		const auto [popped, score] = session_.AwardBalloon(item, cd.NowTime);
-		session_.TallyRoll((int)(&item - cd.Notes<Note>().data()), type, item.BalloonCount);
+		const auto [popped, score] = session_.AwardBalloon<Note>(index, cd.NowTime);
+		session_.TallyRoll(index, item.Type, state.balloonLeft);
 		if (popped) {
 			skin_.PlaySe(SoundID::GAME_SOUND_BALLOON);
-			item.BalloonFlag = 0;
+			state.balloon = BalloonPhase::Waiting;
 			session_.hits.Add({ HitKind::Roll, '3', score, session_.chart.NowTime });
-			item.Type = '0';
+			state.gone = true;
 		}
 	}
 	return judged;

@@ -107,8 +107,7 @@ void ChartSetup::FinishSong(GameConfig& config, Skin& skin, ChartData& chart, co
 }
 
 void ChartSetup::ApplySeVolume(const GameConfig& config, Skin& skin, double percent) {
-	const double volume = 255 * (percent / 100) * (config.SEVolume / 100.);
-	skin.SetSeVolume(std::isfinite(volume) ? (int)std::clamp(volume, 0.0, 255.0) : config.SeVolume255());
+	skin.SetSeVolume(config.SeVolume255(percent));
 }
 
 } // namespace tmg

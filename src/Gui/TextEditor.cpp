@@ -1,5 +1,6 @@
 // 譜面エディターのテキスト欄: 文・カーソル・書き換え・元に戻す・行の畳み (キー・マウス・描画は TextEditorView.cpp)
 #include "Gui/TextEditor.h"
+#include "Util/TextLines.h"
 
 #include <algorithm>
 #include <cctype>
@@ -34,10 +35,10 @@ CharKind KindOf(char value) {
 }
 
 std::vector<std::string> SplitLines(std::string_view text) {
-	std::vector<std::string> lines(1);
-	for (const char c : text) {
-		if (c == '\n') { lines.emplace_back(); }
-		else if (c != '\r') { lines.back() += c; }
+	std::vector<std::string> lines;
+	for (const std::string_view line : TextLines(text)) {
+		lines.emplace_back(line);
+		std::erase(lines.back(), '\r'); // (行の途中のものも除く)
 	}
 	return lines;
 }
@@ -366,11 +367,11 @@ void TextEditor::ReplaceLines(int line, int count, const std::vector<std::string
 	if (delta != 0) {
 		// 後ろの行の印と畳みをずらす (消えた行のものは捨てる)
 		auto moved = [&](int at) { return at < from + shared ? at : at >= from + old ? at + delta : -1; };
-		std::map<int, std::string> errors;
-		for (auto& [at, text] : errors_) {
-			if (moved(at) >= 0) { errors.emplace(moved(at), std::move(text)); }
+		std::map<int, LineMark> marks;
+		for (auto& [at, mark] : marks_) {
+			if (moved(at) >= 0) { marks.emplace(moved(at), std::move(mark)); }
 		}
-		errors_ = std::move(errors);
+		marks_ = std::move(marks);
 		std::unordered_set<int> folded;
 		for (const int at : folded_) {
 			if (moved(at) >= 0) { folded.insert(moved(at)); }

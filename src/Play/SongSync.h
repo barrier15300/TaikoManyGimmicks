@@ -14,8 +14,9 @@ class ChartData;
 // 判定・ノーツの進行の基準は演奏の時計 (ChartClock) のまま動かさず、曲のほうを時計に合わせる
 // (時計を戻すと判定済みのノーツと食い違い、進めるとノーツを飛ばしてしまうため)。
 //
-// 鳴らし始め: 演奏の時計が曲の頭 (BlankTime) を過ぎていて、まだ鳴らしていなければ、どれだけ遅れていても
-//   時計の位置 ((NowTime - BlankTime) × 元の周波数) から鳴らし始める。
+// 鳴らし始め: 曲の頭 (BlankTime) の少し前 (kAhead) になったら、曲の頭の時刻ちょうどに鳴り始めるように、音の出力へ渡しておく
+//   (過ぎてから鳴らすと、ゲーム処理の間隔の分だけ、曲の頭が切れるため)。
+//   もう過ぎていて、まだ鳴らしていなければ、どれだけ遅れていても、時計の位置 ((NowTime - BlankTime) × 元の周波数) から鳴らし始める。
 //   (旧実装は「BlankTime から 128ms 以内」に処理が回ったときだけ鳴らしていたので、最初のフレームが遅い・
 //    ウィンドウのドラッグで処理が止まっていた、などで鳴らし損ねると、曲が鳴らないまま演奏が終わっていた)
 //   譜面制作モードで途中の小節から再生するときも同じ (時計の位置から鳴る)。
@@ -43,13 +44,14 @@ public:
 	double Drift() const { return drift_; }      // 最後に測ったずれ (実時間の秒。正なら曲が遅れている)
 	double LastCorrection() const { return lastCorrection_; } // 最後に合わせたときのずれ
 	int Corrections() const { return corrections_; } // 合わせた回数
-	double StartDelay() const { return startDelay_; } // 鳴らし始めたときの、曲の頭からの遅れ (譜面上の秒)
+	double StartDelay() const { return startDelay_; } // 鳴らし始めたときの、曲の頭からの遅れ (譜面上の秒。曲の頭から鳴らしたなら 0)
 
 private:
-	// 時計の位置 (曲の頭からの譜面上の秒) から鳴らす。曲の終わりを過ぎていれば鳴らさずに終わったことにする
+	// 時計の位置 (曲の頭からの譜面上の秒。負なら、曲の頭になってから) から鳴らす。曲の終わりを過ぎていれば鳴らさずに終わったことにする
 	void PlayFrom(ChartData& chart, double elapsed);
 	static double SongLength(const ChartData& chart); // 曲の長さ (譜面上の秒。Playable のときだけ)
 
+	static inline constexpr double kAhead = 0.1;           // 曲の頭のこれだけ前 (実時間の秒) になったら、音の出力へ渡す
 	static inline constexpr double kCheckInterval = 0.1;   // 調べる間隔 (秒)
 	static inline constexpr double kSettle = 0.5;          // 鳴らし始めた・合わせた後、調べ直すまでの時間 (秒)
 	static inline constexpr double kEndMargin = 2.0;       // 曲が鳴りやまなくても終わりにするまでの、曲の終わりからの時間 (実時間の秒)

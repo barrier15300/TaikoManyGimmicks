@@ -10,6 +10,7 @@ namespace tmg {
 // Poll() で全キーの InputFlag を 1 ティック分進める。
 //   Triggered(key): そのティックに押されたか (旧 KeyProcess)
 //   IsDown(key)   : 押されているか (旧 KeyLongProcess)
+//   Presses()     : そのティックに押されたキーと、押した時刻 (押した順。太鼓の打面の判定に使う)
 //
 // 旧実装は「問い合わせたキーだけラッチを更新する」方式だったが、
 // 処理と描画が 1 スレッドになった (疑似マルチスレッド) のに合わせて、毎ティック全キーを更新する方式にした。
@@ -19,7 +20,8 @@ public:
 	// 毎ティックの先頭で 1 回呼ぶ
 	void Poll() {
 		std::array<char, Key::Count> raw{};
-		input::KeyboardState(raw);
+		presses_.clear();
+		input::KeyboardState(raw, &presses_);
 		const bool blocking = Clock::NowNs() < blockUntilNs_;
 		muted_ = false;
 		for (int key = 0; key < 256; ++key) {
@@ -30,6 +32,7 @@ public:
 			// 受け付け停止中に押されたキーは、離すまで「押しっぱなし」扱い
 			if (blocking && keys_[key].Down()) { keys_[key].state = InputFlag::State::Press; }
 		}
+		if (blocking) { presses_.clear(); }
 	}
 
 	bool IsDown(int key) const {
@@ -38,6 +41,11 @@ public:
 
 	bool Triggered(int key) const {
 		return !muted_ && IsValid(key) && keys_[key].Down();
+	}
+
+	const std::vector<input::KeyPress>& Presses() const {
+		static const std::vector<input::KeyPress> none;
+		return muted_ ? none : presses_;
 	}
 
 	// 左右どちらかの Shift・Ctrl を押しているか
@@ -54,6 +62,7 @@ public:
 		for (auto& key : keys_) {
 			if (key.Press()) { key.state = InputFlag::State::Press; }
 		}
+		presses_.clear();
 	}
 
 	// 確定キーなどが次の画面に漏れないようにする:
@@ -69,6 +78,7 @@ private:
 	static bool IsValid(int key) { return key >= 0 && key < 256; }
 
 	std::array<InputFlag, 256> keys_{};
+	std::vector<input::KeyPress> presses_;
 	long long blockUntilNs_ = 0;
 	bool muted_ = false;
 };

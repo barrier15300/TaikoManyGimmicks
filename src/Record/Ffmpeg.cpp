@@ -5,6 +5,7 @@
 #include "Util/Localization.h"
 #include "Util/NumberParse.h"
 #include "Util/Text.h"
+#include "Util/TextLines.h"
 
 namespace tmg {
 
@@ -40,9 +41,9 @@ std::string Ffmpeg::LogTail(const std::filesystem::path& logPath) {
 	const std::string bytes = FileIo::ReadFileBytes(logPath).value_or(std::string());
 	const std::string text = Encoding::ToUtf8(bytes);
 	std::vector<std::string> lines;
-	for (const auto& line : Text::Split(text, '\n')) {
-		const std::string trimmed = Text::Trim(line);
-		if (!trimmed.empty()) { lines.push_back(trimmed); }
+	for (const std::string_view line : TextLines(text)) {
+		const std::string_view trimmed = Text::TrimView(line);
+		if (!trimmed.empty()) { lines.emplace_back(trimmed); }
 	}
 	std::string tail;
 	for (size_t i = lines.size() > 3 ? lines.size() - 3 : 0; i < lines.size(); ++i) {

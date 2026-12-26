@@ -817,23 +817,55 @@ void ChartEditor::DrawGradationProperties() {
 			name(lang.Tr("回る数 (反時計回り)"));
 			if (ui_->InputInt("##gradTurns", &g.polarTurns, 1, 1)) { TouchTransform(); }
 		}
-		// キー
+		// キーの位置: 掛ける秒数の中の割合 (%) と、変わり始めてからの秒。どちらの欄でも決められる
 		const int count = (int)grad->keys.size();
 		t.editKey = std::clamp(t.editKey, 0, count - 1);
-		name(lang.Format("キー {0} の時刻 (%)", t.editKey + 1));
 		if (g.times.size() != grad->keys.size()) { g.SpreadTimes(grad->keys.size()); }
-		double percent = g.times[(size_t)t.editKey] * 100;
-		ui_->BeginDisabled(t.editKey == 0 || t.editKey == count - 1);
-		if (ui_->InputDouble("##gradKeyTime", &percent, 1, 10, "{:.3f}")) {
-			g.times[(size_t)t.editKey] = std::clamp(percent / 100, g.times[(size_t)t.editKey - 1], g.times[(size_t)t.editKey + 1]);
-			TouchTransform();
+		// (1 つの行に、% と秒の 2 つの欄を並べる。変えたら true で、rate に割合を入れる)
+		const auto position = [&](const std::string& id, double& rate) {
+			const float width = (std::max)((ui_->Avail().x - 8) / 2, ui_->FontSize() * 3);
+			double percent = rate * 100, seconds = rate * g.motionSec;
+			ui_->NextItemWidth(width);
+			bool changed = false;
+			if (ui_->InputDouble("##percent" + id, &percent, 0, 0, "{:.3f} %")) {
+				rate = percent / 100;
+				changed = true;
+			}
+			ui_->ItemTooltip(lang.Tr("掛ける秒数を 100 % とした位置"));
+			ui_->SameLine(0, 8);
+			ui_->NextItemWidth(width);
+			if (ui_->InputDouble("##seconds" + id, &seconds, 0, 0, "{:.4f} " + lang.Tr("秒"))) {
+				rate = seconds / (std::max)(g.motionSec, 1e-9);
+				changed = true;
+			}
+			ui_->ItemTooltip(lang.Tr("変わり始めてからの秒数"));
+			return changed;
+		};
+		for (int k = 0; k < count; ++k) {
+			ui_->TableNextRow();
+			ui_->TableNextColumn();
+			if (ui_->Selectable(lang.Format("キー {0} の位置", k + 1) + "###keyRow" + std::to_string(k), k == t.editKey)) { t.editKey = k; }
+			ui_->ItemTooltip(lang.Tr("掛ける秒数の中の、このキーの位置 (等しい間隔でなければ、#GRADATION(Set, …) の 6 つ目に書く)。前と後ろのキーの間で動かせる。タイムラインの帯のひし形をドラッグしても動かせる"));
+			ui_->TableNextColumn();
+			ui_->BeginDisabled(k == 0 || k == count - 1);
+			double rate = g.times[(size_t)k];
+			if (position("Key" + std::to_string(k), rate)) {
+				g.times[(size_t)k] = std::clamp(rate, g.times[(size_t)k - 1], g.times[(size_t)k + 1]);
+				t.editKey = k;
+				TouchTransform();
+			}
+			ui_->EndDisabled();
 		}
-		ui_->EndDisabled();
-		ui_->ItemTooltip(lang.Tr("掛ける秒数の中の、このキーの時刻 (等しい間隔でなければ、#GRADATION(Set, …) の 6 つ目に書く)。タイムラインの帯のひし形をドラッグしても動かせる"));
+		name(lang.Tr("足す位置"));
+		double added = std::clamp(t.addKeyAt, 0.0, 1.0);
+		if (position("Add", added)) { t.addKeyAt = std::clamp(added, 0.0, 1.0); }
 		ui_->EndTable();
 	}
+	if (ui_->SmallButton(EditorUi::Label(lang.Tr("この位置に足す"), "addKeyAt"))) { AddGradationKey(*grad, std::clamp(t.addKeyAt, 0.0, 1.0)); }
+	ui_->ItemTooltip(lang.Tr("上の「足す位置」に、キーを足す (値は、その時刻の値。ほかのキーの位置は変わらない)"));
+	ui_->SameLine();
 	if (ui_->SmallButton(EditorUi::Label(lang.Tr("キーを足す"), "addKey"))) { AddGradationKey(*grad, -1); }
-	ui_->ItemTooltip(lang.Tr("選んでいるキーの後ろに、キーを足す (値は、その時刻の値)"));
+	ui_->ItemTooltip(lang.Tr("選んでいるキーと次のキーの真ん中に、キーを足す (値は、その時刻の値)。キーが等しい間隔に並んでいたら、足した後も等しい間隔に並べ直す"));
 	ui_->SameLine();
 	ui_->BeginDisabled(t.editKey == 0 || t.editKey == (int)grad->keys.size() - 1);
 	if (ui_->SmallButton(EditorUi::Label(lang.Tr("このキーを消す"), "removeKey"))) { RemoveGradationKey(*grad, t.editKey); }
@@ -900,6 +932,16 @@ void ChartEditor::DrawGradationCurve(const GradationEdit& grad, int field, const
 	}
 }
 
+namespace {
+
+// キーを足した・消した後の半径と角度の並びを、書く並びにする (回る数も、並びから数え直す: 譜面を読み直したときと同じ数え方)
+void KeepPolarSeries(GradationEdit& grad, PolarSeries series) {
+	series.turns = grad.setting.polarTurns = series.CountTurns();
+	grad.polarSeries = std::move(series);
+}
+
+} // namespace
+
 void ChartEditor::AddGradationKey(GradationEdit& grad, double at) {
 	TransformState& t = transform_;
 	if (grad.setting.times.size() != grad.keys.size()) { grad.setting.SpreadTimes(grad.keys.size()); }
@@ -913,7 +955,26 @@ void ChartEditor::AddGradationKey(GradationEdit& grad, double at) {
 		after = 0;
 		while (after + 2 < times.size() && times[after + 1] <= rate) { ++after; }
 	}
-	const NoteTransform value = grad.ValueAt(grad.KeyTime(0) + grad.setting.motionSec * rate);
+	NoteTransform value = grad.ValueAt(grad.KeyTime(0) + grad.setting.motionSec * rate);
+	if (grad.polar && grad.Moving(Group::Scroll)) {
+		// (極座標で変わるスクロールは、半径と角度の並びの、その時刻の値。x・y の途中の値だと、回る道筋から外れる)
+		const TransformWriter writer = TransformFormat(grad);
+		PolarSeries series = writer.PolarOf(grad.keys, grad.setting, grad.polarKeys, &grad.polarSeries);
+		double local = 0;
+		const auto segment = (size_t)GradationData::KeySegment(times, rate, local);
+		const double x = grad.setting.EaseOf(segment).Rate(local);
+		const auto insert = [&](std::vector<double>& values) {
+			const double at = values[segment] + (values[segment + 1] - values[segment]) * x;
+			values.insert(values.begin() + (std::ptrdiff_t)after + 1, at);
+			return at;
+		};
+		const double radius = insert(series.radius) * (writer.addScroll != 0 ? writer.addScroll : 1), angle = insert(series.theta) * 2 * std::numbers::pi / series.div;
+		value.scrollX = radius * std::cos(angle);
+		value.scrollY = -radius * std::sin(angle);
+		KeepPolarSeries(grad, std::move(series));
+		grad.polarKeys = grad.keys;
+		grad.polarKeys.insert(grad.polarKeys.begin() + (std::ptrdiff_t)after + 1, value);
+	}
 	grad.keys.insert(grad.keys.begin() + (std::ptrdiff_t)after + 1, value);
 	times.insert(times.begin() + (std::ptrdiff_t)after + 1, rate);
 	if (after < grad.setting.each.size()) { grad.setting.each.insert(grad.setting.each.begin() + (std::ptrdiff_t)after, grad.setting.each[after]); } // (分けた区間は、同じ進み方・曲線)
@@ -926,6 +987,14 @@ void ChartEditor::AddGradationKey(GradationEdit& grad, double at) {
 void ChartEditor::RemoveGradationKey(GradationEdit& grad, int key) {
 	if (key <= 0 || key >= (int)grad.keys.size() - 1) { return; }
 	const bool even = grad.setting.EvenTimes();
+	if (grad.polar && grad.Moving(Group::Scroll)) {
+		PolarSeries series = TransformFormat(grad).PolarOf(grad.keys, grad.setting, grad.polarKeys, &grad.polarSeries);
+		series.radius.erase(series.radius.begin() + key);
+		series.theta.erase(series.theta.begin() + key);
+		KeepPolarSeries(grad, std::move(series));
+		grad.polarKeys = grad.keys;
+		grad.polarKeys.erase(grad.polarKeys.begin() + key);
+	}
 	grad.keys.erase(grad.keys.begin() + key);
 	if ((int)grad.setting.times.size() > key) { grad.setting.times.erase(grad.setting.times.begin() + key); }
 	if ((int)grad.setting.each.size() > key) { grad.setting.each.erase(grad.setting.each.begin() + key); } // (前の区間を、次のキーまで延ばす)

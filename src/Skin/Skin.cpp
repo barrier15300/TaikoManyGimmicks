@@ -130,6 +130,12 @@ void Skin::PlaySe(SoundID id) const {
 	Sound(id).sound.PlayBack();
 }
 
+std::uint64_t Skin::ReserveSe(SoundID id, double atSec, int volume255) const {
+	return seLog_ != nullptr ? 0 : Sound(id).sound.Reserve(atSec, volume255);
+}
+
+void Skin::CancelSe(SoundID id, std::uint64_t reservation) const { Sound(id).sound.CancelReserved(reservation); }
+
 void Skin::ApplySePlaySpeed(double playSpeed) const {
 	for (SoundID id : { SoundID::GAME_SOUND_DON, SoundID::GAME_SOUND_KA, SoundID::GAME_SOUND_BALLOON }) {
 		Sound(id).sound.SetFrequency((int)(Sound(id).frequency * playSpeed));

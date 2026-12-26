@@ -1,8 +1,8 @@
--- コンボの吹き出し (100 コンボごとに出る。連打の吹き出しを出している間は出さない)
+-- コンボの吹き出し (10・50 と、100 コンボごとに出る。連打の吹き出しを出している間は出さない)
 local layout = require("Elements/layout")
 local M = {}
 
-local EVERY = 100  -- 何コンボごとに出すか
+local EVERY = 100  -- 何コンボごとに出すか (ほかに、下の except1・except2 のコンボでも出す)
 local LIFE = 2    -- 出ている秒
 local POP = 0.15  -- 出てくる動きの秒
 local FADE = 0.15  -- 消えていく秒

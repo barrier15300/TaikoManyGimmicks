@@ -1,10 +1,12 @@
 ﻿// 譜面エディター: エクスプローラー (譜面のフォルダのファイル) とインスペクター (カーソルの近くの命令)
 #include "EditorUi/ChartEditor.h"
+#include "App/ChartSetup.h"
 #include "App/GameContext.h"
 #include "EditorUi/ChartEditorUi.h"
 #include "Util/Text.h"
 #include "Chart/ChartSource.h"
 #include "Chart/ChartTemplate.h"
+#include "Chart/TjaToTmgConverter.h"
 #include "Editor/CommandHelp.h"
 #include "Editor/NoteLocator.h"
 #include "Sdl/System.h"
@@ -14,6 +16,7 @@
 #include "Editor/EditorKeys.h"
 #include "EditorUi/ChartEditorDraw.h"
 #include "Gui/TextEditor.h"
+#include "Util/TextLines.h"
 #include <cwctype>
 
 namespace tmg {
@@ -259,7 +262,7 @@ void ChartEditor::DrawFolder(const std::string& path, int depth) {
 						SetStatus(ctx_.lang.Tr("トランスフォームで変えた値があります。適用するか元に戻してから、ほかの譜面を読み込んでください"), true);
 					}
 					else {
-						loadRequest_ = entry.path;
+						RequestLoad(entry.path);
 						SetStatus(ctx_.lang.Format("{0} を読み込みます", entry.name));
 					}
 				}
@@ -768,6 +771,97 @@ bool ChartEditor::CreateNewEntry() {
 		std::string openError;
 		if (OpenDocument(Encoding::FromPath(target), true, openError) == nullptr) { SetStatus(openError, true); }
 	}
+	return true;
+}
+
+// ------------------------------------------------------------
+// .tja を .tmg に変換する
+// ------------------------------------------------------------
+
+void ChartEditor::BeginConvert(const Document& doc) {
+	const std::filesystem::path source = Encoding::ToPath(doc.path);
+	std::filesystem::path name = source.filename();
+	name.replace_extension(L".tmg");
+	convert_.path = doc.path;
+	convert_.name = Encoding::FromPath(FreeName(source.parent_path(), name).filename());
+	convert_.error.clear();
+	convert_.openRequested = true;
+}
+
+void ChartEditor::DrawConvertPopup() {
+	const Localization& lang = ctx_.lang;
+	ConvertState& c = convert_;
+	if (c.openRequested) {
+		ui_->OpenPopup("###convertToTmg");
+		c.openRequested = false;
+	}
+	if (!ui_->BeginModal(lang.Tr(".tmg に変換") + "###convertToTmg")) { return; }
+	ui_->Text(lang.Format("{0} を .tmg の書き方に直して、新しいファイルを作ります。元の .tja はそのまま残ります", EditorUi::FileNameOf(c.path)));
+	if (ChartSetup::EnvironmentFor(ctx_.config, c.path) != GameEnvironment::None) {
+		ui_->TextColored(Rgba(255, 217, 102), lang.Tr("※ 演奏環境の再現 (EnvironmentMode) は .tja だけに効きます。.tmg では、再現しないときの動きになります"));
+	}
+	if (ui_->IsWindowAppearing()) { ui_->FocusHere(); }
+	ui_->NextItemWidth(ui_->FontSize() * 24);
+	const bool entered = ui_->InputText("##convertName", &c.name, gui::InputEnter | gui::InputSelectAll);
+	if (!c.error.empty()) { ui_->TextColored(Rgba(255, 128, 102), c.error); }
+	if ((ui_->Button(EditorUi::Label(lang.Tr("変換する"), "doConvert")) || entered) && ConvertToTmg()) {
+		c.path.clear();
+		ui_->ClosePopup();
+	}
+	ui_->SameLine();
+	if (ui_->Button(EditorUi::Label(lang.Tr("やめる"), "cancelConvert")) || ui_->IsKeyPressed(gui::Key::Escape)) {
+		c.path.clear();
+		ui_->ClosePopup();
+	}
+	ui_->EndPopup();
+}
+
+bool ChartEditor::ConvertToTmg() {
+	const Localization& lang = ctx_.lang;
+	ConvertState& c = convert_;
+	const std::string name = Text::Trim(c.name);
+	if (!CheckEntryName(name, lang, c.error)) { return false; }
+	const std::filesystem::path target = Encoding::ToPath(c.path).parent_path() / Encoding::ToPath(name);
+	if (ChartFormatOf(target) != ChartFormat::Tmg) {
+		c.error = lang.Tr("名前の終わりは .tmg にしてください");
+		return false;
+	}
+	std::error_code code;
+	if (std::filesystem::exists(target, code)) {
+		c.error = lang.Format("{0} はもうあります", name);
+		return false;
+	}
+	const auto doc = std::find_if(docs_.begin(), docs_.end(), [&c](const auto& item) { return item->path == c.path; });
+	if (doc == docs_.end()) {
+		c.error = lang.Format("{0} が閉じられています", EditorUi::FileNameOf(c.path));
+		return false;
+	}
+	// (保存していない変更も、書いてあるとおりに変換する)
+	const std::string text = CurrentText(**doc);
+	TjaToTmgConverter converter;
+	const std::optional<std::string> converted = converter.Convert(TextLines(text, TextLines::Tail::Ignore).All());
+	if (!converted) {
+		c.error = lang.Format("{0} 行目を読めないので、変換できません", converter.ErrorLine());
+		return false;
+	}
+	std::filesystem::path temp = target;
+	temp += ".tmgedit.tmp";
+	const std::optional<std::string> bytes = FileBytes(**doc, *converted); // (元のファイルと同じ文字コード・改行で書く)
+	if (!bytes || !FileIo::WriteFileAtomic(target, *bytes, temp)) {
+		c.error = lang.Format("{0} を作れませんでした", name);
+		return false;
+	}
+	folders_.clear(); // (エクスプローラーの一覧を読み直す)
+	const std::string made = Encoding::FromPath(target);
+	SetStatus(lang.Format("{0} を作りました", made));
+	const bool loaded = IsLoadedChart(c.path);
+	std::string error;
+	if (OpenDocument(made, true, error) == nullptr) {
+		SetStatus(error, true);
+		return true;
+	}
+	// ゲームで開いている譜面なら、そのまま .tmg のほうに切り替える (トランスフォームで動かしている値があれば、そのまま)
+	if (loaded && !TransformHasChanges()) { RequestLoad(made, LoadedCourse()); }
 	return true;
 }
 

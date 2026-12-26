@@ -105,14 +105,19 @@ public:
 	BranchType NowBranchFlag = BranchType::Null;
 };
 
-// 演奏で変わるもの (差し替えると入れ替わる)
+// 演奏で変わるもの (差し替えると入れ替わる)。描く時刻で決まるもの (音符の位置・SUDDEN など) は NoteTimeline が持つ
 class ChartProgress {
 public:
 	// ---- ゴーゴータイム ----
 	bool GOGOFlag = false;
 
+	// ---- 音符・分岐ごとの状態 (ChartData::ResetStates が、読み終えた譜面に合わせて作る) ----
+	std::vector<NoteState> NoteStates;                 // 音符ごと (TJANoteDatas・TMGNoteDatas と同じ番号)
+	std::vector<BranchState> BranchStates;             // #BRANCHSTART ごと (BranchDatas と同じ番号)
+	std::vector<DaijiroRangeState> DaijiroRangeStates; // 太鼓さん大次郎の再現の、範囲ごと (DaijiroRanges と同じ番号)
+
 	// ---- 譜面分岐 ----
-	int BranchRevision = 0; // 分岐が決まる (ノーツの IsBranch が書き換わる) たびに増える (NoteIndex が分岐ごとの一覧を作り直す)
+	int BranchRevision = 0; // 分岐が決まる (NoteState::branch が変わる) たびに増える (NoteIndex が分岐ごとの一覧を作り直す)
 	ABranchType NowBranchAnimation = ABranchType::Null;
 	int DaijiroAnimationGroup = -1; // 太鼓さん大次郎の再現: 今の段の切り替えのアニメーションを始めた #BRANCHSTART の添字 (BranchGroupOf)
 	DaijiroLaneState DaijiroLane;   // 〃 段の切り替えの、演奏中の状態
@@ -166,31 +171,29 @@ public:
 	// ノーツが書かれている #BRANCHSTART (BranchDatas の添字。分岐の外なら -1)
 	template<class Note>
 	int BranchGroupOf(const Note& note) const { return note.BranchBlock < 0 ? -1 : BranchBlocks[(size_t)note.BranchBlock].group; }
-	// ノーツが書かれている段 (分岐の外なら Null。IsBranch と違い、分岐を決めても変わらない)
-	template<class Note>
-	BranchType LaneOf(const Note& note) const { return note.BranchBlock < 0 ? BranchType::Null : BranchBlocks[(size_t)note.BranchBlock].branch; }
 	// 段の中に書かれたノーツで、その段が今の段か
 	template<class Note>
-	bool OnOwnLane(const Note& note) const { return note.BranchBlock >= 0 && LaneOf(note) == NowBranchFlag; }
+	bool OnOwnLane(const Note& note) const { return note.IsBranch != BranchType::Null && note.IsBranch == NowBranchFlag; }
 	// index 番目の連打・風船・くす玉の終点 (.tja。無ければ nullptr)
 	const TJANoteData* RollEndOf(int index) const {
 		const size_t end = TJANoteDatas[(size_t)index].RollEndIndex;
 		return (int)end > index && end < TJANoteDatas.size() ? &TJANoteDatas[end] : nullptr;
 	}
-	// 連打・風船を今叩き始められる段か (OnPlayableBranch に加えて、太鼓さん大次郎の再現では、今の段が自分の段か、分岐の外。
+	// index 番目の連打・風船を今叩き始められる段か (OnPlayableBranch に加えて、太鼓さん大次郎の再現では、今の段が自分の段か、分岐の外。
 	// 始まった連打・風船は、段が変わっても続く: NoteProgress::AdvanceNote)
-	template<class Note>
-	bool CanRoll(const Note& note) const {
-		return OnPlayableBranch(note) && (!Daijiro() || note.BranchBlock < 0 || OnOwnLane(note) || StartsWithSwitch(note));
+	bool CanRoll(int index) const {
+		if (!OnPlayableBranch(index)) { return false; }
+		if (!Daijiro()) { return true; }
+		const TJANoteData& note = TJANoteDatas[(size_t)index];
+		return note.IsBranch == BranchType::Null || OnOwnLane(note) || StartsWithSwitch(note);
 	}
 	// 太鼓さん大次郎の再現: 段が変わったのと同じコマに始まる、元の段の連打・風船か (コマとの位置で変わるので、平均の半コマまで)
-	template<class Note>
-	bool StartsWithSwitch(const Note& note) const {
-		return LaneOf(note) == DaijiroLane.previous && note.AbsTime >= DaijiroLane.switched && note.AbsTime < DaijiroLane.switched + DaijiroEnvironment::FrameLength / 2;
+	bool StartsWithSwitch(const TJANoteData& note) const {
+		return note.IsBranch == DaijiroLane.previous && note.AbsTime >= DaijiroLane.switched && note.AbsTime < DaijiroLane.switched + DaijiroEnvironment::FrameLength / 2;
 	}
 	// group 番目の #BRANCHSTART で流れる分岐 (決めた後はその分岐、決める前は今の分岐)
 	BranchType FlowBranchOf(int group) const {
-		const BranchType chosen = BranchDatas[(size_t)group].Chosen;
+		const BranchType chosen = BranchStates[(size_t)group].chosen;
 		return chosen != BranchType::Null ? chosen : NowBranchFlag;
 	}
 	// block 番目の #N/#E/#M のまとまり (-1 なら分岐の外) が、今の流れに入っているか
@@ -210,12 +213,17 @@ public:
 	}
 	const std::string& NowLyric() const { return LyricText(NowLyricIndex); }
 
+	// 今の段の #SCROLL (x, y)。太鼓さん次郎の再現では、分岐の後の音符の #SCROLL が、今の段で変わることがある (JiroLaneScroll)
+	std::pair<double, double> ScrollOf(const TJANoteData& note) const {
+		if (note.JiroLaneScroll < 0) { return { note.Scroll, note.Scrolli }; }
+		const JiroLaneScroll& scroll = JiroLaneScrolls[(size_t)note.JiroLaneScroll];
+		const size_t lane = JiroLaneScroll::LaneOf(NowBranchFlag);
+		return { scroll.x[lane], scroll.y[lane] };
+	}
+
 	// 音符の #GRADATION (命令の無い音符なら nullptr)
 	const GradationData* GradationOf(const TMGNoteData& note) const {
 		return note.GradationIndex >= 0 && note.GradationIndex < (int)Gradations.size() ? &Gradations[(size_t)note.GradationIndex] : nullptr;
-	}
-	GradationData* GradationOf(const TMGNoteData& note) {
-		return const_cast<GradationData*>(std::as_const(*this).GradationOf(note));
 	}
 	// 音符の #GRADATION の種類 (命令の無い音符なら Null)
 	GradationType GradationFlagOf(const TMGNoteData& note) const {
@@ -227,10 +235,6 @@ public:
 		if (note.NoteSpawnCount <= 0 || note.NoteSpawnFirst < 0 || (size_t)note.NoteSpawnFirst + (size_t)note.NoteSpawnCount > NoteSpawns.size()) { return {}; }
 		return { NoteSpawns.data() + note.NoteSpawnFirst, (size_t)note.NoteSpawnCount };
 	}
-	std::span<NoteSpawnData> NoteSpawnsOf(const TMGNoteData& note) {
-		const std::span<const NoteSpawnData> spawns = std::as_const(*this).NoteSpawnsOf(note);
-		return { const_cast<NoteSpawnData*>(spawns.data()), spawns.size() };
-	}
 
 	// 効果音の音量 (百分率): time (秒) までに過ぎた、今の分岐の #CHANGESEVOL のうち、並びでいちばん後ろのもの (無ければ HeaderSeVolume)
 	double SeVolumeAt(double time) const {
@@ -238,7 +242,7 @@ public:
 		for (const SeVolumeChangeData& change : SeVolumeChanges) {
 			if (change.Note < 0 || change.Note >= (int)TMGNoteDatas.size()) { continue; }
 			const TMGNoteData& note = TMGNoteDatas[(size_t)change.Note];
-			if (note.AbsTime < time && OnPlayableBranch(note)) { volume = change.Volume; }
+			if (note.AbsTime < time && OnPlayableBranch(change.Note)) { volume = change.Volume; }
 		}
 		return volume;
 	}
@@ -248,7 +252,7 @@ public:
 		for (const int index : ForceEndNotes) {
 			if (index < 0 || index >= (int)TMGNoteDatas.size()) { continue; }
 			const TMGNoteData& note = TMGNoteDatas[(size_t)index];
-			if (note.AbsTime >= from && note.AbsTime < first.value_or(time) && OnPlayableBranch(note)) { first = note.AbsTime; }
+			if (note.AbsTime >= from && note.AbsTime < first.value_or(time) && OnPlayableBranch(index)) { first = note.AbsTime; }
 		}
 		return first;
 	}
@@ -256,6 +260,29 @@ public:
 	// 分岐の切り替えの動きの進み具合 (切り替わってから since 秒。動き出す前は負、終わると 1 を越える)
 	double BranchMotionProgress(double since) const {
 		return Daijiro() ? (since - DaijiroEnvironment::BranchAnimationDelay) / DaijiroEnvironment::BranchAnimationDuration : since / 0.1;
+	}
+
+	// 今の BPM と HiSpeed を初めのものにする: 最初の音符を過ぎるまで (時刻 0 ちょうどのコマなど) は、その音符のもの (0 だと、#BMSCROLL・#HBSCROLL の音符の位置が決まらない)
+	void SetFirstTempo() {
+		ForEachNoteList([&](const auto& notes) {
+			if (notes.empty()) { return; }
+			NowBPM = notes.front().BPM;
+			if constexpr (requires { notes.front().HiSpeed; }) { NowHiSpeed = notes.front().HiSpeed; }
+		});
+	}
+	// 音符・分岐ごとの状態を、演奏する前のものにする (解析の終わりに、パーサーが呼ぶ)
+	void ResetStates() {
+		NoteStates.clear();
+		ForEachNoteList([&](const auto& notes) {
+			NoteStates.reserve(notes.size());
+			for (const auto& note : notes) {
+				NoteState& state = NoteStates.emplace_back();
+				state.balloonLeft = note.BalloonCount;
+				state.branch = note.IsBranch;
+			}
+		});
+		BranchStates.assign(BranchDatas.size(), BranchState());
+		DaijiroRangeStates.assign(DaijiroRanges.size(), DaijiroRangeState());
 	}
 
 	// 初期状態に戻す。ノーツなどの配列は中身だけ捨てて確保済みの領域を残す
@@ -266,9 +293,11 @@ public:
 		auto bars = std::move(BarlineDatas);
 		auto branches = std::move(BranchDatas);
 		auto lyrics = std::move(Lyrics);
+		auto states = std::move(NoteStates);
 		*this = ChartData();
 		tja.clear();
 		tmg.clear();
+		states.clear();
 		bars.clear();
 		branches.clear();
 		lyrics.clear();
@@ -278,6 +307,7 @@ public:
 		BarlineDatas = std::move(bars);
 		BranchDatas = std::move(branches);
 		Lyrics = std::move(lyrics);
+		NoteStates = std::move(states);
 	}
 
 	// 譜面の中身 (ChartContent) と、演奏で変わるもの (ChartProgress) を other と入れ替える。
@@ -288,43 +318,36 @@ public:
 	}
 
 	// 読み込んだ譜面の種類ごとに、そのノーツの配列で f を呼ぶ (まだ読んでいなければ、何もしない)
-	// ノーツ型が要るときは [&]<class Note>(std::vector<Note>&) { … } のように受ける
-	template<class F>
-	void ForEachNoteList(F&& f) {
-		if (IsTja()) { f(TJANoteDatas); }
-		if (IsTmg()) { f(TMGNoteDatas); }
-	}
+	// ノーツ型が要るときは [&]<class Note>(const std::vector<Note>&) { … } のように受ける。
+	// (読み終えた音符は書き換えないので、いつも const で渡す。演奏で変わる状態は NoteStates)
 	template<class F>
 	void ForEachNoteList(F&& f) const {
 		if (IsTja()) { f(TJANoteDatas); }
 		if (IsTmg()) { f(TMGNoteDatas); }
 	}
 
-	// 今の分岐で叩けるノーツか (描くかは Shows。旧実装の onBranch = IsBranch == NowBranchFlag || IsBranch == Null)
-	template<class Note>
-	bool OnPlayableBranch(const Note& note) const {
-		return note.IsBranch == NowBranchFlag || note.IsBranch == BranchType::Null;
+	// index 番目のノーツを、今の分岐で叩けるか (描くかは Shows)
+	bool OnPlayableBranch(int index) const {
+		const BranchType branch = NoteStates[(size_t)index].branch;
+		return branch == NowBranchFlag || branch == BranchType::Null;
 	}
 
-	// 描くノーツか。太鼓さん大次郎の再現では、判定できるか (OnPlayableBranch) とは別に、書かれている範囲で決まる (DaijiroRange)
-	template<class Note>
-	bool Shows(const Note& note) const {
-		if constexpr (std::is_same_v<Note, TJANoteData>) {
-			if (note.DaijiroRange >= 0) { return DaijiroRanges[(size_t)note.DaijiroRange].Shows(NowBranchFlag); }
-		}
-		return OnPlayableBranch(note);
+	// index 番目のノーツを描くか。太鼓さん大次郎の再現では、判定できるか (OnPlayableBranch) とは別に、書かれている範囲で決まる
+	bool Shows(int index) const {
+		const int range = IsTja() ? TJANoteDatas[(size_t)index].DaijiroRange : -1;
+		return range >= 0 ? RangeShows(range, NowBranchFlag) : OnPlayableBranch(index);
+	}
+	// 太鼓さん大次郎の再現: 段 lane のとき、範囲 range (DaijiroRanges の添字) が見えるか
+	bool RangeShows(int range, BranchType lane) const {
+		const BranchType written = DaijiroRanges[(size_t)range].Branch;
+		return DaijiroRangeStates[(size_t)range].kept.value_or(written == BranchType::Null || written == lane);
 	}
 	// 太鼓さん大次郎の再現: 段の切り替えのアニメーションで、段と一緒に動いている要素か (前から見えていて残るダミーや、分岐の外の要素は動かない)
 	bool MovesWithLane(const TJANoteData& element) const {
-		return NowBranchAnimation != ABranchType::Null && DaijiroRanges[(size_t)element.DaijiroRange].ChangedBy == DaijiroAnimationGroup;
+		return NowBranchAnimation != ABranchType::Null && DaijiroRangeStates[(size_t)element.DaijiroRange].changedBy == DaijiroAnimationGroup;
 	}
 
 	// ノーツ型に応じた配列
-	template<class Note>
-	std::vector<Note>& Notes() {
-		if constexpr (std::is_same_v<Note, TMGNoteData>) { return TMGNoteDatas; }
-		else { return TJANoteDatas; }
-	}
 	template<class Note>
 	const std::vector<Note>& Notes() const {
 		if constexpr (std::is_same_v<Note, TMGNoteData>) { return TMGNoteDatas; }
@@ -344,7 +367,6 @@ public:
 
 	// 曲の前の空白を seconds だけ足したことにする (解析した後の、時刻を持つものを全部ずらす)。
 	// 解析の時刻は曲の頭 (BlankTime) からの相対で決まるので、SongBlankTime を増やして読み直したのと同じになる (ChartLoader)。
-	// 演奏中に作るもの (BMTime など) はここでは触らない
 	void ShiftTimes(double seconds) {
 		BlankTime += seconds;
 		for (auto& note : TJANoteDatas) { note.AbsTime += seconds; }

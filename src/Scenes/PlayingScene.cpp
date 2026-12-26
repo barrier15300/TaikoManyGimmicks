@@ -18,7 +18,7 @@ PlayingScene::PlayingScene(GameContext& ctx)
 PlayingScene::Play::Play(GameContext& ctx, std::optional<double> startedAt)
 	: PlayLogic(ctx.session, ctx.config, ctx.skin, startedAt),
 	silentEndTime(ctx.session.chart.SilentEndTime()) {
-	if (startedAt) { from = *startedAt; }
+	if (startedAt) { from = steppedTo = *startedAt; }
 }
 
 void PlayingScene::NewPlay(std::optional<double> from) {
@@ -28,6 +28,7 @@ void PlayingScene::NewPlay(std::optional<double> from) {
 
 void PlayingScene::OnEnter() {
 	barMotion_.Reset();
+	enteredForEdit_ = ctx_.session.chart.ChartCreateMode;
 	NewPlay(); // (ノーツの索引と描くノーツを選ぶ表は、読み込み画面の終わりに作ってある。ChartLoader::Finish)
 	// 演奏開始時刻 (譜面読み込み後のフェードアウトが終わり、実際にこの画面へ来た時点)
 	ctx_.session.chart.NowClock.Start(ctx_.session.chart.PlaySpeed);
@@ -67,9 +68,9 @@ void PlayingScene::Update() {
 		UpdatePause();
 		return;
 	}
-	// Esc: 演奏中なら一時停止。譜面制作モードなら選曲画面へ
+	// Esc: 演奏中なら一時停止。譜面制作モードで開いた譜面なら選曲画面へ
 	if (ctx_.input.Triggered(Key::Escape)) {
-		if (!ctx_.config.ChartCreateMode && !cd.ChartCreateMode) {
+		if (!ForEdit()) {
 			if (!ctx_.scene.IsTransitioning()) { Pause(); } // (曲が終わって結果画面へ移る途中なら、止めない)
 			return;
 		}
@@ -77,7 +78,8 @@ void PlayingScene::Update() {
 		LeaveToSongSelect();
 		return;
 	}
-	// 譜面制作モード: 停止して譜面を読み直す (既定 Q。譜面エディターで保存したときも)
+	// 譜面制作モード: 停止して譜面を読み直す (既定 Q。譜面エディターで保存したときも)。
+	// 普通に始めた演奏でも、F2 で譜面制作モードを入れてから Q を押せば、ここで止めて譜面を調べられる
 	const bool editorSaved = ctx_.editor.TakeReloadRequest();
 	// (譜面エディターの F5: 再生中なら、同じように止める)
 	const bool editorStop = ctx_.editor.TakeStopRequest() && !cd.ChartCreateMode;
@@ -187,7 +189,6 @@ void PlayingScene::HandleEditKeys() {
 
 void PlayingScene::SwapChart(ChartData& next) {
 	ChartData& cd = ctx_.session.chart;
-	renderer_.RestoreBeforeSwap();
 	cd.SwapParsed(next);
 	cd.ClampBarlineIndex();
 	ChartLoader::PrepareNotes(ctx_);
@@ -253,7 +254,7 @@ void PlayingScene::UpdatePlayMode() {
 	}
 	const bool forceEnd = play_->forceEnded || forceEndTime.has_value();
 	if (forceEnd || ctx_.session.songSync.Finished(cd, play_->silentEndTime)) {
-		if (config.ChartCreateMode) {
+		if (config.ChartCreateMode && ForEdit()) {
 			ReloadForEdit();
 			return;
 		}
@@ -274,24 +275,41 @@ void PlayingScene::UpdatePlayMode() {
 void PlayingScene::StepPlay() {
 	ChartData& cd = ctx_.session.chart;
 	const GameConfig& config = ctx_.config;
-	ApplyChartSeVolume(cd.NowTime);
-	play_->Advance(config.AutoPlayFlag);
-
 	PlayPerf& perf = ctx_.session.perf;
+	const bool wasAuto = std::exchange(play_->steppedByAuto, config.AutoPlayFlag);
+	const double now = cd.NowTime;
+	if (!config.AutoPlayFlag && (cd.IsTja() || cd.IsTmg())) {
+		// 打面は、押した時刻まで進めてから叩く (ゲーム処理は、画面の更新や描く処理を待って、押した後に回ってくるため)。
+		// 押した順に、同時に押したものも全部判定する
+		ctx_.keys.ForEachPress(ctx_.input, [&](DrumPad pad, std::int64_t pressedNs) {
+			double time = now;
+			if (config.JudgeByPressTime && !wasAuto) { // (オートを切ったティックでは、切った時刻より前に叩いたことにしない)
+				const double pressed = cd.NowClock.At(pressedNs);
+				if (pressed > now) { return; } // (#FORCEEND の後に押した)
+				time = (std::max)(pressed, (std::min)(play_->steppedTo, now));
+			}
+			AdvanceTo(time);
+			PerfMeter::Scope measure(perf.judge);
+			play_->Hit(pad);
+			ctx_.record.CaptureHit(time, pad); // 演奏データに記録する
+		});
+	}
+	AdvanceTo(now);
+
 	if (config.AutoPlayFlag) {
 		PerfMeter::Scope measure(perf.judge);
 		play_->AutoHit();
+		const double ahead = cd.NowTime + AutoSounds::kAhead * cd.PlaySpeed;
+		play_->PlanAutoSounds(cd.ForceEndTime(ahead, play_->from).value_or(ahead)); // (#FORCEEND から後は叩かない)
 	}
-	else if (cd.IsTja() || cd.IsTmg()) {
-		// 同時に押した打面もすべて判定する (旧実装はキーごとに「押した」を覚えていたので、同時押しも次のティックで
-		// 処理されていた。今の入力は押した瞬間のティックでしか分からないので、ここで全部処理する)
-		PerfMeter::Scope measure(perf.judge);
-		ctx_.keys.ForEachTriggered(ctx_.input, { DrumPad::LeftDon, DrumPad::RightDon, DrumPad::LeftKa, DrumPad::RightKa },
-			[this, &cd](DrumPad pad) {
-				play_->Hit(pad);
-				ctx_.record.CaptureHit(cd.NowTime, pad); // 演奏データに記録する
-			});
-	}
+}
+
+void PlayingScene::AdvanceTo(double time) {
+	ctx_.session.chart.NowTime = time;
+	ctx_.session.anim[Anim::NowTime] = time;
+	ApplyChartSeVolume(time);
+	play_->Advance(ctx_.config.AutoPlayFlag);
+	play_->steppedTo = time;
 }
 
 // ------------------------------------------------------------
@@ -302,7 +320,7 @@ void PlayingScene::BeginRecording() {
 	ChartData& cd = ctx_.session.chart;
 	RecordState& record = ctx_.record;
 	// 譜面制作モードでは記録も録画もしない (/Record auto の予約は次の普通の演奏まで残す)
-	if (ctx_.config.ChartCreateMode || cd.ChartCreateMode) { return; }
+	if (cd.ChartCreateMode) { return; }
 
 	// 演奏データの書き出し (/Record で読み直した) か、その場の書き出し (/Record auto・/Record ignore) か
 	const char* source = ""; // 何を書き出すか (進み具合に出す)
@@ -345,6 +363,10 @@ void PlayingScene::BeginRecording() {
 		return;
 	}
 
+	// 動画には SongOffset を入れない (遊ぶ人の環境での、曲と譜面の聞こえ方・見え方のずれを合わせる設定なので)。
+	// 譜面の時刻 (音符と、演奏データの叩いた時刻) は動かさず、曲の頭を同じだけずらす: 判定は演奏したときのまま、
+	// SongOffset を 0 にして読み込んだのと同じ合い方になる
+	cd.BlankTime += ctx_.config.SongOffsetSec();
 	RecordSession& recorder = next->recorder;
 	if (!recorder.Begin(ctx_.config, ctx_.encoders.Resolve(ctx_.config), ctx_.skin, cd, source)) {
 		record.lastResult = recorder.Message();
@@ -448,6 +470,10 @@ void PlayingScene::CancelExport() {
 	LeaveToSongSelect();
 }
 
+bool PlayingScene::ForEdit() const {
+	return enteredForEdit_ || ctx_.session.chart.ChartCreateMode || (ctx_.config.ChartCreateMode && ctx_.editor.IsOpen());
+}
+
 void PlayingScene::ReloadForEdit() {
 	ChartData& cd = ctx_.session.chart;
 	cd.Song.sound.Stop();
@@ -469,6 +495,7 @@ void PlayingScene::Pause() {
 	// (譜面の時計を、止めた時刻のままにする: 描くノーツ・スキンの演奏の時計が止まる。続けるときに Start で動かし直す)
 	cd.NowClock.SetManual(cd.NowClock.Now(ctx_.config.FrameCountTimer, ctx_.config.FastDrawRate));
 	cd.Song.sound.Stop();
+	play_->CancelAutoSounds();
 	ctx_.session.pause.open = true;
 	ctx_.session.pause.cursor = 0;
 }

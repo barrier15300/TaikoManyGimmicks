@@ -277,27 +277,22 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 // 毎フレーム
 // ------------------------------------------------------------
 
-const std::vector<int>& NoteCuller::Candidates(const ChartData& chart, double nowTime, double rangeDistance, double screenDistance,
-	const std::vector<int>& stoppedSudden) {
+const std::vector<int>& NoteCuller::Candidates(const ChartData& chart, const NoteTimeline& timeline, double nowTime, double rangeDistance, double screenDistance) {
 	if (!cullable_) {
 		// 奥 (配列の後ろ) から
 		candidates_.assign(drawable_.rbegin(), drawable_.rend());
+		if (tmg_) { timeline.EraseUndisplayed(candidates_); }
 		return candidates_;
 	}
 
 	candidates_.clear();
 	candidates_.insert(candidates_.end(), always_.begin(), always_.end());
-	candidates_.insert(candidates_.end(), stoppedSudden.begin(), stoppedSudden.end());
-	if (!tmg_) {
-		for (int i : rollScan_) {
-			const TJANoteData& note = chart.TJANoteDatas[i];
-			if (note.RollFlag || note.BalloonFlag == 1) { candidates_.push_back(i); }
-		}
-	}
+	candidates_.insert(candidates_.end(), timeline.StoppedSuddenNotes().begin(), timeline.StoppedSuddenNotes().end());
+	if (!tmg_) { std::ranges::copy_if(rollScan_, std::back_inserter(candidates_), [&](int i) { return chart.NoteStates[(size_t)i].Going(); }); }
 	rangeSet_.Collect(nowTime, rangeDistance, candidates_);
 	screenSet_.Collect(nowTime, screenDistance, candidates_);
 	// (NOTESPAWN で出ていないものは描かない。並べ替える前に除く)
-	if (tmg_) { std::erase_if(candidates_, [&](int i) { return !chart.TMGNoteDatas[i].DisplayFlag; }); }
+	if (tmg_) { timeline.EraseUndisplayed(candidates_); }
 	std::sort(candidates_.begin(), candidates_.end(), std::greater<int>());
 	candidates_.erase(std::unique(candidates_.begin(), candidates_.end()), candidates_.end());
 	return candidates_;

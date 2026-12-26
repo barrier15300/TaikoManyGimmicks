@@ -60,7 +60,7 @@ constexpr CommandHelp kCommands[] = {
 	{ "#LYRIC", TrKey("#LYRIC(文)"), TrKey("#LYRIC 文"), TrKey("歌詞を出す"), false },
 	{ "#DUMMYSTART", TrKey("#DUMMYSTART()"), TrKey("#DUMMYSTART"), TrKey("ここから #DUMMYEND までの音符をダミーにする (判定しない・不可にならない・オートも叩かない)"), true },
 	{ "#DUMMYEND", TrKey("#DUMMYEND()"), TrKey("#DUMMYEND"), TrKey("ダミーの音符の終わり"), true },
-	{ "#RESETCOMMAND", TrKey("#RESETCOMMAND()"), TrKey("#RESETCOMMAND"), TrKey("見た目・判定・スクロールなどを始めの状態に戻す (時刻はそのまま、BPM はヘッダーの値)"), true },
+	{ "#RESETCOMMAND", TrKey("#RESETCOMMAND()"), TrKey("#RESETCOMMAND"), TrKey("見た目・判定・スクロールなどを始めの状態に戻し、歌詞を消す (時刻はそのまま、BPM はヘッダーの値)"), true },
 	{ "#CHANGESEVOL", TrKey("#CHANGESEVOL(音量)"), nullptr, TrKey("次の音符の時刻から、効果音の音量を変える (ヘッダーの SEVOL と同じ百分率。設定の効果音の音量に掛ける)"), false },
 	{ "#FORCEEND", TrKey("#FORCEEND()"), nullptr, TrKey("次の音符の時刻で演奏を終える (曲も止めて結果の画面へ。譜面制作モードでは再生を止める)"), true },
 	// 時間で値を変える・変数・関数・取り込み (.tmg)

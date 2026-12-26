@@ -39,22 +39,30 @@ namespace {
 // 細かい時刻まで待てるタイマー (ふつうのタイマーは、15.6 ms の刻みで起きることがある)
 class FineTimer {
 public:
-	FineTimer() : handle_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)) {}
-	~FineTimer() { if (handle_ != nullptr) { CloseHandle(handle_); } }
+	FineTimer() : handle_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)), wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
+	~FineTimer() {
+		if (handle_ != nullptr) { CloseHandle(handle_); }
+		if (wake_ != nullptr) { CloseHandle(wake_); }
+	}
 	FineTimer(const FineTimer&) = delete;
 	FineTimer& operator=(const FineTimer&) = delete;
 
-	// ns たつか、ウィンドウへの合図 (キー・マウスなど) が来るまで眠る
+	// 眠っていれば起こす (どのスレッドからでも。眠っていなければ、次の WaitWithMessages がすぐ戻る)
+	void Wake() const { SetEvent(wake_); }
+
+	// ns たつか、ウィンドウへの合図 (マウスなど) か Wake が来るまで眠る
 	void WaitWithMessages(std::int64_t ns) const {
-		if (handle_ == nullptr) { return; }
+		if (handle_ == nullptr || wake_ == nullptr) { return; }
 		LARGE_INTEGER due{};
 		due.QuadPart = -(std::max)(ns / 100, std::int64_t{ 1 }); // (100ns 単位。負なら今から)
 		if (!SetWaitableTimerEx(handle_, &due, 0, nullptr, nullptr, nullptr, 0)) { return; }
-		MsgWaitForMultipleObjectsEx(1, &handle_, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+		const HANDLE handles[] = { handle_, wake_ };
+		MsgWaitForMultipleObjectsEx(2, handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 	}
 
 private:
 	HANDLE handle_ = nullptr;
+	HANDLE wake_ = nullptr;
 };
 #endif
 
@@ -302,18 +310,30 @@ namespace {
 
 // 音の出力を開く (Initialize・ReopenAudio)。音を出す仕組みを決めていれば、それで開く (開けなければ SDL の既定に戻して開き直す)。
 // 音はなくても動く (音の出力を開けなければ、音は読み込めない = Sound が無効になる)
-bool OpenAudio(const std::string& driver, int bufferFrames) {
-	// 音の遅れを小さくする (48kHz で約 10ms)。WSL (WSLg の PulseAudio) では、512 だと先に用意しておける音が 8ms しかなく、
-	// 音を作るスレッドが少し待たされるだけで途切れる (CPU が混んでいると 20 秒で 200 回ほど) ので、2048 (約 32ms) にする。
-	// (設定 AudioBufferFrames で決めることもできる。環境変数 SDL_AUDIO_DEVICE_SAMPLE_FRAMES があれば、そちらが勝つ)
-	const int frames = bufferFrames > 0 ? bufferFrames : (RunningOnWsl() ? 2048 : 512);
-	SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(frames).c_str());
+bool OpenAudio(const std::string& driver, int bufferFrames, bool lowLatency) {
 	const bool chosen = !driver.empty() && driver != "Auto";
 	if (chosen) { SDL_SetHint(SDL_HINT_AUDIO_DRIVER, driver.c_str()); }
 	else { SDL_ResetHint(SDL_HINT_AUDIO_DRIVER); }
-	const auto open = [] {
+	const auto open = [&] {
 		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { return false; }
-		if (AudioInit()) { return true; }
+		constexpr int kRate = 48000;
+		int rate = kRate;
+		// 1 回に取りに来る長さ (48kHz のフレーム数)。512 (約 10ms) を頼む。WSL (WSLg の PulseAudio) では、512 だと先に用意しておける音が 8ms しかなく、
+		// 音を作るスレッドが少し待たされるだけで途切れる (CPU が混んでいると 20 秒で 200 回ほど) ので、2048 (約 32ms) にする。
+		// (設定 AudioBufferFrames で決めることもできる。環境変数 SDL_AUDIO_DEVICE_SAMPLE_FRAMES があれば、そちらが勝つ)
+		int frames = RunningOnWsl() ? 2048 : 512;
+		// 音の遅れを減らす (設定 LowLatencyAudio): 装置の周波数のままで開き、短い長さを頼む。
+		// WASAPI では、48kHz でない装置を 48kHz で開くと Windows の変換を通り、何を頼んでも 10ms ごとになる (その先に積まれる音も長くなる)。
+		// DirectSound は、短い長さを頼むと途切れやすいので、いつもの開き方のまま
+		const char* current = SDL_GetCurrentAudioDriver();
+		if (lowLatency && current != nullptr && std::string_view(current) != "directsound") {
+			SDL_AudioSpec device{};
+			if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, nullptr) && device.freq >= 8000) { rate = device.freq; }
+			if (!RunningOnWsl()) { frames = kRate * 3 / 1000; }
+		}
+		if (bufferFrames > 0) { frames = bufferFrames; }
+		SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string((std::max)(1LL, (long long)frames * rate / kRate)).c_str());
+		if (AudioInit(rate)) { return true; }
 		const std::string error = SDL_GetError();
 		SDL_QuitSubSystem(SDL_INIT_AUDIO);
 		SDL_SetError("%s", error.c_str());
@@ -356,6 +376,15 @@ bool Initialize(const WindowSettings& settings) {
 		return false;
 	}
 
+#ifdef _WIN32
+	// 押した時刻を正確に取るとき (input::SetPrecisePressTime)、キーは SDL が別のスレッドで受け取って、イベントに足す。
+	// そのときウィンドウへの合図は来ない (先に来て、まだイベントが無いこともある) ので、足したときに WaitForEvents を起こす
+	SDL_AddEventWatch([](void*, SDL_Event* event) {
+		if (event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP) { Sys().waitTimer.Wake(); }
+		return true;
+	}, nullptr);
+#endif
+
 	const int windowW = settings.windowWidth > 0 ? settings.windowWidth : sys.screenW;
 	const int windowH = settings.windowHeight > 0 ? settings.windowHeight : sys.screenH;
 	// 大きさは設定 (WindowSizeWidth/Height) で決める。マウスでは変えさせない。フルスクリーンは、画面の解像度を変えない (デスクトップの大きさの、枠の無いウィンドウ)
@@ -380,7 +409,7 @@ bool Initialize(const WindowSettings& settings) {
 		return false;
 	}
 	if (!FontInit()) { Log("font initialization failed (text will not be drawn)"); }
-	OpenAudio(settings.audioDriver, settings.audioBufferFrames);
+	OpenAudio(settings.audioDriver, settings.audioBufferFrames, settings.lowLatencyAudio);
 	sys.mainThread = std::this_thread::get_id();
 	sys.initialized = true;
 	SDL_AddEventWatch(ModalFrameWatch, nullptr);
@@ -568,12 +597,12 @@ std::string CurrentAudioDriver() {
 	return driver != nullptr ? driver : "";
 }
 
-bool ReopenAudio(const std::string& driver, int bufferFrames) {
+bool ReopenAudio(const std::string& driver, int bufferFrames, bool lowLatency) {
 	if (!Sys().initialized) { return false; }
 	// (鳴っている音 (Sound) はミキサーに残したまま、出力だけを閉じて開き直す)
 	AudioCloseOutput();
 	if (SDL_WasInit(SDL_INIT_AUDIO) != 0) { SDL_QuitSubSystem(SDL_INIT_AUDIO); }
-	return OpenAudio(driver, bufferFrames);
+	return OpenAudio(driver, bufferFrames, lowLatency);
 }
 
 std::vector<std::string> RenderDrivers() {

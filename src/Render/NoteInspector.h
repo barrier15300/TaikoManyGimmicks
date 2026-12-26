@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "Platform.h"
-#include "Chart/ChartTypes.h"
 #include "Core/MouseInput.h"
+#include "Play/NoteTimeline.h"
 
 namespace tmg {
 
@@ -24,7 +24,8 @@ public:
 	bool IsSelecting() const { return open_ && clickedThisFrame_; }
 	int SelectedIndex(int noteCount) const { return selected_ < noteCount ? selected_ : 0; }
 
-	void Draw(const TMGNoteData& note, const Skin& skin);
+	// ノーツ index の中身 (譜面に書いてある値に、今の様子を重ねたもの) を書く
+	void Draw(int index, const ChartData& chart, NoteTimeline& timeline, const Skin& skin);
 
 private:
 	int selected_ = 0;

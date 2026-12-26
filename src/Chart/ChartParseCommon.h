@@ -7,6 +7,9 @@
 // TjaChartParser・TmgChartParser に共通の手順 (ノーツの型だけが違うもの)
 namespace tmg::ChartParseCommon {
 
+// 知らない命令の行 (読み飛ばす) を、譜面エディターに知らせる文
+inline constexpr const char* UnknownCommandText = TrKey("知らない命令です: {0} (読み飛ばします)");
+
 // 譜面エディター用: 小節の中の文字ごとの時刻を集め、等分にならない小節だけ BarlineData::SlotSpans に残す
 class SlotSpanRecorder {
 public:
@@ -162,26 +165,6 @@ void AssignBalloonCounts(std::vector<Note>& notes, const std::vector<int>& ballo
 		note.BalloonCount = b < balloons.size() ? balloons[b] : missing;
 		++b;
 	}
-}
-
-// 譜面に書いてあった命令の印を付ける (GOGOFlag・JPOSFlag は演奏の進みで倒されるので、読み込んだときの値を残す)
-template<class Note>
-void MarkWrittenEvents(std::vector<Note>& notes) {
-	for (Note& note : notes) {
-		std::uint8_t events = 0;
-		if (note.GOGOFlag == GOGOTime::GOGOStart) { events |= WrittenEvent::GogoStart; }
-		if (note.GOGOFlag == GOGOTime::GOGOEnd) { events |= WrittenEvent::GogoEnd; }
-		if (note.JPOSFlag == 2) { events |= WrittenEvent::Jpos; }
-		note.WrittenEvents = events;
-	}
-}
-
-// 初めの BPM と HiSpeed: 最初の音符を過ぎるまで (時刻 0 ちょうどのコマなど) は、その音符のもの (0 だと、#BMSCROLL・#HBSCROLL の音符の位置が決まらない)
-template<class Note>
-void SetFirstTempo(ChartData& chart, const std::vector<Note>& notes) {
-	if (notes.empty()) { return; }
-	chart.NowBPM = notes.front().BPM;
-	if constexpr (requires { notes.front().HiSpeed; }) { chart.NowHiSpeed = notes.front().HiSpeed; }
 }
 
 // 良 1 回の点

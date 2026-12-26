@@ -430,18 +430,9 @@ bool ChartLoader::ConvertToTmg(std::string& path, bool fromDrag) {
 	if (!reader.Read(path)) {
 		return FailConversion(ChartDiagnosis(ChartError::ReadError, path).Describe(ctx_.lang));
 	}
-	// 変換器に渡す行 (コメントと前後の空白を除いたもの。変換器が行を書き換えるので、ここだけは行ごとの文字列にする)。
-	// (コメントを除くと WAVEURL: の "https://" の後ろも切れてしまうので、その行だけ元の行から読む)
-	std::vector<std::string> lines;
-	lines.reserve(reader.LineCount());
-	for (const std::string_view raw : reader.LineViews()) {
-		std::string line(Text::TrimView(Text::RemoveCommentView(raw)));
-		if (line.starts_with("WAVEURL:")) { line = "WAVEURL:" + ChartInfoReader::UrlValue(raw); }
-		lines.push_back(std::move(line));
-	}
-
 	TjaToTmgConverter converter;
-	if (!converter.Convert(lines)) {
+	const std::optional<std::string> converted = converter.Convert(reader.LineViews());
+	if (!converted) {
 		return FailConversion(ctx_.lang.Format("{0}の\n{1}行目でよろしくない書き方をしていたため、変換作業を中止します\nファイルの中身が変わっていることはないのでご安心を", path, NumberParse::ToString(converter.ErrorLine())));
 	}
 	// 元の .tja は保持する。出力先が存在するときは絶対に上書きしない。
@@ -455,11 +446,11 @@ bool ChartLoader::ConvertToTmg(std::string& path, bool fromDrag) {
 	}
 	// 同じフォルダの作業ファイルに書いてから、別名 .tmg へ確定する。
 	// Windows 上での rename は既存ターゲットを置き換えず、成功時は同一ボリューム内で確定する。
-	// (書き方は今までと同じ: テキストモードで 1 行ずつ。Windows では改行が CRLF になる)
+	// (テキストモードで書く。Windows では改行が CRLF になる)
 	const bool written = [&] {
 		std::ofstream out(temporary, std::ios::out);
 		if (!out.is_open()) { return false; }
-		for (const std::string& line : lines) { out << line << '\n'; }
+		out << *converted;
 		out.close();
 		return !out.fail();
 	}();

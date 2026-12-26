@@ -25,8 +25,9 @@ public:
 	// .tja で .tmg への書き換えが要るもの (ゲームが読むときに確かめて書き換える) は、ヘッダーまでしか確かめない。
 	// どのスレッドから呼んでもよい (options・lang は読むだけ)。
 	// courses: ヘッダーを読めたら、書いてあるコース (書いてある順) を入れる
+	// notices: 読めたが、書き間違いかもしれない所 (知らない命令) を入れる
 	// texts: #INCLUDE で取り込むファイルのうち、ファイルの代わりに読む文 (ChartSource::PathKey ごと。保存していない文)
-	static std::optional<ChartDiagnosis> Check(const std::string& path, std::string text, const ChartReadOptions& options, const Localization& lang, std::optional<std::vector<Course>>* courses = nullptr, const std::map<std::string, std::string>* texts = nullptr);
+	static std::optional<ChartDiagnosis> Check(const std::string& path, std::string text, const ChartReadOptions& options, const Localization& lang, std::optional<std::vector<Course>>* courses = nullptr, const std::map<std::string, std::string>* texts = nullptr, ChartNotices* notices = nullptr);
 	// path のファイルの中身を text として、コース course (無ければ最後に書かれたコース) を chart に読む (ゲームの読み込みと同じ解析。
 	// 曲の前の空白は足さない)。.tja で .tmg への書き換えが要るものは読まない (エラー)。seed: 乱数の種。どのスレッドから呼んでもよい
 	static ChartResult<void> ParseCourse(const std::string& path, std::string text, const ChartReadOptions& options, const Localization& lang, int course, ChartData& chart, unsigned int seed = 0, const std::map<std::string, std::string>* texts = nullptr);

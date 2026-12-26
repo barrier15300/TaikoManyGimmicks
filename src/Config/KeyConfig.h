@@ -112,14 +112,13 @@ public:
 	// 打面を order の順に調べ、最初に「押した瞬間」だった打面を返す。
 	// 旧実装の for (i = 0..9) { LD[i]; RD[i]; LK[i]; RK[i]; } と同じ走査順・同じラッチ挙動。
 	std::optional<DrumPad> FirstTriggered(KeyboardInput& input, std::initializer_list<DrumPad> order) const;
-	// 「押した瞬間」だった打面をすべて、FirstTriggered と同じ走査順 (割り当て番号ごとに order の順) で f に渡す。
-	// 同じ打面に割り当てたキーを複数同時に押したときは、押したキーの数だけ渡す
+	// このティックに押した打面をすべて、押した順に f(打面, 押した時刻 (sys::NowNs の時計)) へ渡す (押したキーの数だけ)
 	template<class F>
-	void ForEachTriggered(const KeyboardInput& input, std::initializer_list<DrumPad> order, F f) const {
-		for (int i = 0; i < kMaxKeysPerPad; ++i) {
-			for (DrumPad pad : order) {
+	void ForEachPress(const KeyboardInput& input, F f) const {
+		for (const input::KeyPress& press : input.Presses()) {
+			for (DrumPad pad : { DrumPad::LeftDon, DrumPad::RightDon, DrumPad::LeftKa, DrumPad::RightKa }) {
 				const std::vector<int>& keys = Keys(pad);
-				if (i < (int)keys.size() && input.Triggered(keys[(size_t)i])) { f(pad); }
+				if (std::find(keys.begin(), keys.end(), press.key) != keys.end()) { f(pad, press.ns); }
 			}
 		}
 	}

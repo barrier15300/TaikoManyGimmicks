@@ -13,10 +13,10 @@ namespace tmg {
 // を持ち、使う側は「処理が起こりうるノーツ」だけを集めてから配列の順に並べ直して、旧実装と同じ処理を行う。
 //
 // #LAYERSTART で重ねた譜面 (.tmg) では、重ねたノーツ (TMGNoteData::Layer) が配列では後ろ、時刻では前になる。
-// 順序が結果に効くもの (叩く相手・JPOSSCROLL・ゴーゴー・歌詞) は、重ねた譜面だけ時刻の順にする (Before・JposNotes・EventNotes・LyricNotes)。
+// 順序が結果に効くもの (叩く相手・JPOSSCROLL) は、重ねた譜面だけ時刻の順にする (Before・JposNotes)。ゴーゴーと歌詞は、いつも時刻の順 (EventNotes・LyricNotes)。
 // 太鼓さん大次郎の再現でも、段の中に同じ時間のまとまりを重ねて書けるので、叩く相手とゴーゴーの炎は時刻の順にする (Before・GogoNotes)。
 //
-// 時刻 (AbsTime) は読み込み後に変わらない。分岐 (IsBranch) は分岐が決まったとき (BranchDirector) に変わるので、
+// 音符 (時刻・種類など) は読み込み後に変わらない。どの段で叩けるか (NoteState::branch) は分岐が決まったとき (BranchDirector) に変わるので、
 // 分岐ごとの一覧は ChartData::BranchRevision が変わったら作り直す。
 class NoteIndex {
 public:
@@ -89,7 +89,7 @@ public:
 	};
 	const std::vector<FlowRun>& Flow() const { return flow_; } // 配列の順
 
-	// 段ごとに、流れているノーツをたどる道筋 (NoteTimeline::UpdateBpmSpawn が「次の BPMCHANGE」を探すのに使う)。
+	// 段ごとに、流れているノーツをたどる道筋 (NoteTimeline::BuildReturning が「次の BPMCHANGE」を探すのに使う)。
 	// 普通・玄人・達人の段 (分岐の外と、その段のまとまり) と、最後に今の流れ (分岐の外と、流れる段のまとまり)。譜面分岐の無い譜面では、今の流れだけ
 	class FlowLane {
 	public:
@@ -128,7 +128,7 @@ public:
 	// 範囲は「開始ノーツから、次の開始・終了ノーツの手前まで」(NoteTimeline::ApplyGradation が書き換える範囲)
 	int GradationSlotOf(int note) const { return note >= 0 && note < (int)gradationSlotOf_.size() ? gradationSlotOf_[note] : -1; }
 	const std::vector<int>& EventNotes() const { return eventNotes_; }      // ゴーゴー・LEVELHOLD
-	const TimeList& LyricNotes() const { return lyricNotes_; }              // 歌詞が変わるノーツ (重ねた譜面だけ。時刻の順)
+	const TimeList& LyricNotes() const { return lyricNotes_; }              // 歌詞が変わるノーツ (時刻の順)
 	// 太鼓さん大次郎の再現: 過ぎるとゴーゴーの炎が切り替わるノーツ (時刻の順。最後に過ぎたものの TJANoteData::DaijiroGogo が、炎の状態になる)。
 	// どの段が叩けるかで変わるので、分岐ごとの一覧と一緒に作り直す
 	const TimeList& GogoNotes() const { return gogoNotes_; }
@@ -137,7 +137,7 @@ private:
 	template<class Note> void BuildFrom(const std::vector<Note>& notes, const ChartData& chart);
 	template<class Note> void BuildBranchLists(const std::vector<Note>& notes, const ChartData& chart);
 	void BuildGogoNotes(const ChartData& chart);
-	void BuildOverlayNotes(const std::vector<TMGNoteData>& notes, BranchType now);
+	void BuildOverlayNotes(const ChartData& chart);
 	template<class Note> void BuildFlow(const std::vector<Note>& notes, const ChartData& chart);
 	bool Matches(const ChartData& chart) const;
 

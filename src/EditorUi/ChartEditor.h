@@ -124,7 +124,7 @@ public:
 	// F5: 再生を止めてほしいか (PlayingScene が見る。ReloadChart と同じく、読み直して止める)
 	bool TakeStopRequest();
 	// エクスプローラーの「この譜面を読み込む」: 読み込んでほしい譜面のファイル (SceneDirector が見る。ファイルを落としたときと同じ)
-	bool TakeLoadRequest(std::string& path);
+	bool TakeLoadRequest(std::string& path, int& course);
 	// 譜面の読み込みに失敗した (譜面制作モードでエディターを開いているとき。ChartLoader が読み込み画面で待つ):
 	// そのファイルを開いてエラーの行に印を付ける。直して保存すると TakeRetryRequest が true になる
 	void ReportLoadError(const ChartDiagnosis& error, const std::string& chartPath, int course);
@@ -135,7 +135,11 @@ public:
 	// 読めたが知らせたいこと (0.6.6α と数式の結果が違うなど。止めずにエディターに出す)
 	void ReportLoadWarnings(const std::vector<std::string>& warnings, size_t total); // (無ければ、前の知らせを消す)
 	// その譜面を読み込んでほしい (SceneDirector が TakeLoadRequest で受け取る。/MakeChart)
-	void RequestLoad(const std::string& path) { loadRequest_ = path; }
+	// course: 読むコース (無ければ、最後に書かれたコース)
+	void RequestLoad(const std::string& path, int course = 3) {
+		loadRequest_ = path;
+		loadRequestCourse_ = course;
+	}
 
 	// パネル (ドッキングするウィンドウ)
 	enum class Panel { Text, Waveform, Spectrogram, Onset, Timeline, Explorer, Inspector, Notes, Transform, Nearby, Tempo, Properties, Diff, Count };
@@ -168,6 +172,7 @@ private:
 		bool lintError = false;
 		int lintLine = 0;
 		std::string lintText;
+		std::map<int, std::string> lintNotices; // 読めたが、書き間違いかもしれない行 (知らない命令。行は 1 から)
 		std::vector<ChartLint::Course> courses; // 書いてあるコース (書き方の確かめで調べたもの)
 		int noteCount = 0, measureCount = 0;    // ファイル全体の音符 (0・8 以外の数字) と小節 (',') の数
 		std::vector<std::pair<int, int>> foldRegions; // 畳める範囲 (行 [始まり, 終わり]。変わったら text に渡し直す)
@@ -194,6 +199,7 @@ private:
 		Document* doc = nullptr;  // 確かめている文書 (終わったときに、まだ開いているかを見る)
 		int version = 0;
 		std::optional<ChartDiagnosis> result;
+		ChartNotices notices;
 		std::optional<std::vector<ChartLint::Course>> courses; // (ヘッダーを読めたら)
 	};
 	LintJob lint_;
@@ -268,6 +274,8 @@ private:
 	bool MapUsable(const Document& doc) const; // doc の行が、読み込んだ譜面と対応しているか
 	void AfterProgrammaticEdit(Document& doc); // 文をコードから書き換えた後 (未保存の印・色分け)
 	std::string CurrentText(const Document& doc) const; // エディターの今の文 (改行は "\n")
+	// text (改行は "\n") を、doc のファイルと同じ文字コード・改行・BOM にしたもの (その文字コードで書けない文字があれば nullopt)
+	static std::optional<std::string> FileBytes(const Document& doc, const std::string& text);
 	std::vector<std::string> CurrentLines(const Document& doc) const;
 	double SongNow() const; // 今の時刻 (曲の時刻。秒)
 	// F5: 譜面制作モードで止めていれば、テキストのカーソルの小節から再生する (未保存の変更があれば、保存して読み直してから)。再生中なら止める
@@ -486,6 +494,7 @@ private:
 	void ResetTransform();                    // 変えている値を全部捨てる
 	bool TransformHasChanges() const;         // 適用していない変更があるか
 	TransformWriter TransformFormat(double noteBpm) const; // 命令の書き方 (今の設定)
+	TransformWriter TransformFormat(const GradationEdit& grad) const; // その GRADATION の命令の書き方 (書く形は GRADATION ごと)
 	double TransformTimeUnit(double noteBpm) const;        // 秒数の刻み (秒。0 なら合わせない)
 	std::vector<NoteEditing::CommandInsert> TransformInserts() const; // 変えた値を書く命令 (音符ごとに、その前後に入れる行)
 	const TransformOutput& TransformResult(); // 変えた値を書いた文 (変えるたびに作り直す)
@@ -792,6 +801,7 @@ private:
 	Peaks peaks_;
 	ui::EditorWindowPlacement window_; // ウィンドウの位置と大きさ (editor_layout.ini に保存)
 	std::string loadRequest_;       // 読み込んでほしい譜面 (TakeLoadRequest)
+	int loadRequestCourse_ = 3;
 	bool loadTestDone_ = false;     // 動作確認用 (TMG_EDITOR_TEST_LOAD)
 	std::string reopenFor_;         // 動作確認用: この譜面を読み込み終えたら、エディターを開き直す (TMG_EDITOR_TEST_LOAD_CLOSED)
 	float axisWidth_ = 600;         // 時間軸のパネルの幅 (今の時刻を追いかけるときに使う。一番広いもの)
@@ -855,7 +865,6 @@ private:
 		char Type = '0';
 		BranchType IsBranch = BranchType::Null;
 		bool DummyFlag = false;
-		bool RollFlag = false;
 		unsigned int RollEndIndex = 0;
 	};
 	class SnapMarker {   // 譜面の文に書いてある命令 1 つ (ノーツエディターの印)
@@ -940,6 +949,18 @@ private:
 		bool openRequested = false; // 次に窓を開く
 	};
 	NewEntryState newEntry_;
+	// .tja を .tmg に変換する (「ファイル」のメニュー。作るファイルの名前を入れる窓)
+	class ConvertState {
+	public:
+		std::string path;           // 変換する .tja (空なら変換していない)
+		std::string name;           // 作るファイルの名前
+		std::string error;
+		bool openRequested = false; // 次に窓を開く
+	};
+	ConvertState convert_;
+	void BeginConvert(const Document& doc);
+	void DrawConvertPopup();
+	bool ConvertToTmg(); // convert_ のとおりに作って開く (できなければ convert_.error に理由)
 	void NewEntryMenuItems(const std::string& folder); // 右クリックのメニューの「新しいフォルダ...」「新しいファイル...」
 	void DrawNewEntryPopup();
 	bool CreateNewEntry();

@@ -1,5 +1,6 @@
 // 譜面エディターの画面の部品: フレーム・ウィンドウ・送り・並べ方・ID
 #include "Gui/GuiInternal.h"
+#include "Util/TextLines.h"
 
 #include <algorithm>
 #include <cmath>
@@ -794,13 +795,10 @@ void Gui::PopFontSize() {
 float State::TextWidth(std::string_view text) const { return sdl::RmlFonts().TextWidth(CurrentFont(), text); }
 
 Vec2 State::TextSize(std::string_view text) const {
-	Vec2 size(0, CurrentSize());
-	for (std::size_t start = 0;;) {
-		const std::size_t end = text.find('\n', start);
-		size.x = (std::max)(size.x, TextWidth(text.substr(start, end == std::string_view::npos ? end : end - start)));
-		if (end == std::string_view::npos) { break; }
-		start = end + 1;
-		size.y += LineStepOf(CurrentSize());
+	Vec2 size;
+	for (const std::string_view line : TextLines(text)) {
+		size.x = (std::max)(size.x, TextWidth(line));
+		size.y += size.y == 0 ? CurrentSize() : LineStepOf(CurrentSize());
 	}
 	size.x = std::ceil(size.x);
 	return size;

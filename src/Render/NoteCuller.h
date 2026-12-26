@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "Platform.h"
 #include "Chart/ChartData.h"
-#include "Play/NoteIndex.h"
+#include "Play/NoteTimeline.h"
 
 namespace tmg {
 
@@ -20,10 +20,10 @@ namespace tmg {
 //           (小節線の長さ・太さ・ノーツ画像の大きさ・分岐アニメのずれを含めて判断する)
 //
 // 位置が時刻以外で決まるもの:
-//   - SUDDEN で止まっている (SuddenFlag == 1) ノーツ: NoteTimeline が毎フレーム集めた一覧を必ず候補に入れる
+//   - SUDDEN で止まっている (NoteMotion::Stopped) ノーツ: NoteTimeline が毎フレーム集めた一覧を必ず候補に入れる
 //     (出現前 (2) は描かれない。動き出した後 (0) は通常の式なので一覧で探せる)
 //   - TJA の連打・風船: 始点と終点の両方の時刻で探す (どちらかが描画範囲に入れば描かれる)。叩いている間
-//     (RollFlag / BalloonFlag == 1) は位置に関係なく描かれるので、旗を毎フレーム見て候補に入れる
+//     (NoteState::Going) は位置に関係なく描かれるので、状態を毎フレーム見て候補に入れる
 //   - GRADATION の範囲のノーツ: スクロールなどが「指定した値の間をイージングで」動く。イージングのはみ出し
 //     (Back・Elastic など) も含めた値の範囲から、k の最小・時刻のずれの最大・ずれの最大を求めて一覧に入れる
 // 次のものは必ず候補に入れる: TMG の連打・風船 (位置に関係なく描く)、始点か終点に SUDDEN が付いた TJA の連打・風船、
@@ -64,9 +64,8 @@ public:
 	// 描く候補のノーツ番号 (配列の後ろから = 奥から描く順)
 	//   rangeDistance:  判定枠から描画範囲のいちばん遠い角までの距離
 	//   screenDistance: 判定枠から画面のいちばん遠い角までの距離
-	//   stoppedSudden:  SUDDEN で止まっているノーツ (NoteTimeline::StoppedSuddenNotes)
-	const std::vector<int>& Candidates(const ChartData& chart, double nowTime, double rangeDistance, double screenDistance,
-		const std::vector<int>& stoppedSudden);
+	//   timeline:       SUDDEN で止まっているか・#NOTESPAWN で出ているか
+	const std::vector<int>& Candidates(const ChartData& chart, const NoteTimeline& timeline, double nowTime, double rangeDistance, double screenDistance);
 
 private:
 	template<class Note> void Build(const std::vector<Note>& notes, const ChartData& chart, const NoteIndex& index, const Metrics& metrics);

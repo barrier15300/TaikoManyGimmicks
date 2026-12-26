@@ -15,6 +15,8 @@ namespace tmg {
 //       小節送りは選曲画面と同じく、押した分だけ積み上げて 1 小節ずつ演出する (積むほど速い)
 //       ノーツの状態はカーソルの小節を境に決まる (前は通過済み、以降は未判定)
 //   - 再生中: 曲が終わるか Q で停止 (譜面を読み直して停止中に戻る)
+//   - 演奏の途中で譜面制作モードを入れたとき (F2) は、次に読み込む譜面から。その演奏は最後まで普通の演奏として続き、成績も残る。
+//     ただし Q を押せば、その場で停止して、譜面を調べられる (譜面エディターを開いたときは、その演奏から譜面制作モードとして扱う)
 //   - 譜面エディター (別のウィンドウ) の F5: 停止中ならテキストのカーソルの小節から再生、再生中なら Q と同じく停止 (ChartEditor::TakePlayRequest・TakeStopRequest)
 //
 // 演奏中 (譜面制作モードでないとき) の Esc は一時停止: 続ける・やり直す (読み直して初めから)・選曲画面へ を選ぶ。
@@ -39,13 +41,16 @@ public:
 	bool IsRenderingExport() const { return export_ && export_->recorder.GetPhase() == RecordSession::Phase::Rendering; }
 	// スキンを読み直した: 譜面が決めた効果音の音量 (#CHANGESEVOL) を、次の処理で掛け直す
 	void OnSkinReloaded() {
-		if (play_) { play_->seVolume.reset(); }
+		if (!play_) { return; }
+		play_->seVolume.reset();
+		play_->CancelAutoSounds(); // (前のスキンの音に渡した分は、もう鳴らない)
 	}
 
 private:
 	void UpdateEditMode();   // 譜面制作モードで停止中
 	void UpdatePlayMode();   // 演奏中
-	void StepPlay();         // 演奏中: ChartData::NowTime までを進めて、叩く (オート演奏か、このティックに押した打面)
+	void StepPlay();         // 演奏中: ChartData::NowTime までを進めて、叩く (オート演奏か、このティックに押した打面。打面は、押した時刻に叩いたことにする)
+	void AdvanceTo(double time); // 演奏中: 譜面の時刻 time までを進める (叩かない)
 	void HandleEditKeys();
 	void StartFromCursor();  // 譜面制作モード: カーソルの小節 (BarlineIndex) から再生を始める
 	void StartFrom(double time); // 譜面制作モード: 譜面の時刻 time から再生を始める (小節の途中からでも)
@@ -63,6 +68,8 @@ private:
 	void ApplyReplayKeys(double time);
 	void EndExport();                // 書き出しをやめる (仕上がっていなければ止めて消す。仕上がったものは残る)
 	void CancelExport();             // 書き出しを Esc で取り消して選曲画面へ
+	// 今の譜面を、譜面制作モードのものとして扱うか (Esc で選曲画面へ戻る・曲が終わったら停止中に戻る)
+	bool ForEdit() const;
 	void ReloadForEdit();            // 曲を止め、譜面制作モード (停止中) で譜面を読み直す
 	void LeaveToSongSelect();        // 曲を捨てて選曲画面へ
 	// ---- 一時停止 (演奏中の Esc。続ける・やり直す・選曲画面へ) ----
@@ -83,12 +90,15 @@ private:
 		bool forceEnded = false;        // .tmg の #FORCEEND で演奏を終えた (この後は判定を進めない)
 		std::optional<double> seVolume; // 今の効果音の音量 (百分率。ApplyChartSeVolume が決めたもの)
 		double silentEndTime = 0;       // 音源なしの場合の譜面終了時刻
+		double steppedTo = 0;           // 演奏中: ここまで進めた (譜面の時刻。始めは、演奏を始めた時刻)
+		bool steppedByAuto = false;     // 演奏中: そのとき、オートだった
 	};
 	// 演奏画面に入る・途中から再生する (from: その時刻)・譜面を差し替えるとき: 1 回の演奏だけの物を、今の譜面で作り直す (PlaySession の分も)
 	void NewPlay(std::optional<double> from = std::nullopt);
 
 	GameContext& ctx_;
 	std::optional<Play> play_; // (この画面にいる間だけある)
+	bool enteredForEdit_ = false; // 譜面制作モードで読み込んだ譜面 (途中で F2 を押しても変わらない)
 	PlayingRenderer renderer_;
 	StepMotion barMotion_; // 譜面制作モードの小節送りの演出 (選曲画面と同じ動き)
 

@@ -65,6 +65,20 @@ public:
 	std::vector<std::string> messageArgs;
 };
 
+// 読めたが、書き間違いかもしれない所 (知らない命令など。譜面エディターの書き方の確かめだけが使う。演奏では何も出さない)。
+// 同じ行を何度読んでも (#LOOP・取り込んだファイル・コースごとの読み込み) 1 つにまとめる
+class ChartNotices {
+public:
+	void Add(ChartDiagnosis notice) {
+		std::pair<std::string, int> at(notice.path, notice.line);
+		items_.try_emplace(std::move(at), std::move(notice));
+	}
+	const std::map<std::pair<std::string, int>, ChartDiagnosis>& Items() const { return items_; } // (ファイルと行の順)
+
+private:
+	std::map<std::pair<std::string, int>, ChartDiagnosis> items_;
+};
+
 // 値またはエラー (BaseTaikoProject の Result<T, diagnosis> に相当)
 template<class T>
 class ChartResult {

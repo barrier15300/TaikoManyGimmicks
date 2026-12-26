@@ -93,6 +93,8 @@ public:
 	ChartResult<void> Parse(ChartSource& source, const ChartInfo& info, const CourseInfo& course);
 	// 進み具合を書く先 (読み込み画面の表示用。なくてよい)
 	void SetProgress(LoadProgress* progress) { progress_ = progress; }
+	// 知らない命令を知らせる先 (譜面エディターの書き方の確かめ用。なくてよい。演奏では黙って読み飛ばす)
+	void SetNotices(ChartNotices* notices) { notices_ = notices; }
 
 	// スキン既定値 (小節線サイズ) を入れた新しいノーツ
 	TMGNoteData NewNote() const;
@@ -373,6 +375,7 @@ private:
 	// 0..max の整数 (sys::Random(max)・DxLib の GetRand(max) と同じ範囲)
 	int Random(int max) const { return std::uniform_int_distribution<int>(0, max)(random_); }
 	LoadProgress* progress_ = nullptr;
+	ChartNotices* notices_ = nullptr;
 };
 
 } // namespace tmg

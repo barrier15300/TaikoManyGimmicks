@@ -1,7 +1,6 @@
 ﻿#pragma once
 #include "App/GameContext.h"
 #include "Core/FixedText.h"
-#include "Play/NoteTimeline.h"
 #include "Render/CullCheck.h"
 #include "Render/DebugTextPadder.h"
 #include "Render/NoteCuller.h"
@@ -19,12 +18,9 @@ public:
 	explicit PlayingRenderer(GameContext& ctx);
 	void Draw();
 
-	// ノーツの演出状態 (NoteTimeline) を今の時刻に合わせる。譜面制作モードで再生を始める直前に、停止中のまま
+	// ノーツの様子 (GameContext::timeline) を今の時刻に合わせる。譜面制作モードで再生を始める直前に、停止中のまま
 	// (時刻をカーソルの小節にしてから) 呼ぶ。描画を待たずに、最初のティックから LEVELHOLD・ゴーゴーなどが正しい状態で始まるように
 	void SyncTimeline();
-
-	// 譜面制作モードで止めているときに譜面を差し替える前: 演奏の進みで書き換わった状態を、読み込んだときの値に戻す
-	void RestoreBeforeSwap() { timeline_.RestoreInitial(); }
 
 	// 演奏画面に入ったとき: それまで (選曲画面など) のクリックを、ノーツの中身の一覧の開閉に数えないようにする
 	void ResetInspector() { inspector_.Reset(ctx_.mouse); }
@@ -44,7 +40,10 @@ private:
 	void DrawNotes(const NoteLook& look);
 	// ノーツ 1 個を描くか (旧実装の描画ループの判定)。描くなら描く形を返す。描画とカリングの確認が同じ判定を使う
 	std::optional<CullCheck::Planned> PlanTjaNote(int index, double nowTime, double originX, double originY) const;
-	std::optional<CullCheck::Planned> PlanTmgNote(int index, double nowTime, double originX, double originY);
+	std::optional<CullCheck::Planned> PlanTmgNote(int index, double nowTime, double originX, double originY) const;
+	// ノーツ index の、判定枠から見た位置 (今の様子で)
+	std::pair<double, double> TjaOffsets(int index, double nowTime) const;
+	std::pair<double, double> TmgOffsets(int index, double nowTime) const;
 	std::vector<NoteSprite> plannedNotes_; // PlanNotes: このフレームに描くノーツ (奥から。使い回す)
 	bool gridDrawn_ = false;               // このフレームのグリッドを描いたか
 	double planSeconds_ = 0;               // PlanNotes でノーツを選ぶのにかかった時間 (デバッグ表示)
@@ -91,7 +90,6 @@ private:
 
 	GameContext& ctx_;
 	NoteRenderer noteRenderer_;
-	NoteTimeline timeline_;
 	NoteInspector inspector_;
 	DebugTextPadder debugPadder_; // デバッグ表示の数字の桁をそろえる
 	CullCheck cullCheck_;     // noteRenderer_ より後に置く (コンストラクタで参照する)

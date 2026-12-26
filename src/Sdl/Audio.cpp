@@ -1,6 +1,6 @@
 ﻿// SDL3 のラッパー: 音 (SDL3 のオーディオストリームに自前で混ぜる)
 //
-// 出力は 48kHz・float・ステレオ。オーディオのスレッドが SDL のコールバックから Mix を呼び、鳴っている声を混ぜる。
+// 出力は float・ステレオ。周波数は 48kHz (設定 LowLatencyAudio なら、装置の周波数)。オーディオのスレッドが SDL のコールバックから Mix を呼び、鳴っている声を混ぜる。
 //   - 読み込んだ音 (Load / LoadAsync): 全部ステレオの float にしてから鳴らす
 //   - ストリーミング (LoadStream): 変換用のスレッドが少し先まで変換してリングバッファに入れ、Mix がそこから読む
 // 読み込み (LoadAsync・ストリーミングの変換) は Sound を破棄すると取りやめる (スレッドは待たない)。
@@ -26,7 +26,6 @@
 namespace tmg::sdl {
 namespace {
 
-constexpr int kOutputRate = 48000;
 constexpr int kChunkFrames = 4096;
 
 using Bytes = std::shared_ptr<const std::vector<unsigned char>>;
@@ -219,7 +218,27 @@ struct Voice {
 	double speed = 1;    // この声だけの速さの倍率 (Sound::PlayVoice。周波数に掛ける)
 	std::uint64_t order = 0; // 何回目に鳴らし始めたか (SoundObject::plays)
 	double chunkStart = 0;   // 今の区切り (Feed 1 回分) の頭での position (区切りの間の再生位置を、時刻で答えるのに使う)
-	std::optional<double> startSec; // 止めた位置から鳴らし始めた時刻 (秒。まだ 1 度も混ぜていない間だけ)
+	std::optional<double> startSec; // 止めた位置から鳴らし始めた (鳴らし始める) 時刻 (秒。まだ 1 度も混ぜていない間だけ)
+	bool ownGain = false;    // gain だけで鳴らす (SoundObject::gain を掛けない。予約した音)
+	int begin = 0;           // 今の区切りの中で、鳴り始めるフレーム (BeginChunk)
+
+	// 初めから鳴らす
+	void StartFromTop(float voiceGain, double voiceSpeed, bool voiceLoop) {
+		position = chunkStart = 0;
+		startSec.reset();
+		gain = voiceGain;
+		ownGain = false;
+		speed = voiceSpeed;
+		loop = voiceLoop;
+		playing = true;
+	}
+};
+
+// 先の時刻に鳴らす予約 (Sound::Reserve)。鳴り始めるときに声を選ぶ (それまで声をふさがない)
+struct Reservation {
+	std::uint64_t id = 0;
+	double atSec = 0;
+	float gain = 1;
 };
 
 // 出力の装置が、混ぜた音を取りに来る時刻 (Feed の時刻)
@@ -271,6 +290,7 @@ struct SoundObject {
 	std::shared_ptr<const StereoData> data;
 	std::shared_ptr<Stream> stream;
 	std::vector<Voice> voices;
+	std::vector<Reservation> reserved; // 時刻の順
 	int current = 0;         // 最後に鳴らした声
 	std::uint64_t plays = 0; // 鳴らし始めた数
 	float gain = 1;
@@ -298,6 +318,8 @@ namespace {
 
 struct Mixer {
 	SDL_AudioStream* output = nullptr;
+	int rate = 48000; // 混ぜる周波数 (出力を開くときに決める。開いている間は変わらない)
+	std::uint64_t reservations = 0; // 予約した数 (予約の番号。mutex で守る)
 	std::mutex mutex; // sounds と各 SoundObject のロックで守る部分 (オーディオのスレッドと共有)
 	std::vector<std::shared_ptr<SoundObject>> sounds;
 	std::vector<float> buffer;
@@ -441,32 +463,38 @@ void RunStream(std::shared_ptr<Stream> stream) {
 // ---------------------------------------------------------------------------
 // ミキサー (オーディオのスレッド)
 // ---------------------------------------------------------------------------
-// 声 1 つの、今の区切りの混ぜ始め。混ぜ始めるフレームを返す (その前は無音)。step: 出力 1 フレームで進む長さ (元のデータのフレーム)
+// 時刻 atSec に鳴らすはずの音が、今の区切りの頭から何フレーム目に鳴り始めるか (負なら、もう過ぎている)
 //
-// 止めた位置から鳴らし始めた声は、鳴らし始めてから区切りが来るまで、0〜1 区切り待たされる。区切りの頭からそのまま鳴らすと、
-// 待った長さだけ、鳴り始めの時刻が毎回ばらつく。いつも「鳴らし始めた時刻 + 半区切り」に鳴り始めるように、
-// 遅れていればその分だけ先の位置から、早ければその分だけ待ってから鳴らす (半区切りは、待つ長さの平均)
-int BeginChunk(Voice& voice, double step, int frames) {
-	const FeedClock& clock = M().clock;
-	double late = 0; // 鳴り始めるはずの時刻から、区切りの頭までの遅れ (秒)
-	if (voice.startSec) {
-		late = clock.Start() - (*voice.startSec + clock.Chunk() / 2);
-		voice.startSec.reset();
-	}
-	if (late > 0) { voice.position += late * kOutputRate * step; }
-	const int begin = late < 0 ? std::min((int)std::lround(-late * kOutputRate), frames) : 0;
-	voice.chunkStart = voice.position - begin * step;
-	return begin;
+// 鳴らし始めてから区切りが来るまで、0〜1 区切り待たされる。区切りの頭からそのまま鳴らすと、待った長さだけ、鳴り始めの時刻が
+// 毎回ばらつく。そこで、いつも「鳴らし始めた時刻 + 半区切り」に鳴り始めるようにする (半区切りは、待つ長さの平均)
+double FramesUntil(double atSec) {
+	const Mixer& m = M();
+	return (atSec + m.clock.Chunk() / 2 - m.clock.Start()) * m.rate;
 }
 
-void MixData(SoundObject& sound, float* out, int frames) {
+// 声 1 つの、今の区切りの混ぜ始めを決める (voice.begin。その前は無音)。step: 出力 1 フレームで進む長さ (元のデータのフレーム)
+// 止めた位置から鳴らし始めた声は、遅れていればその分だけ先の位置から、早ければその分だけ待ってから鳴らす
+void BeginChunk(Voice& voice, double step, int frames) {
+	voice.begin = 0;
+	if (voice.startSec) {
+		const double wait = FramesUntil(*voice.startSec);
+		if (!(wait < frames)) { // まだ先 (次の区切りで見直す)
+			voice.begin = frames;
+			return;
+		}
+		voice.startSec.reset();
+		if (wait > 0) { voice.begin = (std::min)((int)std::lround(wait), frames); }
+		else { voice.position -= wait * step; }
+	}
+	voice.chunkStart = voice.position - voice.begin * step;
+}
+
+// 鳴っている声を、区切りの中の from 〜 to フレームに混ぜる
+void MixVoices(SoundObject& sound, double step, float* out, int from, int to) {
 	const StereoData& data = *sound.data;
-	if (data.frames <= 0) { return; }
-	const double step = (sound.frequency > 0 ? sound.frequency : data.rate) / (double)kOutputRate;
 	for (Voice& voice : sound.voices) {
 		if (!voice.playing) { continue; }
-		const int begin = BeginChunk(voice, step * voice.speed, frames);
-		for (int i = begin; i < frames; ++i) {
+		for (int i = (std::max)(from, voice.begin); i < to; ++i) {
 			if (voice.position >= (double)data.frames) {
 				if (voice.loop) { voice.position = std::fmod(voice.position, (double)data.frames); }
 				else { voice.playing = false; break; }
@@ -476,12 +504,38 @@ void MixData(SoundObject& sound, float* out, int frames) {
 			const long long next = index + 1 < data.frames ? index + 1 : (voice.loop ? 0 : index);
 			const float* a = &data.samples[(size_t)index * 2];
 			const float* b = &data.samples[(size_t)next * 2];
-			const float gain = sound.gain * voice.gain;
+			const float gain = voice.ownGain ? voice.gain : sound.gain * voice.gain;
 			out[i * 2] += (a[0] + (b[0] - a[0]) * frac) * gain;
 			out[i * 2 + 1] += (a[1] + (b[1] - a[1]) * frac) * gain;
 			voice.position += step * voice.speed;
 		}
 	}
+}
+
+void MixData(SoundObject& sound, float* out, int frames) {
+	if (sound.data->frames <= 0) { return; }
+	const double step = (sound.frequency > 0 ? sound.frequency : sound.data->rate) / (double)M().rate;
+	for (Voice& voice : sound.voices) {
+		if (voice.playing) { BeginChunk(voice, step * voice.speed, frames); }
+	}
+	// この区切りで鳴り始める予約: そこまでを混ぜてから、声を選んで鳴らし始める (選んだ声で鳴っていた音は、そこで止まる)
+	int mixed = 0;
+	size_t started = 0;
+	for (; started < sound.reserved.size(); ++started) {
+		const Reservation& reservation = sound.reserved[started];
+		const double wait = FramesUntil(reservation.atSec);
+		if (!(wait < frames)) { break; }
+		const int begin = std::clamp((int)std::lround(wait), mixed, frames);
+		MixVoices(sound, step, out, mixed, begin);
+		mixed = begin;
+		Voice& voice = sound.TakeVoice();
+		voice.StartFromTop(reservation.gain, 1, false);
+		voice.ownGain = true;
+		voice.begin = begin;
+		voice.chunkStart = -begin * step;
+	}
+	sound.reserved.erase(sound.reserved.begin(), sound.reserved.begin() + (std::ptrdiff_t)started);
+	MixVoices(sound, step, out, mixed, frames);
 }
 
 void MixStream(SoundObject& sound, float* out, int frames) {
@@ -490,7 +544,7 @@ void MixStream(SoundObject& sound, float* out, int frames) {
 	if (!voice.playing) { return; }
 	std::unique_lock<std::mutex> lock(stream.mutex, std::try_to_lock);
 	if (!lock.owns_lock()) { return; } // 変換用のスレッドが書いている: この回は鳴らさない (すぐ空く)
-	const double step = (sound.frequency > 0 ? sound.frequency : stream.rate) / (double)kOutputRate;
+	const double step = (sound.frequency > 0 ? sound.frequency : stream.rate) / (double)M().rate;
 	for (int i = 0; i < frames; ++i) {
 		const long long index = (long long)voice.position;
 		if (stream.endFrame >= 0 && index >= stream.endFrame) {
@@ -527,7 +581,7 @@ void SDLCALL Feed(void*, SDL_AudioStream* output, int additionalAmount, int) {
 	{
 		std::lock_guard<std::mutex> lock(m.mutex);
 		target = m.masterTarget;
-		m.clock.Advance(now, frames / (double)kOutputRate);
+		m.clock.Advance(now, frames / (double)m.rate);
 		for (const auto& sound : m.sounds) {
 			if (sound->stream) { MixStream(*sound, out, frames); }
 			else if (sound->data) { MixData(*sound, out, frames); }
@@ -562,11 +616,26 @@ void SeekLocked(SoundObject& sound, Voice& voice, long long frame) {
 	voice.chunkStart = voice.position;
 }
 
+// 今の位置から鳴らす (ロックした状態で呼ぶ)。startSec: 鳴らし始める時刻 (Voice::startSec)
+void StartLocked(SoundObject& sound, Voice& voice, std::optional<double> startSec = std::nullopt) {
+	voice.loop = false;
+	voice.gain = 1;
+	voice.ownGain = false;
+	voice.speed = 1;
+	voice.startSec = startSec;
+	if (sound.stream) {
+		std::lock_guard<std::mutex> lock(sound.stream->mutex);
+		sound.stream->loop = false;
+	}
+	voice.playing = true;
+}
+
 } // namespace
 
-bool AudioInit() {
+bool AudioInit(int rate) {
 	Mixer& m = M();
-	const SDL_AudioSpec spec{ SDL_AUDIO_F32, 2, kOutputRate };
+	m.rate = rate;
+	const SDL_AudioSpec spec{ SDL_AUDIO_F32, 2, m.rate };
 	m.output = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, Feed, nullptr);
 	if (m.output == nullptr) { return false; }
 	SDL_ResumeAudioStreamDevice(m.output);
@@ -698,31 +767,42 @@ void Sound::PlayBack(bool fromTop) const {
 	if (!object_ || object_->loadState != 0) { return; }
 	std::lock_guard<std::mutex> lock(M().mutex);
 	SoundObject& sound = *object_;
-	Voice* voice = fromTop ? &sound.TakeVoice() : &sound.voices[(size_t)sound.current];
-	if (fromTop) { SeekLocked(sound, *voice, 0); }
-	voice->loop = false;
-	voice->gain = 1;
-	voice->speed = 1;
-	voice->startSec.reset();
-	if (!fromTop) { voice->startSec = NowSec(); }
-	if (sound.stream) {
-		std::lock_guard<std::mutex> streamLock(sound.stream->mutex);
-		sound.stream->loop = false;
+	if (fromTop) {
+		Voice& voice = sound.TakeVoice();
+		SeekLocked(sound, voice, 0);
+		StartLocked(sound, voice);
 	}
-	voice->playing = true;
+	else { StartLocked(sound, sound.voices[(size_t)sound.current], NowSec()); }
+}
+
+void Sound::PlayBackAt(double atSec) const {
+	if (!object_ || object_->loadState != 0 || !std::isfinite(atSec)) { return; }
+	std::lock_guard<std::mutex> lock(M().mutex);
+	StartLocked(*object_, object_->voices[(size_t)object_->current], atSec);
+}
+
+std::uint64_t Sound::Reserve(double atSec, int volume255) const {
+	if (!object_ || object_->loadState != 0 || object_->stream || !std::isfinite(atSec)) { return 0; }
+	Mixer& m = M();
+	std::lock_guard<std::mutex> lock(m.mutex);
+	if (m.output == nullptr) { return 0; } // (音の出力が無い間は、予約がたまるだけになる)
+	std::vector<Reservation>& reserved = object_->reserved;
+	const auto at = std::upper_bound(reserved.begin(), reserved.end(), atSec, [](double time, const Reservation& r) { return time < r.atSec; });
+	reserved.insert(at, Reservation{ ++m.reservations, atSec, audio::GainOf(volume255) });
+	return m.reservations;
+}
+
+void Sound::CancelReserved(std::uint64_t id) const {
+	if (!object_ || id == 0) { return; }
+	std::lock_guard<std::mutex> lock(M().mutex);
+	std::erase_if(object_->reserved, [id](const Reservation& r) { return r.id == id; });
 }
 
 void Sound::PlayVoice(int volume255, double speed, bool loop) const {
 	if (!object_ || object_->loadState != 0 || object_->stream) { return; }
 	std::lock_guard<std::mutex> lock(M().mutex);
 	SoundObject& sound = *object_;
-	Voice& voice = sound.TakeVoice();
-	voice.position = 0;
-	voice.startSec.reset();
-	voice.loop = loop;
-	voice.gain = audio::GainOf(volume255);
-	voice.speed = speed > 0 && std::isfinite(speed) ? speed : 1;
-	voice.playing = true;
+	sound.TakeVoice().StartFromTop(audio::GainOf(volume255), speed > 0 && std::isfinite(speed) ? speed : 1, loop);
 }
 
 void Sound::PlayLoop(double startSeconds) const {
@@ -752,6 +832,7 @@ void Sound::PlayLoop(double startSeconds) const {
 	voice.startSec.reset();
 	voice.loop = true;
 	voice.gain = 1;
+	voice.ownGain = false;
 	voice.speed = 1;
 	voice.playing = true;
 }
@@ -760,6 +841,7 @@ void Sound::Stop() const {
 	if (!object_) { return; }
 	std::lock_guard<std::mutex> lock(M().mutex);
 	for (Voice& voice : object_->voices) { voice.playing = false; }
+	object_->reserved.clear();
 }
 
 bool Sound::IsPlaying() const {
@@ -815,7 +897,7 @@ long long Sound::PositionSample() const {
 		? voice.position + clock.Within(now - *voice.startSec) * rate
 		: voice.chunkStart + (clock.SinceStart(now) + clock.Chunk() / 2) * rate;
 	const double frames = (double)object_->data->frames;
-	return (long long)(voice.loop && frames > 0 ? std::fmod(position, frames) : std::min(position, frames));
+	return (long long)(voice.loop && frames > 0 ? std::fmod(position, frames) : std::clamp(position, 0.0, frames)); // (鳴り始めるのを待っている間は 0)
 }
 
 long long Sound::TotalSamples() const {

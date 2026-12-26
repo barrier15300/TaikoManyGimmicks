@@ -52,6 +52,8 @@ public:
 
 	// TMG 形式 "#CMD(a, b(c, d), e)" の括弧内をトップレベルの ',' で分割する (旧 GetStringData)
 	static std::vector<std::string> Arguments(const std::string& line);
+	// 命令の括弧の中を、丸ごと 1 つの引数として読む (歌詞の文など、コンマも中身のもの)
+	static std::string WholeArgument(const std::string& line);
 
 	// "a~b~c" を数式として評価した列にする (旧 GetGradationData)
 	static std::vector<double> GradationValues(const std::string& text, const Localization& lang);

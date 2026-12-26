@@ -5,8 +5,10 @@
 // キーボードの配列 (日本語 / 英語など) は OS の設定から調べて、その配列で DirectInput が返すのと同じキーコードにする。
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace tmg {
 
@@ -45,8 +47,17 @@ namespace input {
 
 // 今押されているキー (キーコードの位置が 1)。前に読んでから今までに押して離したキーも、1 回だけ 1 にする (短く叩いた入力を落とさない)
 // (0: 離している・1: 押している・KeyTapped: 前に呼んだときより後に、新しく押された)
-void KeyboardState(std::array<char, Key::Count>& state);
+// presses: 前に呼んだときより後に押されたキーを、押した順に足す (同じキーを何回も押していれば、その数だけ)
+class KeyPress {
+public:
+	int key = Key::None;
+	std::int64_t ns = 0; // 押した時刻 (sys::NowNs の時計)。正確な時刻が分からなければ、イベントを取り出した時刻
+};
+void KeyboardState(std::array<char, Key::Count>& state, std::vector<KeyPress>* presses = nullptr);
 inline constexpr char KeyTapped = 2;
+// 押した時刻を正確に取るか。Windows では、別のスレッドで生の入力 (Raw Input) を受け取って、押した瞬間の時刻を付ける
+// (ウィンドウのメッセージに付いてくる時刻は、約 16 ミリ秒きざみしかない)。ほかの OS では、いつも正確
+void SetPrecisePressTime(bool precise);
 // キーの名前 (表示用。今のキーボードの配列で、そのキーで入力される文字など)
 std::string KeyName(int key);
 

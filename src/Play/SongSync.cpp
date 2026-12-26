@@ -19,7 +19,7 @@ void SongSync::PlayFrom(ChartData& chart, double elapsed) {
 		return;
 	}
 	song.SetPositionSample((long long)(std::max)(target, 0.0));
-	song.PlayBack(false);
+	song.PlayBackAt(chart.NowClock.RealTimeOf((std::max)(chart.NowTime, chart.BlankTime)));
 	if (!song.IsPlaying()) { failed_ = true; } // 鳴らせなかった (音声の出力が無いなど)。譜面の時刻で終わる
 	sinceCheck_.Start();
 	settling_ = true;
@@ -36,10 +36,10 @@ void SongSync::Update(ChartData& chart, double playSpeed, double threshold) {
 	const int frequency = chart.Song.frequency;
 	const double elapsed = chart.NowTime - chart.BlankTime; // 曲の頭からの譜面上の時刻
 
-	// 鳴らし始め: 曲の頭を過ぎていれば、どれだけ遅れていても時計の位置から
+	// 鳴らし始め: 曲の頭の少し前になったら、曲の頭の時刻に鳴るように。過ぎていれば、どれだけ遅れていても時計の位置から
 	if (!started_) {
-		if (!(elapsed > 0)) { return; } // まだ曲の頭の前 (NaN もここ)
-		startDelay_ = elapsed;
+		if (!(elapsed > -kAhead * playSpeed_)) { return; } // まだ曲の頭より前 (NaN もここ)
+		startDelay_ = (std::max)(elapsed, 0.0);
 		PlayFrom(chart, elapsed);
 		return;
 	}
@@ -74,7 +74,7 @@ void SongSync::Update(ChartData& chart, double playSpeed, double threshold) {
 	lastCorrection_ = drift_;
 	++corrections_;
 	if (!(elapsed > 0)) {
-		// 時計の位置が曲の頭より前 (演奏中は時計が戻らないので、普通は起きない): 止めて、曲の頭を過ぎたら鳴らし直す
+		// 時計の位置が曲の頭より前 (演奏中は時計が戻らないので、普通は起きない): 止めて、曲の頭が近づいたら鳴らし直す
 		song.Stop();
 		started_ = false;
 		return;

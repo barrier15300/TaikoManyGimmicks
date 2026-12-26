@@ -106,11 +106,13 @@ bool Application::Initialize() {
 	window.iconResourceId = IDI_ICON1;
 	window.audioDriver = config.AudioDriver;
 	window.audioBufferFrames = config.AudioBufferFrames;
+	window.lowLatencyAudio = config.LowLatencyAudio;
 	window.renderDriver = config.RenderDriver;
 	if (!sys::Initialize(window)) {
 		Dialog::Show(ctx_->lang.Format("初期化失敗、ソフトを終了します\n{0}", sys::LastError()), "Error", Dialog::Icon::Error);
 		return false;
 	}
+	input::SetPrecisePressTime(config.JudgeByPressTime);
 	if (!settingsError.empty()) { Dialog::Notify(settingsError, "Config", args.Records()); }
 	// 決めた描画エンジンで作れなかった (環境変数 SDL_GPU_DRIVER で決めているときは、そちらが勝つので知らせない)
 	if (!config.RenderDriver.empty() && config.RenderDriver != "Auto" && gfx::DriverName() != config.RenderDriver && std::getenv("SDL_GPU_DRIVER") == nullptr) {

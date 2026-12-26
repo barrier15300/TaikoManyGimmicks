@@ -99,7 +99,12 @@ struct InputState {
 	std::array<SDL_Scancode, Key::Count> scancodeOf{}; // キーコード → スキャンコード (SDL_SCANCODE_UNKNOWN なら無し)
 	std::array<int, SDL_SCANCODE_COUNT> keyOf{};      // スキャンコード → キーコード
 	bool mapped = false;
-	std::array<bool, SDL_SCANCODE_COUNT> tapped{}; // 前に KeyboardState を読んでから、ゲームのウィンドウで押したキー
+	// 前に KeyboardState を読んでから、ゲームのウィンドウで押したキー (押した順)
+	struct Tap {
+		SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
+		std::int64_t ns = 0;
+	};
+	std::vector<Tap> taps;
 	int clicked = 0;          // 前に MouseButtons(true) を読んでから、ゲームのウィンドウで押したボタン
 	int wheel = 0;
 	float wheelRemainder = 0; // 回した量のうち、まだ 1 に満たない分 (タッチパッドなどは、細かい量を何度も送ってくる)
@@ -176,6 +181,17 @@ bool DebugInput() {
 
 // ゲームのウィンドウへのイベントか (どのウィンドウへのものか分からない (0) ときも: OtherWindowHasKeyboard と同じく、ほかのウィンドウのときだけ外す)
 bool IsGameEvent(SDL_WindowID id) { return Window() != nullptr && (id == 0 || SDL_GetWindowID(Window()) == id); }
+
+// キーを押した時刻 (NowNs の時計)
+std::int64_t PressedAt(const SDL_KeyboardEvent& key) {
+	const std::int64_t now = NowNs();
+#ifdef _WIN32
+	// (キーボードの番号があるのは、生の入力で届いたものだけ。ウィンドウのメッセージで届いたものは、時刻が粗いので使わない)
+	if (key.which == 0) { return now; }
+#endif
+	constexpr std::int64_t kOldest = 1'000'000'000;
+	return now - std::clamp<std::int64_t>((std::int64_t)SDL_GetTicksNS() - (std::int64_t)key.timestamp, 0, kOldest);
+}
 
 // SDL のマウスのボタン → Mouse::Left などの OR
 int ButtonsOf(SDL_MouseButtonFlags buttons) {
@@ -273,7 +289,7 @@ void InputHandleEvent(const SDL_Event& event) {
 		if (IsGameEvent(event.button.windowID)) { in.clicked |= ButtonsOf(SDL_BUTTON_MASK(event.button.button)); }
 		break;
 	case SDL_EVENT_KEY_DOWN: {
-		if (!event.key.repeat && event.key.scancode < in.tapped.size() && IsGameEvent(event.key.windowID)) { in.tapped[(size_t)event.key.scancode] = true; }
+		if (!event.key.repeat && event.key.scancode < SDL_SCANCODE_COUNT && IsGameEvent(event.key.windowID)) { in.taps.push_back({ event.key.scancode, PressedAt(event.key) }); }
 		auto box = in.active.lock();
 		if (box && box->state == TextInput::Status::Editing) { HandleKeyForBox(*box, event.key); }
 		break;
@@ -311,9 +327,9 @@ using namespace tmg::sdl;
 
 namespace input {
 
-void KeyboardState(std::array<char, Key::Count>& state) {
+void KeyboardState(std::array<char, Key::Count>& state, std::vector<KeyPress>* presses) {
 	state.fill(0);
-	const auto tapped = std::exchange(I().tapped, {});
+	const auto taps = std::exchange(I().taps, {});
 	if (OtherWindowHasKeyboard()) { return; } // 譜面エディターで打っているキーはゲームに渡さない
 	int count = 0;
 	const bool* pressed = SDL_GetKeyboardState(&count);
@@ -322,10 +338,17 @@ void KeyboardState(std::array<char, Key::Count>& state) {
 	for (int scancode = 0; scancode < count && scancode < (int)in.keyOf.size(); ++scancode) {
 		if (in.keyOf[(size_t)scancode] == Key::None) { continue; }
 		char& key = state[(size_t)in.keyOf[(size_t)scancode]];
-		if (tapped[(size_t)scancode]) { key = KeyTapped; }
-		else if ((pressed[scancode] || test[(size_t)scancode]) && key == 0) { key = 1; }
+		if ((pressed[scancode] || test[(size_t)scancode]) && key == 0) { key = 1; }
+	}
+	for (const InputState::Tap& tap : taps) {
+		const int key = in.keyOf[(size_t)tap.scancode];
+		if (key == Key::None) { continue; }
+		state[(size_t)key] = KeyTapped;
+		if (presses != nullptr) { presses->push_back({ key, tap.ns }); }
 	}
 }
+
+void SetPrecisePressTime(bool precise) { SDL_SetHint(SDL_HINT_WINDOWS_RAW_KEYBOARD, precise ? "1" : "0"); }
 
 std::string KeyName(int key) {
 	if (key <= 0 || key >= Key::Count) { return ""; }

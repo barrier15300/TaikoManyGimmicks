@@ -47,7 +47,7 @@ private:
 class TextColors {
 public:
 	std::vector<ColorA> text{ Rgba(220, 220, 220) }; // 文字 (番号は色分けが決める。0: 色分けの無い文字)
-	ColorA background = 0, cursor = 0, selection = 0, error = 0, lineNumber = 0;
+	ColorA background = 0, cursor = 0, selection = 0, error = 0, notice = 0, lineNumber = 0;
 	ColorA line = 0, lineInactive = 0, lineEdge = 0; // カーソルのある行 (欄がキーを受けているとき・いないとき・枠)
 };
 
@@ -79,7 +79,13 @@ public:
 	// 行ごと写した文を覚えておく入れ物 (ほかの欄と共有する。貼り付けるとき、クリップボードの文がこれと同じなら、行の頭に入れる)
 	void SetLineClipboard(std::string* shared) { lineClip_ = shared; }
 	// 行 (0 から) の印と、乗せたときに出す文
-	void SetErrors(std::map<int, std::string> errors) { errors_ = std::move(errors); }
+	// 行の印 (地の色を変え、マウスを乗せると text を出す)。行は 0 から
+	class LineMark {
+	public:
+		std::string text;
+		bool error = true; // エラー (false: 知らせ)
+	};
+	void SetMarks(std::map<int, LineMark> marks) { marks_ = std::move(marks); }
 
 	// ---- 描く (キーとマウスもここで受ける) ----
 	void Render(std::string_view id, Vec2 size);
@@ -260,7 +266,7 @@ private:
 	const TextKeyTable* keys_ = nullptr;
 	std::string* lineClip_ = nullptr;
 	std::string ownLineClip_;
-	std::map<int, std::string> errors_;
+	std::map<int, LineMark> marks_;
 
 	std::vector<TextLine> lines_ = std::vector<TextLine>(1); // (いつも 1 行以上)
 	int colorFrom_ = 0, colorTo_ = 0;            // まだ色分けしていない行 [colorFrom_, colorTo_)

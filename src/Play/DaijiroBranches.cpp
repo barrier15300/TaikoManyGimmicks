@@ -62,9 +62,8 @@ std::optional<double> DaijiroBranches::NextStop(double now) {
 		if (event.kind != Event::Kind::None) { stop = (std::max)(event.time, updated); }
 	}
 	for (const int i : session_.index.RollNotes()) {
-		const TJANoteData& roll = notes[(size_t)i];
-		if (!roll.RollFlag && roll.BalloonFlag != 1) { continue; }
-		const double end = notes[roll.RollEndIndex].AbsTime;
+		if (!cd.NoteStates[(size_t)i].Going()) { continue; }
+		const double end = notes[notes[(size_t)i].RollEndIndex].AbsTime;
 		if (end >= updated && end < stop.value_or(now)) { stop = end; }
 	}
 	return stop;
@@ -93,10 +92,7 @@ void DaijiroBranches::SkipToNow() {
 	ChartData& cd = session_.chart;
 	cd.DaijiroLane = DaijiroLaneState();
 	cd.LevelHold = false; // (停止中の表示用に付いていることがある)
-	for (DaijiroRange& range : cd.DaijiroRanges) {
-		range.Kept.reset();
-		range.ChangedBy = -1;
-	}
+	cd.DaijiroRangeStates.assign(cd.DaijiroRanges.size(), DaijiroRangeState());
 	Advance(false);
 	++cd.BranchRevision;
 }
@@ -104,8 +100,8 @@ void DaijiroBranches::SkipToNow() {
 int DaijiroBranches::NextGroup() const {
 	const ChartData& cd = session_.chart;
 	if (cd.LevelHold) { return -1; }
-	const auto next = std::find_if(cd.BranchDatas.begin(), cd.BranchDatas.end(), [](const BranchData& branch) { return branch.Start; });
-	return next != cd.BranchDatas.end() ? (int)(next - cd.BranchDatas.begin()) : -1;
+	const auto next = std::ranges::find(cd.BranchStates, false, &BranchState::decided);
+	return next != cd.BranchStates.end() ? (int)(next - cd.BranchStates.begin()) : -1;
 }
 
 double DaijiroBranches::DecisionTime(const BranchData& branch, double before) const {
@@ -142,15 +138,17 @@ double DaijiroBranches::HighestValue(const BranchData& branch, double at) const 
 			const TJANoteData& roll = notes[(size_t)i];
 			const TJANoteData* end = cd.RollEndOf(i);
 			return (score || IsRollType(roll.Type)) && end != nullptr && end->DaijiroTime > roll.DaijiroTime // (長さがちょうど 0 なら叩けない)
-				&& cd.OnPlayableBranch(roll) && roll.AbsTime < at && end->AbsTime > from;
+				&& cd.OnPlayableBranch(i) && roll.AbsTime < at && end->AbsTime > from;
 		});
 		if (any) { return kInfinity; }
 	}
 	if (branch.Type == IfBranchType::Roll) { return 0; }
-	const bool any = std::any_of(notes.begin(), notes.end(), [&](const TJANoteData& note) {
-		return note.Type >= '1' && note.Type <= '4' && cd.OnPlayableBranch(note) && note.AbsTime < at + kJudgeMargin && note.AbsTime > from - kJudgeMargin;
-	});
-	return !any ? 0 : score ? kInfinity : 100;
+	for (int i = 0; i < (int)notes.size(); ++i) {
+		const TJANoteData& note = notes[(size_t)i];
+		const bool counts = note.Type >= '1' && note.Type <= '4' && !cd.NoteStates[(size_t)i].gone && cd.OnPlayableBranch(i);
+		if (counts && note.AbsTime < at + kJudgeMargin && note.AbsTime > from - kJudgeMargin) { return score ? kInfinity : 100; }
+	}
+	return 0;
 }
 
 BranchType DaijiroBranches::Destination(const BranchData& branch) const {
@@ -167,10 +165,9 @@ BranchType DaijiroBranches::Destination(const BranchData& branch) const {
 
 void DaijiroBranches::Decide(int group, double at, bool played) {
 	ChartData& cd = session_.chart;
-	BranchData& branch = cd.BranchDatas[(size_t)group];
+	const BranchData& branch = cd.BranchDatas[(size_t)group];
 	const BranchType next = played ? Destination(branch) : ForcedLane(branch, HighestValue(branch, at)).value_or(cd.NowBranchFlag);
-	branch.Chosen = next;
-	branch.Start = false;
+	cd.BranchStates[(size_t)group] = BranchState{ true, next };
 	cd.DaijiroLane.decided = at;
 	if (next != cd.NowBranchFlag) { Switch(group, next, at); }
 }
@@ -180,19 +177,21 @@ void DaijiroBranches::Switch(int group, BranchType next, double at) {
 	DaijiroLaneState& state = cd.DaijiroLane;
 	const BranchType previous = cd.NowBranchFlag;
 	const double start = cd.BranchDatas[(size_t)group].DaijiroTime;
-	for (TJANoteData& note : cd.TJANoteDatas) {
+	for (size_t i = 0; i < cd.TJANoteDatas.size(); ++i) {
+		const TJANoteData& note = cd.TJANoteDatas[i];
 		if (note.BranchBlock < 0) { continue; }
-		const bool playable = note.DaijiroTime >= start ? cd.LaneOf(note) == next : cd.OnPlayableBranch(note);
-		note.IsBranch = playable ? BranchType::Null : BranchType::NotDisplay;
+		const bool playable = note.DaijiroTime >= start ? note.IsBranch == next : cd.OnPlayableBranch((int)i);
+		cd.NoteStates[i].branch = playable ? BranchType::Null : BranchType::NotDisplay;
 	}
-	for (DaijiroRange& range : cd.DaijiroRanges) {
-		const bool shown = range.Shows(previous);
-		if (range.LastTime < start) {
-			range.Kept = shown;
+	for (int i = 0; i < (int)cd.DaijiroRanges.size(); ++i) {
+		DaijiroRangeState& range = cd.DaijiroRangeStates[(size_t)i];
+		const bool shown = cd.RangeShows(i, previous);
+		if (cd.DaijiroRanges[(size_t)i].LastTime < start) {
+			range.kept = shown;
 			continue;
 		}
-		range.Kept.reset();
-		if (range.Shows(next) != shown) { range.ChangedBy = group; }
+		range.kept.reset();
+		if (cd.RangeShows(i, next) != shown) { range.changedBy = group; }
 	}
 
 	// 段の動きは決めた時刻から (前のコマより前なら、今から)
@@ -205,15 +204,15 @@ void DaijiroBranches::Switch(int group, BranchType next, double at) {
 	cd.NowBranchFlag = next;
 	state.hidden = false;
 	state.hides.push_back({ moved + DaijiroEnvironment::LaneHideDelay, previous, start });
-	++cd.BranchRevision; // (ノーツの IsBranch が書き換わった)
+	++cd.BranchRevision; // (ノーツの NoteState::branch が書き換わった)
 }
 
 void DaijiroBranches::HideLane(const DaijiroLaneState::Hide& hide) {
 	ChartData& cd = session_.chart;
-	for (DaijiroRange& range : cd.DaijiroRanges) {
-		if (!(range.Branch == hide.lane && range.LastTime >= hide.start && range.Shows(cd.NowBranchFlag))) { continue; }
-		range.Kept = false;
-		range.ChangedBy = -1; // (段の切り替えの動きとは別に、その場で消える)
+	for (int i = 0; i < (int)cd.DaijiroRanges.size(); ++i) {
+		const DaijiroRange& range = cd.DaijiroRanges[(size_t)i];
+		if (!(range.Branch == hide.lane && range.LastTime >= hide.start && cd.RangeShows(i, cd.NowBranchFlag))) { continue; }
+		cd.DaijiroRangeStates[(size_t)i] = DaijiroRangeState{ false, -1 }; // (段の切り替えの動きとは別に、その場で消える)
 	}
 	if (hide.lane == cd.NowBranchFlag) { cd.DaijiroLane.hidden = true; }
 }

@@ -5,6 +5,7 @@
 #include "Util/Localization.h"
 #include "Util/Sha256.h"
 #include "Util/Text.h"
+#include "Util/TextLines.h"
 #include "Util/WorkerThread.h"
 #include "Util/ZipArchive.h"
 #include <nlohmann/json.hpp>
@@ -80,11 +81,11 @@ bool ReadText(const fs::path& path, std::string& text) {
 	return true;
 }
 
+// (空の行は除く)
 std::vector<std::string> Lines(const std::string& text) {
 	std::vector<std::string> lines;
-	for (std::string& line : Text::Split(text, '\n')) {
-		if (!line.empty() && line.back() == '\r') { line.pop_back(); }
-		lines.push_back(std::move(line));
+	for (const std::string_view line : TextLines(text)) {
+		if (!line.empty()) { lines.emplace_back(line); }
 	}
 	return lines;
 }

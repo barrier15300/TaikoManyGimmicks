@@ -26,24 +26,25 @@ const std::vector<DaijiroSprites::Item>& DaijiroSprites::Update(const ChartData&
 	items_.clear();
 	for (const int group : active_) {
 		// (見えるかは、組の中で同じ。隠れた段のものも、段の切り替えのアニメーションの間は、段と一緒に抜けていく)
-		const TJANoteData& any = chart.TJANoteDatas[(size_t)chart.DaijiroElements[(size_t)chart.DaijiroGroups[(size_t)group]].note];
-		if (!chart.Shows(any) && !chart.MovesWithLane(any)) { continue; }
+		const int any = chart.DaijiroElements[(size_t)chart.DaijiroGroups[(size_t)group]].note;
+		if (!chart.Shows(any) && !chart.MovesWithLane(chart.TJANoteDatas[(size_t)any])) { continue; }
 		if (const auto item = Pick(chart, group, now)) { items_.push_back(*item); }
 	}
 	std::sort(items_.begin(), items_.end(), [&](const Item& a, const Item& b) { return depth_[(size_t)a.picture] > depth_[(size_t)b.picture]; });
 	return items_;
 }
 
-const TJANoteData* DaijiroSprites::FlowOf(const ChartData& chart, const Item& item, double now) {
+int DaijiroSprites::FlowOf(const ChartData& chart, const Item& item, double now) {
 	const DaijiroElement& place = chart.DaijiroElements[(size_t)item.place];
 	const TJANoteData& note = chart.TJANoteDatas[(size_t)place.note];
-	if (place.barline || !IsBalloonType(note.Type)) { return &note; }
-	if (note.BalloonFlag == 1) { return nullptr; }
+	const NoteState& state = chart.NoteStates[(size_t)place.note];
+	if (place.barline || !IsBalloonType(note.Type) || state.gone) { return place.note; }
+	if (state.balloon == BalloonPhase::Open) { return -1; }
 	// 割れずに終わったら、終わりの時刻に判定枠を通ったもののように流れていく。
-	// 譜面制作モードで止めているときと、途中から再生して始まりを過ぎていたもの (HitFlag) には BalloonFlag が付かないので、終わりの時刻を過ぎたかを見る
+	// 譜面制作モードで止めているときと、途中から再生して始まりを過ぎていたもの (NoteState::hit) は BalloonPhase::Over にならないので、終わりの時刻を過ぎたかを見る
 	const TJANoteData* end = chart.RollEndOf(place.note);
-	const bool skipped = (chart.ChartCreateMode || note.HitFlag) && note.AbsTime < now && chart.OnPlayableBranch(note); // (終わりが始まりより前のこともある)
-	return end != nullptr && (note.BalloonFlag == 2 || (skipped && end->AbsTime < now)) ? end : &note;
+	const bool skipped = (chart.ChartCreateMode || state.hit) && note.AbsTime < now && chart.OnPlayableBranch(place.note); // (終わりが始まりより前のこともある)
+	return end != nullptr && (state.balloon == BalloonPhase::Over || (skipped && end->AbsTime < now)) ? (int)note.RollEndIndex : place.note;
 }
 
 void DaijiroSprites::Build(const ChartData& chart) {
@@ -117,11 +118,10 @@ bool DaijiroSprites::Advance(const ChartData& chart, int group, double previous,
 	for (int i = chart.DaijiroGroups[(size_t)group]; i < chart.DaijiroGroups[(size_t)group + 1]; ++i) {
 		Life& life = lives_[(size_t)i];
 		if (!(life.gone > now)) { continue; }
-		// 叩かれた音符と、割れた風船 (どちらも種類が '0' になる) は、そこで消える。
+		// 叩かれた音符と、割れた風船は、そこで消える。
 		// 消えた時刻は、前のコマと今のコマの間で、音符の時刻に一番近い所 (オートで時刻どおりに叩いた音符なら、音符の時刻になるので、コマの間隔で絵が変わらない)
 		const DaijiroElement& element = chart.DaijiroElements[(size_t)i];
-		const TJANoteData& note = chart.TJANoteDatas[(size_t)element.note];
-		if (!element.barline && note.Type == '0') { life.gone = (std::min)((std::max)(note.AbsTime, previous), now); }
+		if (!element.barline && chart.NoteStates[(size_t)element.note].gone) { life.gone = (std::min)((std::max)(chart.TJANoteDatas[(size_t)element.note].AbsTime, previous), now); }
 		else { remains = true; }
 	}
 	return remains;

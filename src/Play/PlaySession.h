@@ -86,6 +86,7 @@ private:
 //   - 新しい区間の出来事を初めて数える瞬間 (区切りの最初のノーツを判定した瞬間など) に成績をリセットする
 //   - 前の区間の出来事 (区切りの直前のノーツを後から見逃した・叩いたなど) は、分岐用の成績に数えない
 // 出来事の時刻は、普通の音符ならノーツの時刻 (早く叩いても遅く叩いても同じ区間)、連打・風船なら叩いた時刻。
+// 譜面分岐の段の中に書いた #SECTION は、その段を通ったときだけ区切りになる。
 // 時刻を過ぎただけではリセットしない (区切りの最初のノーツを早めに叩いた分が消えたり、直前のノーツの見逃しが
 // 新しい区間に数えられたりしないように)。ただし分岐を決めるときは、判定時刻までの区切りをすべて済ませる (BranchDirector)
 //
@@ -101,15 +102,21 @@ public:
 
 	// 太鼓さん大次郎の再現用: 区切りの数・時刻・time より前の区切りの数・区切りを 1 つ過ぎる
 	size_t Count() const { return starts_.size(); }
-	double StartAt(size_t index) const { return starts_[index]; }
-	size_t CountBefore(double time) const { return (size_t)(std::lower_bound(starts_.begin(), starts_.end(), time) - starts_.begin()); }
+	double StartAt(size_t index) const { return starts_[index].time; }
+	size_t CountBefore(double time) const { return (size_t)(std::ranges::lower_bound(starts_, time, {}, &Start::time) - starts_.begin()); }
 	void Pass(ChartData& chart) { ResetBranchScore(chart); }
 
 private:
-	template<class Note> void Collect(const std::vector<Note>& notes);
+	class Start {
+	public:
+		double time = 0;
+		size_t note = 0; // #SECTION が付いたノーツ
+	};
 	static void ResetBranchScore(ChartData& chart);
+	// 区切り from から to の手前までに、今の段で通ったものがあるか
+	bool Divides(const ChartData& chart, size_t from, size_t to) const;
 
-	std::vector<double> starts_; // 区切りの時刻 (昇順)
+	std::vector<Start> starts_;  // 区切り (時刻の昇順)
 	size_t current_ = 0;         // 今の区間 (= 区間の出来事の時刻以下にある区切りの数)
 	bool passed_ = false;        // 過ぎた瞬間にリセットする (太鼓さん大次郎の再現)
 };
@@ -194,17 +201,18 @@ public:
 		bool popped = false; // 割れた
 		int score = 0;       // 足した点
 	};
-	// 風船を時刻 time に 1 打叩く: 残りの打数を減らして連打数に数える (割れた 1 打は、ちょうど 0 になったときだけ数える)
+	// 風船 (ノーツの番号 index) を時刻 time に 1 打叩く: 残りの打数を減らして連打数に数える (割れた 1 打は、ちょうど 0 になったときだけ数える)
 	template<class Note>
-	BalloonHit AwardBalloon(Note& note, double time) {
+	BalloonHit AwardBalloon(int index, double time) {
 		BalloonHit hit;
-		note.BalloonCount--;
-		if (note.BalloonCount >= 0) {
+		const int left = --chart.NoteStates[(size_t)index].balloonLeft;
+		if (left >= 0) {
 			if (chart.Daijiro()) { ++chart.Roll; } // (太鼓さん大次郎の r の分岐は、風船の打数を数えない)
 			else { CountRoll(time); }
 		}
-		hit.popped = note.BalloonCount <= 0;
+		hit.popped = left <= 0;
 		if constexpr (std::is_same_v<Note, TJANoteData>) {
+			const TJANoteData& note = chart.TJANoteDatas[(size_t)index];
 			if (chart.Daijiro()) { hit.score = chart.DaijiroScore.BalloonHit(note, hit.popped, DaijiroScoring::PopsEarly(chart, note, time)); }
 		}
 		AddScore(chart.Score, hit.score);

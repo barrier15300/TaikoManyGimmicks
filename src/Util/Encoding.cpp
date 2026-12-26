@@ -1,5 +1,6 @@
 ﻿#include "Util/Encoding.h"
 #include "Util/NumberParse.h"
+#include "Util/TextLines.h"
 #ifndef _WIN32
 #include <cerrno>
 #include <iconv.h>
@@ -48,12 +49,8 @@ std::optional<std::string_view> Encoding::TitleValue(std::string_view bytes) {
 		while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) { s.remove_suffix(1); }
 		return s;
 	};
-	size_t begin = 0;
-	while (begin < bytes.size()) {
-		size_t end = bytes.find('\n', begin);
-		if (end == std::string_view::npos) { end = bytes.size(); }
-		const std::string_view line = trim(bytes.substr(begin, end - begin));
-		begin = end + 1;
+	for (const std::string_view row : TextLines(bytes)) {
+		const std::string_view line = trim(row);
 		if (line.starts_with("#START")) { break; } // ヘッダーはここまで
 		if (!line.starts_with("TITLE")) { continue; }
 		const size_t colon = line.find(':');

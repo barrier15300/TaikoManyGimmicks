@@ -9,6 +9,11 @@ namespace tmg {
 //   '0' 空白 / '1' ドン / '2' カッ / '3' ドン(大) / '4' カッ(大)
 //   '5' 連打 / '6' 連打(大) / '7' 風船 / '8' 連打終端 / '9' くす玉
 // メンバ名・列挙子名は旧ソースと同じにしてある (比較しやすくするため)
+//
+// 音符 (TJANoteData・TMGNoteData)・分岐 (BranchData) が持つのは、譜面に書いてあることだけ。読み終えたら変えない。
+// 演奏で変わる状態は別に持つ (どちらも音符と同じ番号の一覧):
+//   - 叩いた・残りの打数・今の段で叩けるか など、ゲーム処理が決めるもの: NoteState (ChartProgress::NoteStates)
+//   - SUDDEN・NOTESPAWN・BMSCROLL の位置・#GRADATION の今の値 など、描く時刻で決まるもの: NoteTimeline
 
 // 連打 ('5' / '6')・風船 ('7' 風船 / '9' くす玉)・そのどちらか
 inline bool IsRollType(char type) { return type == '5' || type == '6'; }
@@ -72,22 +77,10 @@ enum class GOGOTime : std::uint8_t {
 	GOGOEnd,
 };
 
-// 譜面に書いてあった命令 (ノーツの WrittenEvents の印。読み込んだときに付け、演奏中は書き換えない)。
-// GOGOFlag・JPOSFlag は演奏の進みで倒されるので、譜面エディターのタイムラインはこちらを見る
-class WrittenEvent {
-public:
-	WrittenEvent() = delete;
-	static inline constexpr std::uint8_t GogoStart = 1 << 0;
-	static inline constexpr std::uint8_t GogoEnd = 1 << 1;
-	static inline constexpr std::uint8_t Jpos = 1 << 2;
-};
-
 enum class NoteSpawnType : std::uint8_t {
 	Init,
 	Spawn,
 	Vanish,
-	Dispose_Spawn,
-	Dispose_Vanish,
 };
 
 enum class GradationType : std::uint8_t {
@@ -234,11 +227,8 @@ public:
 	// ---- 8 バイト ----
 	double AbsTime = 0;   // 曲頭からの時刻 (秒)
 	double RelaTime = 0;  // 次のノーツまでの間隔 (秒)
-	double BMTime = 0;    // BMSCROLL/HBSCROLL 用の補正時刻
 	// EnvironmentMode = Taikojiro の BMSCROLL/HBSCROLL (太鼓さん次郎は BPMCHANGE で区切った区間ごとに位置を px で切り捨てる。JiroEnvironment)
 	double JiroSegmentPx = 0;   // BPMCHANGE のノーツ: 手前の区間の長さ (太鼓さん次郎の論理画面の px。スクロール 1) (TjaChartParser)
-	double JiroOffsetX = 0;     // 区間の丸めによる位置補正。整数座標で描くノーツでは判定枠からの距離 (小節)
-	double JiroOffsetY = 0;
 	double DelayTime = 0;
 
 	double Scroll = 1;
@@ -252,9 +242,7 @@ public:
 
 	double JPOSMotionSec = 0;
 	double JPOSMotionPx_x = 0;
-	double JPOSAddPx_x = 0;
 	double JPOSMotionPx_y = 0; // 縦 (下が正。距離を複素数で書いた #JPOSSCROLL の虚部)
-	double JPOSAddPx_y = 0;
 
 	// EnvironmentMode = Taikodaijiro: 大次郎と同じ足し方をした時刻 (秒。曲の始まりからではなく、譜面の頭から)。
 	// 見えるか・叩けるか・どれが先かを比べるときに使う (DaijiroEnvironment の「時刻」)
@@ -263,27 +251,24 @@ public:
 	// ---- 4 バイト ----
 	int JiroBreakCount = 0;     // このノーツまで (このノーツを含む) の BPMCHANGE (区間の区切り) の数 (TjaChartParser)
 	int JiroFollowNote = -1;   // 逆走くす玉の始点に使う同時刻の音符
-	int JiroLaneScroll = -1;   // 今の段で変わる #SCROLL (ChartData::JiroLaneScrolls の添字。-1 なら変わらない)
+	int JiroLaneScroll = -1;   // 今の段で変わる #SCROLL (ChartData::JiroLaneScrolls の添字。-1 なら変わらない。ChartData::ScrollOf)
 
-	int SuddenFlag = 0;   // 2:出現待ち 1:停止中 0:通常 3:見えないまま (TJAPlayer3・OpenTaiko の、停止を指定しない #SUDDEN の連打・風船の始点)
-	int JPOSFlag = 0;     // 2:開始待ち 1:移動中 0:なし
+	int SuddenFlag = 0;   // 始めの様子。2:出現待ち 1:停止中 0:通常 3:見えないまま (TJAPlayer3・OpenTaiko の、停止を指定しない #SUDDEN の連打・風船の始点)
+	int JPOSFlag = 0;     // 2:#JPOSSCROLL がある 0:なし
 
 	unsigned int RollEndIndex = 0;
-	int BalloonCount = 0;
-	int BalloonFlag = 0;  // 1:叩ける 2:終了済み
+	int BalloonCount = 0; // 風船の打数
 
-	int LyricIndex = 0; // ChartData::Lyrics の添字 (0 は歌詞なし)。ノーツごとに文字列を持たない (メモリの断片化を防ぐ)
+	int LyricIndex = 0; // ChartData::Lyrics の添字 (0 は歌詞なし。LyricChangeFlag のノーツだけが使う)。ノーツごとに文字列を持たない (メモリの断片化を防ぐ)
 
-	// 書かれている #N/#E/#M のまとまり (ChartData::BranchBlocks の添字。分岐の外なら -1)。IsBranch と違い、分岐を決めても書き換えない。
-	// 分岐の中のノーツの流れをたどる (NoteIndex::Flow) のと、大次郎の再現で、どの段に書かれたノーツかを見る (ChartData::LaneOf) のに使う
+	// 書かれている #N/#E/#M のまとまり (ChartData::BranchBlocks の添字。分岐の外なら -1)。分岐の中のノーツの流れをたどるのに使う (NoteIndex::Flow)
 	int BranchBlock = -1;
 	// EnvironmentMode = Taikodaijiro: 書かれている範囲 (ChartData::DaijiroRanges の添字。要素 (DaijiroEnvironment の「重なり」) には必ずある)
 	int DaijiroRange = -1;
 
 	// ---- 1 バイト ----
-	BranchType IsBranch = BranchType::Null;
+	BranchType IsBranch = BranchType::Null; // 書かれている段 (分岐の外なら Null)
 	GOGOTime GOGOFlag = GOGOTime::Null;
-	std::uint8_t WrittenEvents = 0; // 譜面に書いてあった命令 (WrittenEvent の印。演奏中は書き換えない)
 
 	char Type = '0';
 
@@ -292,16 +277,11 @@ public:
 	bool Section = false;
 	bool LevelHold = false;
 
-	bool RollFlag = false;
-
 	bool BpmchangeFlag = false;
-	bool BpmSpawnFlag = false;
 
-	bool BMFlag = false;
+	bool LyricChangeFlag = false; // ここで歌詞が LyricIndex に変わる
 
 	bool DummyFlag = false;
-
-	bool HitFlag = false;
 
 	bool Barline = false;
 
@@ -310,25 +290,12 @@ public:
 	// (重ねる #LAYERSTART は .tmg だけなので、いつも元の流れ。TMGNoteData::Layer)
 	static constexpr int Layer = 0;
 	static constexpr bool Overlay() { return false; }
-
-	// 分岐を書き換える
 };
 
-// .tmg のノーツ 1 個。
-// メンバは大きさの順 (8 バイト・4 バイト・1 バイト) に並べてある (間に隙間ができないように。音符は何十万個にもなる)。
-// 命令のあった音符だけが持つもの (#GRADATION・#NOTESPAWN) は、音符の中に置かずに ChartData の一覧に置き、添字だけを持つ
-class TMGNoteData {
+// .tmg のノーツの値のうち、#GRADATION で変えられるもの (GradationParamType の順)。
+// ノーツが持つのは譜面に書いてある値。#GRADATION の区間の中の、今の値は NoteTimeline::ParamsOf が作る
+class TMGNoteParams {
 public:
-	// ---- 8 バイト ----
-	double AbsTime = 0;
-	double RelaTime = 0;
-	// BMSCROLL/HBSCROLL (演奏中に PlayingRenderer::PlanTmgNotes が毎フレーム作る): 基準のノーツ (判定枠を過ぎた最後のノーツ (BMFlag)。無ければ先頭) の時刻と、
-	// 基準のノーツからこのノーツまでの道のり (間のノーツごとの「次のノーツまでの時間 × そのノーツの BPM × HISPEED」の和)。位置は PlayField::NoteOffsets
-	// (#LAYERSTART で重ねたノーツ (Overlay) は、元の流れの、同じ時刻の場所)
-	double BMTime = 0;
-	double BMDistance = 0;
-	double DelayTime = 0;
-
 	double Scroll = 1;
 	double Scrolli = 0;   // 虚数部。画面座標の y と同じ向き (下が正) で持つ。譜面の表記 (上が正) とは符号が逆
 
@@ -337,20 +304,6 @@ public:
 	double ScrollRadius = 0;
 	double ScrollDivValue = 0;
 	double ScrollTheta = 0;
-
-	double HiSpeed = 1;
-
-	double BPM = 0;
-	double Beat = 1;
-
-	double SuddenSpawnSec = 0;
-	double SuddenMotionSec = 0;
-
-	double JPOSMotionSec = 0;
-	double JPOSMotionPx_x = 0;
-	double JPOSMotionPx_y = 0;
-	double JPOSAddPx_x = 0;
-	double JPOSAddPx_y = 0;
 
 	double JudgeDelaySec = 0;
 	double JudgeDelayX = 0;
@@ -370,15 +323,60 @@ public:
 	double BarlineSizeW = 0;
 	double BarlineSizeH = 0;
 
+	// GradationParamType に対応するメンバ
+	static double TMGNoteParams::* GradationTarget(GradationParamType param) {
+		switch (param) {
+		case GradationParamType::Scroll: return &TMGNoteParams::Scroll;
+		case GradationParamType::Scrolli: return &TMGNoteParams::Scrolli;
+		case GradationParamType::ScrollRadius: return &TMGNoteParams::ScrollRadius;
+		case GradationParamType::ScrollDivValue: return &TMGNoteParams::ScrollDivValue;
+		case GradationParamType::ScrollTheta: return &TMGNoteParams::ScrollTheta;
+		case GradationParamType::JudgeDelaySec: return &TMGNoteParams::JudgeDelaySec;
+		case GradationParamType::JudgeDelayX: return &TMGNoteParams::JudgeDelayX;
+		case GradationParamType::JudgeDelayY: return &TMGNoteParams::JudgeDelayY;
+		case GradationParamType::ColorR: return &TMGNoteParams::ColorR;
+		case GradationParamType::ColorG: return &TMGNoteParams::ColorG;
+		case GradationParamType::ColorB: return &TMGNoteParams::ColorB;
+		case GradationParamType::Alpha: return &TMGNoteParams::Alpha;
+		case GradationParamType::Size: return &TMGNoteParams::Size;
+		case GradationParamType::Angle: return &TMGNoteParams::Angle;
+		case GradationParamType::BarlineSizeW: return &TMGNoteParams::BarlineSizeW;
+		case GradationParamType::BarlineSizeH: return &TMGNoteParams::BarlineSizeH;
+		default: return &TMGNoteParams::Scroll;
+		}
+	}
+};
+
+// .tmg のノーツ 1 個。
+// メンバは大きさの順 (8 バイト・4 バイト・1 バイト) に並べてある (間に隙間ができないように。音符は何十万個にもなる)。
+// 命令のあった音符だけが持つもの (#GRADATION・#NOTESPAWN) は、音符の中に置かずに ChartData の一覧に置き、添字だけを持つ
+class TMGNoteData : public TMGNoteParams {
+public:
+	// ---- 8 バイト ----
+	double AbsTime = 0;
+	double RelaTime = 0;
+	double DelayTime = 0;
+
+	double HiSpeed = 1;
+
+	double BPM = 0;
+	double Beat = 1;
+
+	double SuddenSpawnSec = 0;
+	double SuddenMotionSec = 0;
+
+	double JPOSMotionSec = 0;
+	double JPOSMotionPx_x = 0;
+	double JPOSMotionPx_y = 0;
+
 	// ---- 4 バイト ----
-	int SuddenFlag = 0;
-	int JPOSFlag = 0;
+	int SuddenFlag = 0;   // 始めの様子 (TJANoteData::SuddenFlag と同じ)
+	int JPOSFlag = 0;     // 2:#JPOSSCROLL がある 0:なし
 
 	unsigned int RollEndIndex = 0;
 	int BalloonCount = 0;
-	int BalloonFlag = 0;
 
-	int LyricIndex = 0; // ChartData::Lyrics の添字 (0 は歌詞なし)。ノーツごとに文字列を持たない (メモリの断片化を防ぐ)
+	int LyricIndex = 0; // ChartData::Lyrics の添字 (TJANoteData::LyricIndex と同じ)
 
 	// #GRADATION (ChartData::Gradations の添字。命令の無い音符は -1。ChartData::GradationOf)
 	int GradationIndex = -1;
@@ -395,16 +393,14 @@ public:
 	int BranchBlock = -1;
 
 	// ---- 1 バイト ----
-	BranchType IsBranch = BranchType::Null;
+	BranchType IsBranch = BranchType::Null; // 書かれている段 (分岐の外なら Null)
 	GOGOTime GOGOFlag = GOGOTime::Null;
-	std::uint8_t WrittenEvents = 0; // 譜面に書いてあった命令 (WrittenEvent の印。演奏中は書き換えない)
 
 	char Type = '0';
 
 	bool ScrollPolarFlag = false; // true なら ScrollRadius/DivValue/Theta の極座標スクロール
 	bool HiSpeedChangeFlag = false;
 	bool BpmChangeFlag = false;
-	bool BMFlag = false;
 
 	bool BranchStart = false;
 	bool Section = false;
@@ -414,38 +410,40 @@ public:
 
 	bool Barline = false;
 
-	bool RollFlag = false;
-
-	bool LyricChangeFlag = false;
+	bool LyricChangeFlag = false; // ここで歌詞が LyricIndex に変わる
 
 	bool DummyFlag = false;
 
-	bool HitFlag = false;
+	bool DisplayFlag = true; // 初めに出ているか (#NOTESPAWN)
+};
 
-	bool DisplayFlag = true;
+// 風船の、演奏中の様子
+enum class BalloonPhase : std::uint8_t {
+	Waiting, // まだ・割れた
+	Open,    // 叩ける
+	Over,    // 割れずに終わった
+};
 
-	// GradationParamType に対応するメンバ
-	static double TMGNoteData::* GradationTarget(GradationParamType param) {
-		switch (param) {
-		case GradationParamType::Scroll: return &TMGNoteData::Scroll;
-		case GradationParamType::Scrolli: return &TMGNoteData::Scrolli;
-		case GradationParamType::ScrollRadius: return &TMGNoteData::ScrollRadius;
-		case GradationParamType::ScrollDivValue: return &TMGNoteData::ScrollDivValue;
-		case GradationParamType::ScrollTheta: return &TMGNoteData::ScrollTheta;
-		case GradationParamType::JudgeDelaySec: return &TMGNoteData::JudgeDelaySec;
-		case GradationParamType::JudgeDelayX: return &TMGNoteData::JudgeDelayX;
-		case GradationParamType::JudgeDelayY: return &TMGNoteData::JudgeDelayY;
-		case GradationParamType::ColorR: return &TMGNoteData::ColorR;
-		case GradationParamType::ColorG: return &TMGNoteData::ColorG;
-		case GradationParamType::ColorB: return &TMGNoteData::ColorB;
-		case GradationParamType::Alpha: return &TMGNoteData::Alpha;
-		case GradationParamType::Size: return &TMGNoteData::Size;
-		case GradationParamType::Angle: return &TMGNoteData::Angle;
-		case GradationParamType::BarlineSizeW: return &TMGNoteData::BarlineSizeW;
-		case GradationParamType::BarlineSizeH: return &TMGNoteData::BarlineSizeH;
-		default: return &TMGNoteData::Scroll;
-		}
-	}
+// 音符 1 つの、演奏で変わる状態 (ChartProgress::NoteStates。音符と同じ番号。書き換えるのは、ゲーム処理 (src/Play) だけ)
+class NoteState {
+public:
+	int balloonLeft = 0;                     // 風船の残りの打数
+	// どの段なら叩けるか: Null はいつも (分岐の外・決まった段の音符)、NotDisplay は叩けない (選ばれなかった段)、ほかは、その段が今の段のとき
+	BranchType branch = BranchType::Null;
+	bool hit = false;                        // 判定し終えた (叩いた・見逃した・選ばれなかった段のもの)
+	bool gone = false;                       // 叩かれて消えた (叩いた音符・割れた風船)
+	bool rolling = false;                    // 連打の区間の中で、叩ける
+	BalloonPhase balloon = BalloonPhase::Waiting;
+
+	bool Settled() const { return hit || gone; }                                // もう叩けない
+	bool Going() const { return rolling || balloon == BalloonPhase::Open; }     // 叩いている間の連打・風船
+};
+
+// #BRANCHSTART 1 つの、演奏で変わる状態 (ChartProgress::BranchStates。BranchDatas と同じ番号)
+class BranchState {
+public:
+	bool decided = false;                 // もう決めた
+	BranchType chosen = BranchType::Null; // 決めた分岐 (決める前・条件が無いときは Null)
 };
 
 // #INCLUDE で取り込んだ所 1 つ。同じファイルを何か所で取り込んでも、所ごとに分かれる (#LOOP で同じ行を何回読んでも 1 つ)
@@ -488,11 +486,9 @@ public:
 	double AbsTime = 0;   // 分岐判定を行う時刻
 	double StartTime = 0;   // 分岐区間の開始時刻
 	double DaijiroTime = 0; // EnvironmentMode = Taikodaijiro: 分岐区間の開始時刻 (TJANoteData::DaijiroTime と同じ測り方)
-	bool Start = false;
 	IfBranchType Type = IfBranchType::Null;
 	double ExpertBranch = 0;
 	double MasterBranch = 0;
-	BranchType Chosen = BranchType::Null; // 決めた分岐 (決める前・条件が無いときは Null)
 };
 
 // #BRANCHSTART の中の、#N/#E/#M のまとまり 1 つ (ChartData::BranchBlocks。書かれた順)

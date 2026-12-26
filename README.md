@@ -49,6 +49,14 @@ cmake --build --preset linux-release -j
 
 The first build downloads the sources of SDL3, RmlUi and other libraries and builds them into the executable. The executable is written to `x64/Release/TaikoManyGimmicks`. To draw Japanese text, the game needs a Japanese font: it uses one that fontconfig finds (such as `fonts-noto-cjk`), or the font file named by the `TMG_FONT` environment variable.
 
+### Run the Tests
+The `tests/` folder has component tests for chart parsing, conversion, and text helpers. They need no window, sound device, or chart files. They are off by default. In a developer command prompt (or a shell on Linux, with `linux-release`):
+```sh
+cmake --preset windows-release -DTMG_TESTS=ON
+cmake --build --preset windows-release --target tmg_tests
+ctest --test-dir out/build/windows-release --output-on-failure
+```
+
 ### Build the Legacy Version (Windows)
 1. Open `TaikoManyGimmicks.slnx` in Visual Studio 2026.
 2. Press F5, or click the green triangle button on the toolbar, to build and run.

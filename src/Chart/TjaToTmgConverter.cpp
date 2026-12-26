@@ -1,28 +1,72 @@
 ﻿#include "Util/NumberParse.h"
 #include "Chart/TjaToTmgConverter.h"
+#include "Chart/ChartInfo.h"
+#include "Chart/PlainTjaConverter.h"
 #include "Chart/ChartSyntax.h"
 #include "Util/Text.h"
 #include "Util/MathEx.h"
 
 namespace tmg {
 
-bool TjaToTmgConverter::Convert(std::vector<std::string>& lines) {
+bool TjaToTmgConverter::IsOldTmgCommand(std::string_view line) {
+	constexpr std::string_view commands[] = {
+		"#DUMMYSTART", "#DUMMYEND", "#NOTESPAWN", "#JUDGEDELAY", "#GRADATION", "#ANGLE",
+		"#COLOR", "#SIZE", "#BARLINESIZE", "#RESETCOMMAND", "#HISPEED", "#ROTATE",
+	};
+	return std::any_of(std::begin(commands), std::end(commands), [line](std::string_view command) { return line.starts_with(command); });
+}
+
+std::optional<std::string> TjaToTmgConverter::Convert(const std::vector<std::string_view>& rawLines) {
+	// コメントと前後の空白を除いた行と、除いたコメント。
+	// (コメントを除くと WAVEURL: の "https://" の後ろも切れてしまうので、その行だけ元の行から読む)
+	std::vector<std::string> lines;
+	std::vector<std::string_view> comments;
+	lines.reserve(rawLines.size());
+	comments.reserve(rawLines.size());
+	bool old = false;
+	for (const std::string_view raw : rawLines) {
+		const std::string_view text = Text::RemoveCommentView(raw);
+		std::string line(Text::TrimView(text));
+		std::string_view comment = Text::TrimView(raw.substr((std::min)(text.size(), raw.size())));
+		if (line.starts_with("WAVEURL:")) {
+			line = "WAVEURL:" + ChartInfoReader::UrlValue(raw);
+			comment = {};
+		}
+		old = old || IsOldTmgCommand(line);
+		lines.push_back(std::move(line));
+		comments.push_back(comment);
+	}
+
 	std::vector<std::string> out;
 	out.reserve(lines.size());
 	*this = TjaToTmgConverter();
 	lines_ = &lines;
+	PlainTjaConverter plain;
 	for (int i = 0; i < (int)lines.size(); ++i) {
+		const size_t before = out.size();
 		try {
 			lineIndex_ = i;
-			ConvertLine(lines[i], out);
+			if (old) { ConvertLine(lines[i], out); }
+			else { plain.Convert(lines[i], out); }
 		}
 		catch (...) {
 			errorLine_ = i + 1;
-			return false;
+			lines_ = nullptr;
+			return std::nullopt;
 		}
+		if (comments[(size_t)i].empty()) { continue; }
+		if (out.size() == before) { out.emplace_back(); } // (書かない命令の行も、コメントは残す)
+		std::string& last = out.back();
+		if (!last.empty()) { last += ' '; }
+		last += comments[(size_t)i];
 	}
-	lines = std::move(out);
-	return true;
+	lines_ = nullptr;
+	std::string text;
+	for (const std::string& line : out) {
+		text += line;
+		text += '\n';
+	}
+	return text;
 }
 
 // ------------------------------------------------------------

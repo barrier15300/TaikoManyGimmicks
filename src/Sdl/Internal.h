@@ -67,7 +67,8 @@ bool Rehearsal(const std::string& what);
 bool UiTextActive();
 bool UiHandleEvent(const SDL_Event& event);
 void UiShutdown(); // (画面をすべて閉じた後、FontShutdown より前に)
-bool AudioInit();
+// rate: 混ぜる周波数 (Hz)
+bool AudioInit(int rate = 48000);
 // 音の出力だけを閉じる (鳴っている音はミキサーに残す。AudioInit で開き直せる: sys::ReopenAudio)
 void AudioCloseOutput();
 void AudioShutdown();

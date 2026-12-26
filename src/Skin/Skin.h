@@ -68,6 +68,10 @@ public:
 
 	// 効果音
 	void PlaySe(SoundID id) const;
+	// 実時間 atSec (秒。Clock::NowSec と同じ時計) に鳴るように予約する (音量 volume255 は、この 1 回のもの)。予約の番号を返す
+	// (0: 予約できない。録画の書き出し中・音の出力が無いとき)。まだ鳴っていなければ CancelSe で取りやめる
+	std::uint64_t ReserveSe(SoundID id, double atSec, int volume255) const;
+	void CancelSe(SoundID id, std::uint64_t reservation) const;
 	void ApplySePlaySpeed(double playSpeed) const; // 再生速度に合わせて周波数を変える
 	void SetSeVolume(int volume255);               // 0..255
 	// 効果音を鳴らさずに log に記録する (録画の書き出し中。nullptr で元に戻す)

@@ -8,7 +8,7 @@ namespace tmg {
 class PlaySession;
 
 // 太鼓さん大次郎の再現 (EnvironmentMode = Taikodaijiro) の譜面分岐。
-// 決まりは DaijiroEnvironment の「分岐を決める」「見えるか・叩けるか」。状態は ChartData (DaijiroLane・DaijiroRanges・BranchDatas・ノーツの IsBranch) が持つ
+// 決まりは DaijiroEnvironment の「分岐を決める」「見えるか・叩けるか」。状態は ChartData (DaijiroLane・DaijiroRangeStates・BranchStates・NoteState::branch) が持つ
 class DaijiroBranches {
 public:
 	explicit DaijiroBranches(PlaySession& session) : session_(session) {}

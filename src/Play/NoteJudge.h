@@ -29,9 +29,9 @@ private:
 	template<class Note> void HitNotes(bool isDon);
 	// 判定幅の中で、判定するノーツ (いちばん前のもの)。無ければ -1
 	template<class Note> int FindJudgedNote(bool isDon) const;
-	template<class Note> bool CanJudge(const Note& item, bool isDon) const;
+	template<class Note> bool CanJudge(int index, bool isDon) const;
 	// 1 ノーツを判定する。良/可/不可が付いたら true (そこで探索終了)
-	template<class Note> bool TryHit(Note& note, bool isDon);
+	template<class Note> bool TryHit(int index, bool isDon);
 
 	PlaySession& session_;
 	const GameConfig& config_;

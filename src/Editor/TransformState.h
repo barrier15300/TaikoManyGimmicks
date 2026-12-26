@@ -76,8 +76,11 @@ public:
 	// 読んだときのもの
 	GradationSetting loadedSetting;
 	std::vector<NoteTransform> loadedKeys;
-	PolarSeries loadedPolar;    //   極座標で書いてあれば、その半径と角度
 	TransformKey loadedLast;
+	// 極座標で書く半径と角度の並び (書いてあったもの。キーを足す・消すと、演奏の動きが変わらないように、並びにも同じ所で足す・消す) と、
+	// それに対応するキー (この後に値を変えたキーは、値から計算し直す: TransformWriter::PolarOf)
+	PolarSeries polarSeries;
+	std::vector<NoteTransform> polarKeys;
 
 	bool Changed() const;
 	// キー k の時刻 (譜面の時刻)
@@ -258,6 +261,7 @@ public:
 	TransformDraft draft;            // 変えている値
 	int activeGrad = -1;             // 選んでいる音符の GRADATION (draft.grads の番号。無ければ -1)
 	int editKey = 0;                 // 動かすキー
+	double addKeyAt = 0.5;           // 「足す位置」の欄 (掛ける秒数を 1 とした割合)
 	std::vector<std::string> mismatches; // 書いても、決めた値と違う値になるところ
 	bool dropEdits = false;          // 次に読み直したら、変えている値を捨てる (適用した)
 	// 戻す・やり直す

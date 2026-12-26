@@ -2,6 +2,7 @@
 #include "Chart/ChartSource.h"
 #include "Util/Encoding.h"
 #include "Util/FileIo.h"
+#include "Util/TextLines.h"
 
 namespace tmg {
 
@@ -70,17 +71,8 @@ std::vector<std::pair<int, int>> CommonLines(const std::vector<std::string>& a, 
 } // namespace
 
 std::vector<std::string> ChartLines::SplitText(const std::string& text) {
-	std::vector<std::string> lines;
-	size_t start = 0;
-	while (true) {
-		const size_t end = text.find('\n', start);
-		std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
-		if (line.ends_with('\r')) { line.pop_back(); }
-		lines.push_back(std::move(line));
-		if (end == std::string::npos) { break; }
-		start = end + 1;
-	}
-	return lines;
+	const std::vector<std::string_view> lines = TextLines(text).All();
+	return { lines.begin(), lines.end() };
 }
 
 std::optional<std::vector<std::string>> ChartLines::ReadLines(const std::string& path) {

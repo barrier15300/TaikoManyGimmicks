@@ -566,7 +566,7 @@ bool ChartEditor::PlaceCommandAt(double songTime, bool remove) {
 				const size_t end = next < cd.BarlineDatas.size() ? (size_t)(std::max)(cd.BarlineDatas[next].FirstNote, 0) : notes.size();
 				std::optional<double> bpm;
 				for (size_t i = 0; i < (std::min)(end, notes.size()); ++i) {
-					if (notes[i].Layer == measure->layer && notes[i].AbsTime <= snapped + cd.BlankTime + 1e-9 && cd.OnPlayableBranch(notes[i])) { bpm = notes[i].BPM; }
+					if (notes[i].Layer == measure->layer && notes[i].AbsTime <= snapped + cd.BlankTime + 1e-9 && cd.OnPlayableBranch((int)i)) { bpm = notes[i].BPM; }
 				}
 				if (bpm) { value = NumberParse::ToTrimmed(*bpm, 3); }
 			});
@@ -658,7 +658,9 @@ void ChartEditor::EraseNote(double songTime) {
 
 BranchType ChartEditor::NotesBranch() const {
 	if (rowBranch_ != BranchType::Null) { return rowBranch_; } // (並べて出しているときは、マウスのある段)
-	return notesBranch_ != BranchType::Null ? notesBranch_ : ctx_.session.chart.NowBranchFlag;
+	if (notesBranch_ != BranchType::Null) { return notesBranch_; }
+	const BranchType playing = ctx_.session.chart.NowBranchFlag;
+	return playing != BranchType::Null ? playing : BranchType::Normal; // (譜面を読み直している間は、まだ決まっていない)
 }
 
 bool ChartEditor::ChartHasBranches() const {
@@ -843,7 +845,6 @@ void ChartEditor::UpdateNotesSnapshot() {
 			item.Type = note.Type;
 			item.IsBranch = note.IsBranch;
 			item.DummyFlag = note.DummyFlag;
-			item.RollFlag = note.RollFlag;
 			item.RollEndIndex = note.RollEndIndex;
 			snap_.notes.push_back(item);
 		}
@@ -956,7 +957,7 @@ void ChartEditor::UpdateSnapshotTempo() {
 		int segment = 0;
 		for (const auto& note : notes) {
 			// 今の分岐の、BPM の変わるところ (BPM で流すのに使う。#LAYERSTART で重ねたノーツの BPM は、元の流れの速さではないので除く)
-			if (!game.OnPlayableBranch(note)) { continue; }
+			if (note.IsBranch != BranchType::Null && note.IsBranch != snap_.branch) { continue; }
 			if (note.BPM != bpm && !note.Overlay()) {
 				snap_.bpm.emplace_back(note.AbsTime - cd.BlankTime, note.BPM);
 				bpm = note.BPM;

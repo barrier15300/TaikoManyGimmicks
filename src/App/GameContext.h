@@ -10,6 +10,7 @@
 #include "Core/MouseInput.h"
 #include "Core/SceneState.h"
 #include "EditorUi/ChartEditor.h"
+#include "Play/NoteTimeline.h"
 #include "Play/PlaySession.h"
 #include "Record/RecordState.h"
 #include "Record/AudioEncoders.h"
@@ -60,6 +61,7 @@ public:
 	// ---- 選曲・演奏 ----
 	SongSelection selection;
 	PlaySession session;
+	NoteTimeline timeline{ session }; // 描く時刻で決まる音符の様子 (進めるのは PlayingRenderer。譜面エディターも読む)
 	PlayField field;
 	// 描くノーツを選ぶ表 (読み込み画面の終わりに作る。ChartLoader::PrepareNotes)
 	NoteCuller culler;             // 描くノーツの候補

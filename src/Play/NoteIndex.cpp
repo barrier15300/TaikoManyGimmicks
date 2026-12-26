@@ -144,15 +144,15 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart
 		if (note.SuddenFlag != 0 || suddenRollEnd[i]) { suddenNotes_.push_back(i); }
 		if (note.JPOSFlag != 0) { jposNotes_.push_back(i); }
 		if (note.GOGOFlag != GOGOTime::Null || note.LevelHold) { eventNotes_.push_back(i); }
+		if (note.LyricChangeFlag) { lyricNotes_.Add(note.AbsTime, i); }
 		if constexpr (std::is_same_v<Note, TMGNoteData>) {
 			if (note.NoteSpawnCount > 0) { spawnNotes_.push_back(i); }
 			if (chart.GradationFlagOf(note) == GradationType::Start) { gradationNotes_.push_back(i); }
-			if (layered_ && note.LyricChangeFlag) { lyricNotes_.Add(note.AbsTime, i); }
 		}
 	}
 	all_.Sort();
+	lyricNotes_.Sort();
 	if (layered_) {
-		lyricNotes_.Sort();
 		// JPOSSCROLL の Default は「それまでの移動」を打ち消すので、過ぎる順にする
 		std::stable_sort(jposNotes_.begin(), jposNotes_.end(), [&](int a, int b) { return Before(notes, a, b); });
 	}
@@ -179,15 +179,16 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart
 template<class Note>
 void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, const ChartData& chart) {
 	const BranchType now = chart.NowBranchFlag;
-	// 叩ける (表示する) 分岐: 旧実装の onBranch = IsBranch == NowBranchFlag || IsBranch == Null
-	plain_ = !layered_ && std::all_of(notes.begin(), notes.end(), [](const Note& note) { return note.IsBranch == BranchType::Null; });
+	const std::vector<NoteState>& states = chart.NoteStates;
+	// 叩ける (表示する) 分岐: 今の段のものと、どの段でも叩けるもの (ChartData::OnPlayableBranch)
+	plain_ = !layered_ && std::all_of(states.begin(), states.end(), [](const NoteState& state) { return state.branch == BranchType::Null; });
 	for (auto& list : branchLists_) { list.Clear(); }
 	onBranch_ = { plain_ ? &all_ : &branchLists_[0], &branchLists_[1] };
 	onBranchCount_ = now != BranchType::Null ? 2 : 1;
 	// 時刻順の全体一覧から振り分けるので、並べ直さなくても時刻順になる
 	if (!plain_) {
 		for (const auto& entry : all_.entries) {
-			const BranchType branch = notes[entry.note].IsBranch;
+			const BranchType branch = states[(size_t)entry.note].branch;
 			if (branch == BranchType::Null) { branchLists_[0].Add(entry.time, entry.note); }
 			else if (branch == now) { branchLists_[1].Add(entry.time, entry.note); }
 		}
@@ -204,7 +205,7 @@ void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, const ChartData
 	BuildGogoNotes(chart);
 	overlayNotes_.clear();
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
-		if (layered_) { BuildOverlayNotes(notes, now); }
+		if (layered_) { BuildOverlayNotes(chart); }
 	}
 }
 
@@ -213,10 +214,7 @@ void NoteIndex::BuildGogoNotes(const ChartData& chart) {
 	gogoNotes_.Clear();
 	if (!chart.Daijiro()) { return; }
 	const std::vector<TJANoteData>& notes = chart.TJANoteDatas;
-	std::vector<bool> hittable(notes.size(), false); // 音符 (叩いた音符の Type は '0' に書き換わるので、要素の一覧で見る)
-	for (const DaijiroElement& element : chart.DaijiroElements) {
-		if (!element.barline) { hittable[(size_t)element.note] = notes[(size_t)element.note].Type != '8'; }
-	}
+	const auto hittable = [](const TJANoteData& note) { return note.Type >= '1' && note.Type <= '9' && note.Type != '8'; };
 	bool gogo = false;    // そこまでの炎
 	int lastHit = -1;     // そこまでに過ぎた音符のうち、いちばん後ろに書いたもの
 	int lastNote = -1;    // 〃 音符と 8
@@ -228,7 +226,7 @@ void NoteIndex::BuildGogoNotes(const ChartData& chart) {
 		int last = -1; // 効くもののうち、いちばん後ろに書いたもの
 		for (const TimeList::Entry& entry : same) {
 			const TJANoteData& note = notes[(size_t)entry.note];
-			const bool hit = hittable[(size_t)entry.note];
+			const bool hit = hittable(note);
 			const bool end = note.Type == '8'; // (連打・風船の終わりか、始点の無いもの)
 			const bool barline = note.Barline && entry.note > lastBarline && (note.DaijiroGogo || entry.note > lastHit); // (炎を消すほうだけ、音符とも比べる)
 			if (hit || (end && entry.note > lastNote) || barline) { last = entry.note; }
@@ -244,8 +242,8 @@ void NoteIndex::BuildGogoNotes(const ChartData& chart) {
 	};
 	for (const TimeList::Entry& entry : all_.entries) {
 		const TJANoteData& note = notes[(size_t)entry.note];
-		const bool passes = hittable[(size_t)entry.note] || note.Type == '8' || note.Barline;
-		if (!passes || !chart.OnPlayableBranch(note)) { continue; }
+		const bool passes = hittable(note) || note.Type == '8' || note.Barline;
+		if (!passes || !chart.OnPlayableBranch(entry.note)) { continue; }
 		if (!same.empty() && !(entry.time - same.back().time < DaijiroEnvironment::SameTime)) { pass(); }
 		same.push_back(entry);
 	}
@@ -305,14 +303,16 @@ void NoteIndex::BuildFlow(const std::vector<Note>& notes, const ChartData& chart
 // 重ねたノーツごとに、元の流れの同じ時刻の場所を探す。
 // 元の流れの時刻は、負の #DELAY などで前後することがある。どの場所かは、重ねる範囲の書かれた所から、時刻が合うまで前か後ろへたどって決める
 // (範囲の中はほぼ時刻の順なので、前の重ねたノーツの場所から続けて探せば、たどる数は少ない)
-void NoteIndex::BuildOverlayNotes(const std::vector<TMGNoteData>& notes, BranchType now) {
+void NoteIndex::BuildOverlayNotes(const ChartData& chart) {
+	const std::vector<TMGNoteData>& notes = chart.TMGNoteDatas;
+	const auto laneOf = [&](int i) { return chart.NoteStates[(size_t)i].branch; };
 	// 分岐ごとの元の流れ: 重ねたノーツでない、共通とその分岐のノーツ (配列の順。使う分岐のものだけ作る)
 	std::array<std::vector<int>, 5> flows; // BranchType ごと
 	auto flowOf = [&](BranchType branch) -> const std::vector<int>& {
 		std::vector<int>& flow = flows[(size_t)branch];
 		if (flow.empty()) {
 			for (int i = 0; i < (int)notes.size(); ++i) {
-				if (!notes[i].Overlay() && (notes[i].IsBranch == BranchType::Null || notes[i].IsBranch == branch)) { flow.push_back(i); }
+				if (!notes[i].Overlay() && (laneOf(i) == BranchType::Null || laneOf(i) == branch)) { flow.push_back(i); }
 			}
 			if (flow.empty()) { flow.push_back(0); } // (元の流れのノーツが無いことは、先頭の番兵があるので起こらない)
 		}
@@ -324,7 +324,7 @@ void NoteIndex::BuildOverlayNotes(const std::vector<TMGNoteData>& notes, BranchT
 		const TMGNoteData& item = notes[i];
 		if (!item.Overlay()) { continue; }
 		// 分岐の段の中で重ねたノーツは同じ段の、分岐の外で重ねたノーツは今の分岐の流れに合わせる
-		const std::vector<int>& wanted = flowOf(item.IsBranch != BranchType::Null ? item.IsBranch : now);
+		const std::vector<int>& wanted = flowOf(laneOf(i) != BranchType::Null ? laneOf(i) : chart.NowBranchFlag);
 		if (flow != &wanted || !notes[i - 1].Overlay()) { // 重ねたノーツの始まり: 書かれた所の手前から
 			flow = &wanted;
 			at = std::upper_bound(flow->begin(), flow->end(), i) - flow->begin() - 1;

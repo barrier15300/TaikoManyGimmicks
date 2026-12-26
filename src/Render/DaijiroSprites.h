@@ -25,8 +25,8 @@ public:
 	void Prepare(const ChartData& chart, int revision, double vanishTravel);
 	// now (秒) に描くもの (見えない範囲のものは除く。奥から)
 	const std::vector<Item>& Update(const ChartData& chart, int revision, double vanishTravel, double now);
-	// 描くものの位置を決めるノーツ (そのノーツの流れる位置に描く)。判定枠に留まっているもの (叩いている風船・くす玉) なら nullptr
-	static const TJANoteData* FlowOf(const ChartData& chart, const Item& item, double now);
+	// 描くものの位置を決めるノーツの番号 (そのノーツの流れる位置に描く)。判定枠に留まっているもの (叩いている風船・くす玉) なら -1
+	static int FlowOf(const ChartData& chart, const Item& item, double now);
 	// 今出ているもののある組の数 (デバッグ表示)
 	int ActiveCount() const { return (int)active_.size(); }
 

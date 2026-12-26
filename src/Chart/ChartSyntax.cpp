@@ -108,6 +108,11 @@ std::vector<std::string> ChartSyntax::Arguments(const std::string& line) {
 	return result;
 }
 
+std::string ChartSyntax::WholeArgument(const std::string& line) {
+	const size_t open = line.find('(') + 1;
+	return Text::Trim(line.substr(open, line.rfind(')') - open));
+}
+
 std::vector<double> ChartSyntax::GradationValues(const std::string& text, const Localization& lang) {
 	std::vector<double> result;
 	for (const auto& part : Text::Split(text, '~')) {

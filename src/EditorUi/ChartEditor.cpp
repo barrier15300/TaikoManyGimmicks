@@ -23,6 +23,7 @@
 #include "Editor/ChartHighlight.h"
 #include "EditorUi/ChartEditorDraw.h"
 #include "Gui/TextEditor.h"
+#include "Util/TextLines.h"
 #else
 // (エディターの入っていないビルド: unique_ptr を消せるように)
 namespace tmg {
@@ -108,18 +109,6 @@ std::string DetectNewline(std::string_view text) {
 	}
 	if (cr > crlf && cr > lf) { return "\r"; }
 	return crlf > lf ? "\r\n" : "\n";
-}
-
-std::vector<std::string> SplitLines(const std::string& text) {
-	std::vector<std::string> lines;
-	size_t start = 0;
-	for (;;) {
-		const size_t end = text.find('\n', start);
-		lines.push_back(text.substr(start, end == std::string::npos ? std::string::npos : end - start));
-		if (end == std::string::npos) { break; }
-		start = end + 1;
-	}
-	return lines;
 }
 
 std::filesystem::file_time_type WriteTimeOf(const std::string& path) {
@@ -366,8 +355,9 @@ void ChartEditor::ReportLoadWarnings(const std::vector<std::string>& warnings, s
 	SetStatus(ctx_.lang.Format("読めましたが、知らせが {0} 件あります (テキストの上に出しています)", (int)total));
 }
 
-bool ChartEditor::TakeLoadRequest(std::string& path) {
+bool ChartEditor::TakeLoadRequest(std::string& path, int& course) {
 	if (loadRequest_.empty()) { return false; }
+	course = loadRequestCourse_;
 	path = std::move(loadRequest_);
 	loadRequest_.clear();
 	return true;
@@ -573,6 +563,12 @@ std::vector<std::string> ChartEditor::CurrentLines(const Document& doc) const {
 }
 
 // エディターの今の文 (行を "\n" でつなぐ)
+std::optional<std::string> ChartEditor::FileBytes(const Document& doc, const std::string& text) {
+	std::optional<std::string> encoded = Encoding::Encode(WithNewlines(text, doc.newline), doc.encoding);
+	if (encoded) { encoded->insert(0, doc.bom); }
+	return encoded;
+}
+
 std::string ChartEditor::CurrentText(const Document& doc) const {
 	std::string text;
 #if TMG_EDITOR
@@ -786,15 +782,15 @@ bool ChartEditor::Save(Document& doc) {
 		return false;
 	}
 	const std::string text = CurrentText(doc);
-	const std::optional<std::string> encoded = Encoding::Encode(WithNewlines(text, doc.newline), doc.encoding);
-	if (!encoded) {
+	const std::optional<std::string> bytes = FileBytes(doc, text);
+	if (!bytes) {
 		SetStatus(ctx_.lang.Format("{0} で書けない文字があるので、保存しませんでした", EditorUi::EncodingName(doc.encoding)), true);
 		return false;
 	}
 	const std::filesystem::path target = Encoding::ToPath(doc.path);
 	std::filesystem::path temp = target;
 	temp += ".tmgedit.tmp";
-	if (!FileIo::WriteFileAtomic(target, doc.bom + *encoded, temp)) {
+	if (!FileIo::WriteFileAtomic(target, *bytes, temp)) {
 		SetStatus(ctx_.lang.Format("{0} に保存できませんでした", doc.path), true);
 		return false;
 	}
@@ -956,10 +952,11 @@ bool ChartEditor::SamePath(const std::string& a, const std::string& b) const {
 
 void ChartEditor::UpdateErrorMarkers(Document& doc) {
 #if TMG_EDITOR
-	std::map<int, std::string> errors; // (行の番号は 0 から)
-	if (doc.lintError && doc.lintLine > 0) { errors[doc.lintLine - 1] = ctx_.lang.Format("書き方: {0}", doc.lintText); }
-	if (loadError_.active && loadError_.line > 0 && SamePath(loadError_.path, doc.path)) { errors[loadError_.line - 1] = ctx_.lang.Format("読み込めませんでした: {0}", loadError_.text); }
-	doc.text->SetErrors(std::move(errors));
+	std::map<int, gui::TextEditor::LineMark> marks; // (行の番号は 0 から)
+	for (const auto& [line, text] : doc.lintNotices) { marks[line - 1] = { text, false }; }
+	if (doc.lintError && doc.lintLine > 0) { marks[doc.lintLine - 1] = { ctx_.lang.Format("書き方: {0}", doc.lintText) }; }
+	if (loadError_.active && loadError_.line > 0 && SamePath(loadError_.path, doc.path)) { marks[loadError_.line - 1] = { ctx_.lang.Format("読み込めませんでした: {0}", loadError_.text) }; }
+	doc.text->SetMarks(std::move(marks));
 #else
 	(void)doc;
 #endif
@@ -984,6 +981,11 @@ void ChartEditor::FinishLint() {
 		doc->lintError = true;
 		doc->lintText = Encoding::FromPath(Encoding::ToPath(result->path).filename()) + ": " + result->Reason(ctx_.lang);
 	}
+	doc->lintNotices.clear();
+	const std::string key = ChartSource::PathKey(doc->path);
+	for (const auto& [at, notice] : lint_.notices.Items()) {
+		if (ChartSource::PathKey(notice.path) == key) { doc->lintNotices.emplace(notice.line, notice.Reason(ctx_.lang)); }
+	}
 	UpdateErrorMarkers(*doc);
 }
 
@@ -1002,6 +1004,7 @@ void ChartEditor::UpdateLint() {
 	lint_.done = false;
 	lint_.result.reset();
 	lint_.courses.reset();
+	lint_.notices = ChartNotices();
 	doc->lintStale = false;
 	// 読み込んでいる譜面が取り込むファイルは、それだけでは譜面として読めない (#START が無い) ので、取り込む側の譜面を読んで確かめる
 	const Document* chart = ChartDocument();
@@ -1013,7 +1016,7 @@ void ChartEditor::UpdateLint() {
 	}
 	lint_.worker = WorkerThread::Start([this, path = source.path, own = &source == doc, text = CurrentText(source), texts = std::move(texts),
 		options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, ChartSetup::EnvironmentFor(ctx_.config, source.path))]() mutable {
-		lint_.result = ChartLint::Check(path, std::move(text), options, ctx_.lang, own ? &lint_.courses : nullptr, &texts);
+		lint_.result = ChartLint::Check(path, std::move(text), options, ctx_.lang, own ? &lint_.courses : nullptr, &texts, &lint_.notices);
 		lint_.done.store(true, std::memory_order_release);
 	}, [this](const std::string&) { // (メモリが足りないときなど: 確かめなかったことにする)
 		lint_.result.reset();
@@ -1369,11 +1372,8 @@ constexpr std::string_view kSettingsHead = "[TMGEditor]["; // editor_layout.ini 
 template <class F>
 void ReadSettings(std::string_view ini, F&& read) {
 	std::string_view section;
-	while (!ini.empty()) {
-		const size_t end = ini.find('\n');
-		std::string_view line = Text::TrimView(ini.substr(0, end));
-		if (line.ends_with('\r')) { line.remove_suffix(1); } // (手で書き換えて、改行が CRLF になっていてもよい)
-		ini = end == std::string_view::npos ? std::string_view() : ini.substr(end + 1);
+	for (const std::string_view row : TextLines(ini)) {
+		const std::string_view line = Text::TrimView(row);
 		if (line.starts_with('[')) {
 			section = line.starts_with(kSettingsHead) && line.ends_with(']') ? line.substr(kSettingsHead.size(), line.size() - kSettingsHead.size() - 1) : std::string_view();
 			continue;
@@ -1640,6 +1640,7 @@ void ChartEditor::DrawUi() {
 	DrawPreferences();
 	DrawTransformConfirm();
 	DrawConfirmPopup();
+	DrawConvertPopup();
 	RunTests();
 	Timed(13, "saveLayout", [&] { SaveLayout(false); });
 }
@@ -1677,6 +1678,9 @@ void ChartEditor::DrawMenuBar() {
 			}
 			else { ReloadFromDisk(*active); }
 		}
+		// (.tja だけに効く。ほかのファイルを選んでいるときは押せない)
+		const bool tja = active != nullptr && ChartFormatOf(Encoding::ToPath(active->path)) == ChartFormat::Tja;
+		if (ui_->MenuItem(EditorUi::Label(lang.Tr(".tja を .tmg に変換..."), "convertToTmg"), "", false, tja)) { BeginConvert(*active); }
 		ui_->Separator();
 		if (ui_->MenuItem(EditorUi::Label(lang.Tr("エディターを閉じる"), "close"))) {
 			const bool dirty = std::any_of(docs_.begin(), docs_.end(), [](const auto& doc) { return doc->dirty; });
@@ -1897,7 +1901,13 @@ void ChartEditor::DrawStatusBar() {
 			else if (ChartFormatOf(Encoding::ToPath(doc->path)).has_value()) { counts = lang.Format("音符 {0}・小節 {1}", doc->noteCount, doc->measureCount); }
 			std::string lintText, lintFull;
 			if (ChartFormatOf(Encoding::ToPath(doc->path)).has_value() && doc->lintedVersion >= 0) {
-				lintFull = doc->lintError ? (doc->lintLine > 0 ? lang.Format("× {0} 行目: {1}", doc->lintLine, doc->lintText) : "× " + doc->lintText) : lang.Tr("✓ 書き方 OK");
+				if (doc->lintError) { lintFull = doc->lintLine > 0 ? lang.Format("× {0} 行目: {1}", doc->lintLine, doc->lintText) : "× " + doc->lintText; }
+				else if (!doc->lintNotices.empty()) {
+					const auto& [line, text] = *doc->lintNotices.begin();
+					lintFull = lang.Format("△ {0} 行目: {1}", line, text);
+					if (doc->lintNotices.size() > 1) { lintFull += lang.Format(" (ほか {0} 件)", doc->lintNotices.size() - 1); }
+				}
+				else { lintFull = lang.Tr("✓ 書き方 OK"); }
 				if (room > ui_->FontSize() * 4) { lintText = ui_->Fit(lintFull, (std::min)(right * 0.3f, room)); } // (全部はマウスを乗せたときに)
 			}
 			const float lintWidth = lintText.empty() ? 0 : ui_->TextSize(lintText).x;
@@ -1913,7 +1923,7 @@ void ChartEditor::DrawStatusBar() {
 			const float infoLeft = right - ui_->TextSize(info).x - 12;
 			right = infoLeft;
 			if (!lintText.empty()) {
-				// (書き方の確かめの結果は、その左に。エラーなら赤い地に白で)
+				// (書き方の確かめの結果は、その左に。エラーなら赤い地に白で。知らない命令だけなら △)
 				right = infoLeft - lintWidth - (info.empty() ? 0 : 36);
 				ui_->SameLine(right);
 				if (doc->lintError) {
@@ -1921,7 +1931,7 @@ void ChartEditor::DrawStatusBar() {
 					ui_->Draw().Fill(Vec2(at.x - 4, at.y), Vec2(at.x + lintWidth + 4, at.y + ui_->FrameHeight()), Rgba(200, 50, 50));
 				}
 				ui_->Text(lintText);
-				if (ui_->IsItemHovered() && doc->lintError) { ui_->SetTooltip(lintFull + "\n" + lang.Tr("書いている途中の文を読んでみた結果 (保存していなくても確かめます)")); }
+				if (ui_->IsItemHovered() && (doc->lintError || !doc->lintNotices.empty())) { ui_->SetTooltip(lintFull + "\n" + lang.Tr("書いている途中の文を読んでみた結果 (保存していなくても確かめます)")); }
 			}
 			ui_->SameLine(infoLeft);
 			ui_->Text(info);
@@ -2386,13 +2396,7 @@ void ChartEditor::GoToDefinition(Document& doc) {
 		std::vector<std::string> fileLines;
 		if (const Document* open = FindDocument(path)) { fileLines = CurrentLines(*open); }
 		else if (const std::optional<std::string> bytes = FileIo::ReadFileBytes(Encoding::ToPath(path))) {
-			const std::string decoded = StripCarriageReturns(Encoding::Decode(*bytes, Encoding::Detect(*bytes).encoding));
-			for (size_t start = 0; start <= decoded.size();) {
-				const size_t end = decoded.find('\n', start);
-				fileLines.push_back(decoded.substr(start, end == std::string::npos ? std::string::npos : end - start));
-				if (end == std::string::npos) { break; }
-				start = end + 1;
-			}
+			fileLines = ChartLines::SplitText(StripCarriageReturns(Encoding::Decode(*bytes, Encoding::Detect(*bytes).encoding)));
 		}
 		for (int i = 0; i < (int)fileLines.size(); ++i) {
 			if (defines(fileLines[(size_t)i])) {
@@ -2847,7 +2851,7 @@ void ChartEditor::RunTests() {
 	if (chart == nullptr || !MapUsable(*chart)) { return; }
 	if (const char* load = std::getenv("TMG_EDITOR_TEST_LOAD"); load != nullptr && !loadTestDone_) {
 		loadTestDone_ = true;
-		loadRequest_ = load;
+		RequestLoad(load);
 		if (std::getenv("TMG_EDITOR_TEST_LOAD_CLOSED") != nullptr) {
 			reopenFor_ = load;
 			closeAfterFrame_ = true;

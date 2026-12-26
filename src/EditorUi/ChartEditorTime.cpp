@@ -61,12 +61,13 @@ public:
 };
 
 // 音符の #SCROLL の値: 複素数なら実部・虚部、極座標なら半径・分割数・角度
-template<class Note>
-std::array<double, 5> ScrollValues(const Note& note) {
-	if constexpr (std::is_same_v<Note, TMGNoteData>) {
-		if (note.ScrollPolarFlag) { return { 0, 0, note.ScrollRadius, note.ScrollDivValue, note.ScrollTheta }; }
-	}
+std::array<double, 5> ScrollValues(const ChartData&, const TMGNoteData& note) {
+	if (note.ScrollPolarFlag) { return { 0, 0, note.ScrollRadius, note.ScrollDivValue, note.ScrollTheta }; }
 	return { note.Scroll, note.Scrolli, 0, 0, 0 };
+}
+std::array<double, 5> ScrollValues(const ChartData& chart, const TJANoteData& note) {
+	const auto [real, imag] = chart.ScrollOf(note);
+	return { real, imag, 0, 0, 0 };
 }
 // その値を印に出す文 (極座標は、命令に書く順)
 std::string ScrollText(const std::array<double, 5>& scroll) {
@@ -88,13 +89,12 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 	};
 	for (size_t i = 0; i < notes.size(); ++i) {
 		const Note& note = notes[i];
-		const bool onBranch = note.IsBranch == BranchType::Null || note.IsBranch == view.branch;
+		const bool onBranch = chart.OnPlayableBranch((int)i);
 		const float x = view.X(note.AbsTime);
 		const bool visible = view.Visible(x, 40);
 		// ゴーゴータイム
-		// (ゴーゴー・JPOSSCROLL は、演奏の進みで倒される GOGOFlag・JPOSFlag ではなく、読み込んだときの印を見る)
-		const bool gogoStartHere = (note.WrittenEvents & WrittenEvent::GogoStart) != 0;
-		const bool gogoEndHere = (note.WrittenEvents & WrittenEvent::GogoEnd) != 0;
+		const bool gogoStartHere = note.GOGOFlag == GOGOTime::GOGOStart;
+		const bool gogoEndHere = note.GOGOFlag == GOGOTime::GOGOEnd;
 		if (gogoStartHere) { gogo.emplace_back(note.AbsTime, true); }
 		if (gogoEndHere) { gogo.emplace_back(note.AbsTime, false); }
 		// 命令 (今の分岐のものだけ。値が変わったところ)
@@ -102,7 +102,7 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 			if ((size_t)note.Layer >= flows.size()) { flows.resize((size_t)note.Layer + 1); }
 			std::optional<CommandValues>& flow = flows[(size_t)note.Layer];
 			// (重ねた範囲の最初は、範囲の始まりの値の、空の音符)
-			if (!flow) { flow = note.Overlay() ? CommandValues{ note.BPM, ScrollValues(note), note.SuddenSpawnSec, note.SuddenMotionSec } : CommandValues(); }
+			if (!flow) { flow = note.Overlay() ? CommandValues{ note.BPM, ScrollValues(chart, note), note.SuddenSpawnSec, note.SuddenMotionSec } : CommandValues(); }
 			auto& [bpm, scroll, suddenSpawn, suddenMotion, scrollMoving] = *flow;
 			if constexpr (std::is_same_v<Note, TMGNoteData>) {
 				if (const GradationData* gradation = chart.GradationOf(note); gradation != nullptr && gradation->Flag != GradationType::Set) {
@@ -113,11 +113,11 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 				if (visible) { markers.Put(x, Rgba(255, 120, 120), "BPM " + Short(note.BPM)); }
 				bpm = note.BPM;
 			}
-			if (const std::array<double, 5> values = ScrollValues(note); !scrollMoving && values != scroll) {
+			if (const std::array<double, 5> values = ScrollValues(chart, note); !scrollMoving && values != scroll) {
 				if (visible && i > 0) { markers.Put(x, Rgba(120, 220, 120), "SC " + ScrollText(values)); }
 				scroll = values;
 			}
-			// SUDDEN (SuddenFlag は演奏中に変わるので、秒数が変わったところ)
+			// SUDDEN (秒数が変わったところ)
 			if (note.SuddenSpawnSec != suddenSpawn || note.SuddenMotionSec != suddenMotion) {
 				if (visible && i > 0) { markers.Put(x, Rgba(160, 200, 255), "SUDDEN " + Short(note.SuddenSpawnSec) + " " + Short(note.SuddenMotionSec)); }
 				suddenSpawn = note.SuddenSpawnSec;
@@ -129,7 +129,7 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 				if (gogoEndHere) { markers.Put(x, Rgba(255, 160, 60), "GOGO END"); }
 				if (note.Section) { markers.Put(x, Rgba(200, 160, 255), "SECTION"); }
 				if (note.LevelHold) { markers.Put(x, Rgba(200, 160, 255), "LEVELHOLD"); }
-				if ((note.WrittenEvents & WrittenEvent::Jpos) != 0) { markers.Put(x, Rgba(160, 200, 255), "JPOS"); }
+				if (note.JPOSFlag != 0) { markers.Put(x, Rgba(160, 200, 255), "JPOS"); }
 				if constexpr (std::is_same_v<Note, TMGNoteData>) {
 					if (chart.GradationFlagOf(note) == GradationType::Start) { markers.Put(x, Rgba(120, 220, 220), "GRAD"); }
 					if (note.HiSpeedChangeFlag) { markers.Put(x, Rgba(120, 220, 220), "HS " + Short(note.HiSpeed)); }
@@ -989,7 +989,7 @@ void ChartEditor::DrawTimelinePanel() {
 	draw->PushClip(Vec2(p0.x, rulerBottom), Vec2(p1.x, bandsTop));
 	cd.ForEachNoteList([&](const auto& notes) {
 		DrawCommands(*ui_, cd, notes, view, view.laneY + 14, lineHeight + 1);
-		EditorDraw::Notes(notes, view);
+		EditorDraw::Notes(notes, view, [&cd](size_t i) { return cd.OnPlayableBranch((int)i); });
 		// トランスフォームで選んでいる音符には輪
 		for (const TransformEntry* entry : PickedEntries()) {
 			const float x = view.X(entry->liveTime);
@@ -1052,7 +1052,7 @@ void ChartEditor::SelectTimelineRange(double from, double to, bool click) {
 		double distance = 12 / pxPerSec_; // (クリック: 12px の中で一番近い音符)
 		for (int i = 0; i < (int)notes.size(); ++i) {
 			const auto& note = notes[(size_t)i];
-			if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.OnPlayableBranch(note)) { continue; }
+			if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.OnPlayableBranch(i)) { continue; }
 			if (click) {
 				if (std::abs(note.AbsTime - low) < distance) {
 					distance = std::abs(note.AbsTime - low);

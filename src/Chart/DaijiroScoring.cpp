@@ -22,7 +22,7 @@ int Points(double base, bool big, bool gogo) {
 BranchType SharedLane(const ChartData& chart) {
 	std::array<bool, 4> written{}; // BranchType ごと
 	for (const TJANoteData& note : chart.TJANoteDatas) {
-		if (IsNote(note)) { written[(size_t)chart.LaneOf(note)] = true; }
+		if (IsNote(note)) { written[(size_t)note.IsBranch] = true; }
 	}
 	if (written[(size_t)BranchType::Null] || written[(size_t)BranchType::Master]) { return BranchType::Master; }
 	return written[(size_t)BranchType::Normal] ? BranchType::Normal : BranchType::Expert;
@@ -32,7 +32,7 @@ BranchType SharedLane(const ChartData& chart) {
 std::vector<const TJANoteData*> WrittenNotes(const ChartData& chart, BranchType shared) {
 	std::vector<const TJANoteData*> notes;
 	for (const TJANoteData& note : chart.TJANoteDatas) {
-		const BranchType lane = chart.LaneOf(note);
+		const BranchType lane = note.IsBranch;
 		if (IsNote(note) && (lane == BranchType::Null || lane == shared)) { notes.push_back(&note); }
 	}
 	std::stable_sort(notes.begin(), notes.end(), [](const TJANoteData* a, const TJANoteData* b) { return a->DaijiroTime < b->DaijiroTime; });
@@ -134,7 +134,7 @@ double DaijiroScoring::RollPoints(const ChartData& chart, BranchType shared) con
 	for (const TJANoteData& note : notes) {
 		if (!IsRollOrBalloonType(note.Type) || note.RollEndIndex >= notes.size()) { continue; }
 		// (段の始まりより前に置いた連打は、叩けない)
-		const BranchType lane = chart.LaneOf(note);
+		const BranchType lane = note.IsBranch;
 		const int group = chart.BranchGroupOf(note);
 		if (lane != BranchType::Null && !(lane == shared && note.DaijiroTime >= chart.BranchDatas[(size_t)group].DaijiroTime)) { continue; }
 		const double seconds = notes[note.RollEndIndex].AbsTime - note.AbsTime;

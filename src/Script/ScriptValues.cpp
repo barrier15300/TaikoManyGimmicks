@@ -61,13 +61,10 @@ const char* RollKind(char type) {
 // 叩いている連打・風船が、まだ叩ける (続いている) か
 bool Rolling(const Source& s) {
 	const RollTally& roll = s.ctx->session.roll;
-	bool active = false;
-	Chart(s).ForEachNoteList([&](const auto& notes) {
-		if (roll.note < 0 || roll.note >= (int)notes.size()) { return; }
-		const auto& note = notes[(size_t)roll.note];
-		active = roll.type == '7' || roll.type == '9' ? note.BalloonFlag == 1 && note.BalloonCount > 0 : note.RollFlag;
-	});
-	return active;
+	const std::vector<NoteState>& states = Chart(s).NoteStates;
+	if (roll.note < 0 || roll.note >= (int)states.size()) { return false; }
+	const NoteState& state = states[(size_t)roll.note];
+	return roll.type == '7' || roll.type == '9' ? state.balloon == BalloonPhase::Open && state.balloonLeft > 0 : state.rolling;
 }
 
 const char* BranchName(BranchType branch) {

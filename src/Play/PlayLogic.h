@@ -18,6 +18,10 @@ public:
 	// 分岐を決める時刻などで区切って進める (autoPlay: オートか。区切りまでの間は、オートもここで叩く)
 	void Advance(bool autoPlay);
 	void AutoHit() { autoPlayer_.Update(); }            // オートで、今までの分を叩く
+	// 演奏中だけ、AutoHit の後に呼ぶ: オートがこれから叩く分 (譜面上の時刻 until (秒) まで) の打音を、その時刻に鳴るように先に渡しておく (AutoSounds)。
+	// 次に分岐を決める時刻から後は、どの段を叩くかまだ分からないので渡さない
+	void PlanAutoSounds(double until) { autoPlayer_.PlanSounds(branches_.NextStop(until).value_or(until)); }
+	void CancelAutoSounds() { autoPlayer_.CancelSounds(); } // 止めた: 先に渡した打音を取りやめる
 	void Hit(DrumPad pad) { judge_.OnDrumHit(pad); }    // 手で叩いた
 
 	// 譜面制作モードで停止中: ノーツの状態を、chart.NowTime を映すように決め直す (cursorTime: カーソルの小節。NoteProgress::Update)

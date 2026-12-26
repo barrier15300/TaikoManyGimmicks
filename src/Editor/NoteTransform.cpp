@@ -100,10 +100,6 @@ bool BarlineShownAt(const std::vector<Note>& notes, size_t index, const std::vec
 	return true;
 }
 
-// その音符に #JPOSSCROLL があったか (JPOSFlag は演奏の進みで倒されるので、読み込んだときの印を見る)
-template<class Note>
-bool HasJpos(const Note& note) { return (note.WrittenEvents & WrittenEvent::Jpos) != 0; }
-
 } // namespace
 
 std::string_view NoteTransform::CommandOf(Group group) {
@@ -127,11 +123,11 @@ std::string_view NoteTransform::CommandOf(Group group) {
 	}
 }
 
-NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t index, const ChartData& chart) {
+NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t index, const ChartData& chart, const TMGNoteParams* now) {
 	const TMGNoteData& note = notes[index];
+	const TMGNoteParams& params = now != nullptr ? *now : note;
 	NoteTransform v;
-	if (HasJpos(note)) {
-		// (Default のとき JPOSMotionPx は演奏中に書き換わるので、読まない)
+	if (note.JPOSFlag != 0) {
 		v.jpos = true;
 		v.jposSec = note.JPOSMotionSec;
 		v.jposDefault = note.JPOSDefaultPosFlag;
@@ -139,26 +135,26 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 		v.jposY = v.jposDefault ? 0 : note.JPOSMotionPx_y;
 	}
 	if (note.ScrollPolarFlag) {
-		const double angle = 2 * std::numbers::pi / note.ScrollDivValue * note.ScrollTheta;
-		v.scrollX = note.ScrollRadius * std::cos(angle);
-		v.scrollY = -note.ScrollRadius * std::sin(angle);
+		const double angle = 2 * std::numbers::pi / params.ScrollDivValue * params.ScrollTheta;
+		v.scrollX = params.ScrollRadius * std::cos(angle);
+		v.scrollY = -params.ScrollRadius * std::sin(angle);
 	}
 	else {
-		v.scrollX = note.Scroll;
-		v.scrollY = note.Scrolli;
+		v.scrollX = params.Scroll;
+		v.scrollY = params.Scrolli;
 	}
-	v.hitX = note.JudgeDelayX;
-	v.hitY = note.JudgeDelayY;
-	v.delaySec = note.JudgeDelaySec;
-	v.size = note.Size;
-	v.angle = note.Angle * 180 / std::numbers::pi;
-	v.barlineW = note.BarlineSizeW;
-	v.barlineH = note.BarlineSizeH;
+	v.hitX = params.JudgeDelayX;
+	v.hitY = params.JudgeDelayY;
+	v.delaySec = params.JudgeDelaySec;
+	v.size = params.Size;
+	v.angle = params.Angle * 180 / std::numbers::pi;
+	v.barlineW = params.BarlineSizeW;
+	v.barlineH = params.BarlineSizeH;
 	v.barlineShown = BarlineShownAt(notes, index, chart.BarlineDatas);
-	v.colorR = note.ColorR;
-	v.colorG = note.ColorG;
-	v.colorB = note.ColorB;
-	v.alpha = note.Alpha;
+	v.colorR = params.ColorR;
+	v.colorG = params.ColorG;
+	v.colorB = params.ColorB;
+	v.alpha = params.Alpha;
 	v.suddenSpawn = note.SuddenSpawnSec;
 	v.suddenMotion = note.SuddenMotionSec;
 	v.dummy = note.DummyFlag;
@@ -172,8 +168,8 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 		const std::span<const NoteSpawnData> spawns = chart.NoteSpawnsOf(notes[i]);
 		if (spawns.empty()) { continue; }
 		const double later = note.AbsTime - notes[i].AbsTime;
-		auto isSpawn = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Spawn || item.Type == NoteSpawnType::Dispose_Spawn; };
-		auto isVanish = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Vanish || item.Type == NoteSpawnType::Dispose_Vanish; };
+		auto isSpawn = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Spawn; };
+		auto isVanish = [](const NoteSpawnData& item) { return item.Type == NoteSpawnType::Vanish; };
 		// (初めに出ているかは、一番近い命令のあった音符の 1 つ目で決まる。#LAYERSTART の流れの頭に置いたものは、前の流れのものを止める Init の次)
 		if (!shownKnown) {
 			const auto first = std::find_if(spawns.begin(), spawns.end(), [](const NoteSpawnData& item) { return item.Type != NoteSpawnType::Init; });
@@ -208,14 +204,13 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 NoteTransform NoteTransform::Of(const std::vector<TJANoteData>& notes, size_t index, const ChartData& chart) {
 	const TJANoteData& note = notes[index];
 	NoteTransform v;
-	if (HasJpos(note)) {
+	if (note.JPOSFlag != 0) {
 		v.jpos = true;
 		v.jposSec = note.JPOSMotionSec;
 		v.jposX = note.JPOSMotionPx_x;
 		v.jposY = note.JPOSMotionPx_y;
 	}
-	v.scrollX = note.Scroll;
-	v.scrollY = note.Scrolli;
+	std::tie(v.scrollX, v.scrollY) = chart.ScrollOf(note);
 	v.suddenSpawn = note.SuddenSpawnSec;
 	v.suddenMotion = note.SuddenMotionSec;
 	v.bpm = note.BPM;
@@ -419,8 +414,7 @@ GradationRead GradationRead::Of(const ChartData& chart, size_t index, const Note
 		read.polar = true;
 		read.polarDiv = valueAt(P::ScrollDivValue, 0, 360);
 		if (!(read.polarDiv > 0)) { read.polarDiv = 360; }
-		// 回る数: 前のキーから近い向きへ回したときとの差 (1 回転の何回分か)
-		double extra = 0;
+		read.polarSeries.div = read.polarDiv;
 		for (size_t k = 0; k < count; ++k) {
 			const double radius = valueAt(P::ScrollRadius, k, std::hypot(base.scrollX, base.scrollY));
 			const double div = valueAt(P::ScrollDivValue, k, read.polarDiv);
@@ -431,13 +425,8 @@ GradationRead GradationRead::Of(const ChartData& chart, size_t index, const Note
 			// (分割数がキーごとに違えば、読んだときの分割数の単位にして覚える)
 			read.polarSeries.radius.push_back(radius / add);
 			read.polarSeries.theta.push_back(div > 0 && div != read.polarDiv ? theta / div * read.polarDiv : theta);
-			if (k > 0) {
-				const double delta = theta - valueAt(P::ScrollTheta, k - 1, 0);
-				extra += delta - std::remainder(delta, read.polarDiv);
-			}
 		}
-		read.setting.polarTurns = (int)std::lround(extra / read.polarDiv);
-		read.polarSeries.turns = read.setting.polarTurns;
+		read.setting.polarTurns = read.polarSeries.turns = read.polarSeries.CountTurns();
 		mark(Group::Scroll);
 	}
 	else if (has(P::Scroll) || has(P::Scrolli)) {
@@ -742,65 +731,86 @@ std::vector<std::string> TransformWriter::Commands(const NoteTransform& from, co
 	return commands;
 }
 
+int PolarSeries::CountTurns() const {
+	double extra = 0;
+	for (size_t k = 1; k < theta.size(); ++k) {
+		const double delta = theta[k] - theta[k - 1];
+		extra += delta - std::remainder(delta, div);
+	}
+	return (int)std::lround(extra / div);
+}
+
+PolarSeries TransformWriter::PolarOf(std::span<const NoteTransform> keys, const GradationSetting& setting, std::span<const NoteTransform> knownKeys, const PolarSeries* known) const {
+	// 角度は前のキーから近い向きへ回し (1 回転を超えて飛ばない。半周ちょうどなら反時計回り)、回る数を、キーの間に 1 回転ずつ割り振って足す
+	// (途中のキーの向きは変えない。割り切れない分は後ろのキーの間へ)。
+	// 書いてあったものを書き直すときは、スクロールを変えなかったキーは書いてあったまま。変えたキーは、書いてあった半径の符号のまま、
+	// そのキーに書いてあった角度にいちばん近い向きにする (回った数も残る。半周ちょうどなら、前のキーに近い方)。
+	// 回る数は、読んだときから変えた分だけを割り振る
+	PolarSeries series;
+	series.div = polarDiv > 0 ? polarDiv : 360;
+	const double div = series.div;
+	const bool keep = known != nullptr && known->Fits(keys.size()) && knownKeys.size() == keys.size() && known->div == div;
+	const double eps = 1e-9 * div;
+	const int extraTurns = setting.polarTurns - (keep ? known->turns : 0);
+	double previous = 0;
+	for (size_t k = 0; k < keys.size(); ++k) {
+		double r = 0, value = 0;
+		if (keep && keys[k].Same(Group::Scroll, knownKeys[k])) {
+			r = known->radius[k];
+			value = known->theta[k];
+		}
+		else {
+			const NoteTransform plain = Plain(keys[k]);
+			r = std::hypot(plain.scrollX, plain.scrollY);
+			value = PolarTheta(plain);
+			if (keep && known->radius[k] < 0) { // (負の半径: 向きを半周回して、同じ点を指す)
+				r = -r;
+				value += div / 2;
+			}
+			if (keep) {
+				const double original = known->theta[k];
+				double offset = std::remainder(value - original, div);
+				if (std::abs(std::abs(offset) - div / 2) < eps) { offset = k > 0 && previous < original ? -div / 2 : div / 2; }
+				value = original + offset;
+			}
+			else if (k > 0) {
+				double step = std::remainder(value - previous, div);
+				if (std::abs(step + div / 2) < eps) { step = div / 2; }
+				value = previous + step;
+			}
+		}
+		previous = value;
+		const double turns = std::trunc((double)extraTurns * (double)k / (double)(keys.size() - 1));
+		series.radius.push_back(r);
+		series.theta.push_back(value + turns * div);
+	}
+	series.turns = series.CountTurns();
+	return series;
+}
+
 std::vector<std::string> TransformWriter::GradationBlock(std::span<const NoteTransform> keys, const GradationSetting& setting, bool barline,
-	std::span<const NoteTransform> loadedKeys, const PolarSeries* loadedPolar) const {
+	std::span<const NoteTransform> knownKeys, const PolarSeries* known) const {
 	std::vector<std::string> values;
 	if (!tmg || keys.size() < 2) { return values; }
 	// キーのどれかが始めの値と違うまとまりだけを、全部のキーの値で書く (値の数をそろえて、キーの時刻を命令どうしで合わせる)
 	auto changed = [&](Group group) {
 		if (group == Group::Scroll && polar && setting.polarTurns != 0) { return true; } // (1 周回るものは、キーの向きが同じでも書く)
 		// (書いてあった半径・角度の並びが変わるものも: 半径が 0 を通るなど、キーの向きが同じでも間で動く)
-		if (group == Group::Scroll && polar && loadedPolar != nullptr && loadedPolar->Fits(keys.size()) && loadedKeys.size() == keys.size() && loadedPolar->Varies()) { return true; }
+		if (group == Group::Scroll && polar && known != nullptr && known->Fits(keys.size()) && knownKeys.size() == keys.size() && known->Varies()) { return true; }
 		return std::any_of(keys.begin() + 1, keys.end(), [&](const NoteTransform& key) { return !keys.front().Same(group, key); });
 	};
 	auto number = [](double NoteTransform::* field) { return [field](const NoteTransform& key) { return Number(key.*field); }; };
 
 	if (changed(Group::Scroll)) {
 		if (polar) {
-			// 極座標: 半径と角度を変える (角度をまっすぐ変えるので、向きが回る)。
-			// 角度は前のキーから近い向きへ回し (1 回転を超えて飛ばない。半周ちょうどなら反時計回り)、回る数を、キーの間に 1 回転ずつ割り振って足す
-			// (途中のキーの向きは変えない。割り切れない分は後ろのキーの間へ)。
-			// 書いてあったものを書き直すときは、スクロールを変えなかったキーは書いてあったまま。変えたキーは、書いてあった半径の符号のまま、
-			// そのキーに書いてあった角度にいちばん近い向きにする (回った数も残る。半周ちょうどなら、前のキーに近い方)。
-			// 回る数は、読んだときから変えた分だけを割り振る
-			const double div = polarDiv > 0 ? polarDiv : 360;
-			const bool keep = loadedPolar != nullptr && loadedPolar->Fits(keys.size()) && loadedKeys.size() == keys.size();
-			const double eps = 1e-9 * div;
-			const int extraTurns = setting.polarTurns - (keep ? loadedPolar->turns : 0);
-			std::vector<std::string> radius, theta;
-			double previous = 0;
-			for (size_t k = 0; k < keys.size(); ++k) {
-				double r = 0, value = 0;
-				if (keep && keys[k].Same(Group::Scroll, loadedKeys[k])) {
-					r = loadedPolar->radius[k];
-					value = loadedPolar->theta[k];
-				}
-				else {
-					const NoteTransform plain = Plain(keys[k]);
-					r = std::hypot(plain.scrollX, plain.scrollY);
-					value = PolarTheta(plain);
-					if (keep && loadedPolar->radius[k] < 0) { // (負の半径: 向きを半周回して、同じ点を指す)
-						r = -r;
-						value += div / 2;
-					}
-					if (keep) {
-						const double original = loadedPolar->theta[k];
-						double offset = std::remainder(value - original, div);
-						if (std::abs(std::abs(offset) - div / 2) < eps) { offset = k > 0 && previous < original ? -div / 2 : div / 2; }
-						value = original + offset;
-					}
-					else if (k > 0) {
-						double step = std::remainder(value - previous, div);
-						if (std::abs(step + div / 2) < eps) { step = div / 2; }
-						value = previous + step;
-					}
-				}
-				previous = value;
-				const double turns = std::trunc((double)extraTurns * (double)k / (double)(keys.size() - 1));
-				radius.push_back(Number(r));
-				theta.push_back(Number(value + turns * div));
-			}
-			values.push_back("#SCROLL(" + Join(radius) + ", " + Number(div) + ", " + Join(theta) + ")");
+			// 極座標: 半径と角度を変える (角度をまっすぐ変えるので、向きが回る)
+			const PolarSeries series = PolarOf(keys, setting, knownKeys, known);
+			const auto texts = [](const std::vector<double>& numbers) {
+				std::vector<std::string> out;
+				for (const double value : numbers) { out.push_back(Number(value)); }
+				return out;
+			};
+			values.push_back("#SCROLL(" + Join(texts(series.radius)) + ", " + Number(series.div) + ", " + Join(texts(series.theta)) + ")");
 		}
 		else {
 			const double add = addScroll != 0 ? addScroll : 1;

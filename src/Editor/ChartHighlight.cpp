@@ -398,6 +398,7 @@ gui::TextColors ChartHighlight::Colors() {
 	colors.selection = gui::Rgba(38, 79, 120);
 	colors.cursor = gui::Rgba(220, 220, 220);
 	colors.error = gui::Rgba(255, 32, 0, 96);
+	colors.notice = gui::Rgba(255, 200, 0, 60);
 	return colors;
 }
 

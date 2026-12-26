@@ -27,6 +27,8 @@ public:
 	ChartResult<void> Parse(const ChartSource& source, const ChartInfo& info, const CourseInfo& course);
 	// 進み具合を書く先 (読み込み画面の表示用。なくてよい)
 	void SetProgress(LoadProgress* progress) { progress_ = progress; }
+	// 知らない命令を知らせる先 (譜面エディターの書き方の確かめ用。なくてよい。演奏では黙って読み飛ばす)
+	void SetNotices(ChartNotices* notices) { notices_ = notices; }
 
 
 private:
@@ -52,8 +54,15 @@ private:
 	void Sudden(const std::string& line);
 	void JposScroll(const std::string& line);
 	void Lyric(const std::string& line);
+	void WriteBarlineOff(bool off);
 	void EnterBranch(BranchType branch);
-	void PlaceLaneEndEvents();
+	// 段の外に出る (#BRANCHEND か、続けて書いた #BRANCHSTART)
+	void LeaveLanes();
+	// 次に置くノーツに付けるはずの命令 (ゴーゴー・#SECTION・#LYRIC など。1 度だけ起こるもの) が残っているか・無しにする
+	bool HasEvents() const;
+	void ClearEvents();
+	// 残っている命令を、今の位置に空白のノーツを置いて付ける
+	void FlushEvents();
 	void WriteGogo(bool on);
 
 	// 命令名の後ろの引数部分
@@ -107,6 +116,7 @@ private:
 	double absTimeLow_ = 0;
 	ChartParseCommon::SlotSpanRecorder slotSpans_; // (譜面エディター用: 小節の中の文字ごとの時刻)
 	double branchBaseLow_ = 0; // branchBase_ の時点の absTimeLow_
+	bool branchBaseBarlineOff_ = false; // branchBase_ の時点の nowbarlineoffflag_
 	std::vector<int> balloon_;
 
 	int barlinecount_[2]{ 0,0 }; // [0]:読んだ小節数 [1]:小節線を置いた数
@@ -121,6 +131,7 @@ private:
 	bool readbarflag_ = false;
 	bool barClosed_ = false; // 今の小節の ',' を読んだ (後に続くのは、',' の無い、コースの最後の小節の文字)
 	bool nowbarlineoffflag_ = false;
+	bool writtenBarlineOff_ = false; // 最後に書いた #BARLINEOFF・#BARLINEON (段が変わっても戻さない。分岐の後は、これが続く)
 	bool nowbranchstartflag_ = false;
 	bool branchstartfindflag_ = false;
 	int noteCount_ = 0;
@@ -173,7 +184,6 @@ private:
 	class DaijiroBase {
 	public:
 		int number = 0;
-		bool barlineOff = false;
 		int barlines = 0; // それまでに置いた小節線の数
 	};
 	DaijiroBase daijiroBase_;
@@ -195,9 +205,9 @@ private:
 	void EnterDaijiroLane(BranchType branch);
 	void LeaveDaijiroLanes();
 	bool AtDaijiroBranchStart() const;
-	// 次に置くノーツに付けるはずの #SECTION・#LEVELHOLD などを、今の位置に空白のノーツを置いて付ける
-	void FlushDaijiroEvents();
 	void ReadDaijiroCommand(const ChartSource& source, int lineIndex, int endLine);
+	// 知らない命令の行なら知らせる (知らせる先があるときだけ)。message: 何が起きるか ({0} は命令の名前)
+	void NoticeUnknown(const ChartSource& source, int lineIndex, const std::string& line, const char* message) const;
 	// 置いたノーツの要素 (小節線・音符) に番号を付け、範囲に入れる
 	void RecordDaijiroElements(const ChartParseCommon::OpenRolls::Result& roll);
 	// 要素を範囲と番号の順に並べて、同じもの (重なりの組) でまとめる
@@ -212,6 +222,7 @@ private:
 	int Random(int max) const { return std::uniform_int_distribution<int>(0, max)(random_); }
 	std::string line_; // 読んでいる行 (行ごとに文字列を作らず、同じ領域を使い回す)
 	LoadProgress* progress_ = nullptr;
+	ChartNotices* notices_ = nullptr;
 };
 
 } // namespace tmg

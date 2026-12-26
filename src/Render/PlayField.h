@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "Platform.h"
 #include "Chart/ChartTypes.h"
+#include "Play/NoteMotion.h"
 
 namespace tmg {
 
@@ -56,13 +57,13 @@ public:
 	double OriginX() const { return originX_; }
 	double OriginY() const { return originY_; }
 
-	// 判定枠から見たノーツの x, y 座標。
-	std::pair<double, double> NoteOffsets(const TJANoteData& note, const ChartData& chart, double nowTime, double nowBpm) const;
-	std::pair<double, double> NoteOffsets(const TMGNoteData& note, const ChartData& chart, double nowTime, double nowBpm, double nowHiSpeed) const;
+	// 判定枠から見たノーツの x, y 座標。motion: そのノーツの様子 (NoteTimeline::MotionOf)、params: 今の値 (.tmg。NoteTimeline::ParamsOf)
+	std::pair<double, double> NoteOffsets(const TJANoteData& note, const NoteMotion& motion, const ChartData& chart, double nowTime) const;
+	std::pair<double, double> NoteOffsets(const TMGNoteData& note, const TMGNoteParams& params, const NoteMotion& motion, const ChartData& chart, double nowTime) const;
 
 private:
 	// 判定枠までの残り (小節。スクロールを掛ける前。SUDDEN の停止と次郎の補正は含まない)
-	static double NotePosition(const TJANoteData& data, const ChartData& chart, double nowtime, double nowbpm);
+	static double NotePosition(const TJANoteData& data, const NoteMotion& motion, const ChartData& chart, double nowtime);
 
 	double rangeL_ = 0;
 	double rangeR_ = 0;

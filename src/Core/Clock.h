@@ -71,6 +71,14 @@ public:
 		return elapsed * songSpeed_ + startTime_;
 	}
 
+	// 実時間 ns (Clock::NowNs の値) の、譜面上の時刻 (秒)。SetManual の間は、与えた時刻
+	double At(long long ns) const { return manual_ ? manualTime_ : (double)(ns - startNs_) / 1e9 * songSpeed_ + startTime_; }
+	// 譜面上の時刻 time (秒) になる実時間 (Clock::NowSec と同じ時計の秒。先の時刻でもよい)。SetManual の間は今
+	double RealTimeOf(double time) const {
+		if (manual_ || !(songSpeed_ > 0)) { return Clock::NowSec(); }
+		return startNs_ / 1e9 + (time - startTime_) / songSpeed_;
+	}
+
 private:
 	long long startNs_ = 0;
 	double refreshRate_ = 60;

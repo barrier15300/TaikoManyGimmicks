@@ -178,11 +178,14 @@ class DaijiroRange {
 public:
 	BranchType Branch = BranchType::Null; // (分岐の外なら Null)
 	double LastTime = 0; // 最後に書かれた要素の時刻 (TJANoteData::DaijiroTime)
-	// 今の段の範囲だけが見える、という決まりから外れているときの、見えているか (段が切り替わっても変わらずに残ったもの・往復で隠れたもの)
-	std::optional<bool> Kept;
-	int ChangedBy = -1; // 見えるかを最後に変えた #BRANCHSTART の添字 (段の切り替えのアニメーションで、段と一緒に動かす)
+};
 
-	bool Shows(BranchType lane) const { return Kept ? *Kept : Branch == BranchType::Null || Branch == lane; }
+// その範囲の、演奏で変わる状態 (ChartProgress::DaijiroRangeStates。DaijiroRanges と同じ番号)
+class DaijiroRangeState {
+public:
+	// 今の段の範囲だけが見える、という決まりから外れているときの、見えているか (段が切り替わっても変わらずに残ったもの・往復で隠れたもの)
+	std::optional<bool> kept;
+	int changedBy = -1; // 見えるかを最後に変えた #BRANCHSTART の添字 (段の切り替えのアニメーションで、段と一緒に動かす)
 };
 
 // 重なりを決める要素 1 つ (音符か、そのノーツの位置の小節線。上の「重なり」)

@@ -30,7 +30,6 @@ constexpr double kVisibleNoteMargin = 80;
 PlayingRenderer::PlayingRenderer(GameContext& ctx)
 	: ctx_(ctx),
 	noteRenderer_(ctx.skin),
-	timeline_(ctx.session),
 	cullCheck_(noteRenderer_) {
 }
 
@@ -63,9 +62,7 @@ void PlayingRenderer::Draw() {
 
 	// 譜面制作モードの表示・譜面エディターの絵
 	if (cd.IsTmg() && ctx_.config.DebugScreen && inspector_.IsOpen()) {
-		auto& notes = cd.TMGNoteDatas;
-		timeline_.Materialize(inspector_.SelectedIndex((int)notes.size()));
-		inspector_.Draw(notes[inspector_.SelectedIndex((int)notes.size())], ctx_.skin);
+		inspector_.Draw(inspector_.SelectedIndex((int)cd.TMGNoteDatas.size()), cd, ctx_.timeline, ctx_.skin);
 	}
 	if (cd.ChartCreateMode && (cd.IsTja() || cd.IsTmg())) { DrawEditPosition(); }
 	DrawNotesLayer(ox, oy);
@@ -111,7 +108,7 @@ void PlayingRenderer::AnswerNearbyQuery(double ox, double oy) {
 	ChartEditor::NearbyQuery* query = ctx_.editor.WantedNearbyQuery();
 	if (query == nullptr) { return; }
 	query->items.clear();
-	ChartData& cd = ctx_.session.chart;
+	const ChartData& cd = ctx_.session.chart;
 	std::vector<int> drawn; // (描いたノーツの番号。plannedNotes_ は奥から = 番号の大きい順)
 	for (const NoteSprite& sprite : plannedNotes_) { drawn.push_back(sprite.index); }
 	std::sort(drawn.begin(), drawn.end());
@@ -127,15 +124,14 @@ void PlayingRenderer::AnswerNearbyQuery(double ox, double oy) {
 	// (出ていないものも含めて、位置が近いものを番号の順 = 記述順に)
 	for (int i = 0; cd.IsTja() && i < (int)cd.TJANoteDatas.size(); ++i) {
 		const TJANoteData& note = cd.TJANoteDatas[(size_t)i];
-		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.Shows(note)) { continue; }
-		const auto [x, y] = ctx_.field.NoteOffsets(note, cd, timeline_.TjaDrawTime(now), cd.NowBPM);
+		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.Shows(i)) { continue; }
+		const auto [x, y] = TjaOffsets(i, ctx_.timeline.TjaDrawTime(now));
 		consider(i, x, y);
 	}
 	for (int i = 0; cd.IsTmg() && i < (int)cd.TMGNoteDatas.size(); ++i) {
 		const TMGNoteData& note = cd.TMGNoteDatas[(size_t)i];
-		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.OnPlayableBranch(note)) { continue; }
-		timeline_.Materialize(i);
-		const auto [x, y] = ctx_.field.NoteOffsets(note, cd, now, cd.NowBPM, cd.NowHiSpeed);
+		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.OnPlayableBranch(i)) { continue; }
+		const auto [x, y] = TmgOffsets(i, now);
 		consider(i, x, y);
 	}
 	query->wanted = false;
@@ -165,7 +161,7 @@ const std::vector<int>& PlayingRenderer::CullCandidates(double nowTime, double o
 	ChartData& cd = ctx_.session.chart;
 	ctx_.session.index.Refresh(cd);
 	ctx_.culler.Prepare(cd, ctx_.session.index, CullMetrics());
-	return ctx_.culler.Candidates(cd, nowTime, ctx_.field.MaxDistanceFrom(ox, oy), ScreenDistanceFrom(ox, oy), timeline_.StoppedSuddenNotes());
+	return ctx_.culler.Candidates(cd, ctx_.timeline, nowTime, ctx_.field.MaxDistanceFrom(ox, oy), ScreenDistanceFrom(ox, oy));
 }
 
 template<class Plan, class Describe>
@@ -177,8 +173,18 @@ void PlayingRenderer::RunCullCheck(const std::vector<int>& candidates, int noteC
 void PlayingRenderer::SyncTimeline() {
 	const ChartData& cd = ctx_.session.chart;
 	ctx_.session.index.Refresh(cd);
-	if (cd.IsTja()) { timeline_.UpdateTja(timeline_.TjaDrawTime(NoteClock())); }
-	if (cd.IsTmg()) { timeline_.UpdateTmg(NoteClock()); }
+	if (cd.IsTja()) { ctx_.timeline.UpdateTja(ctx_.timeline.TjaDrawTime(NoteClock())); }
+	if (cd.IsTmg()) { ctx_.timeline.UpdateTmg(NoteClock()); }
+}
+
+std::pair<double, double> PlayingRenderer::TjaOffsets(int index, double nowTime) const {
+	const ChartData& cd = ctx_.session.chart;
+	return ctx_.field.NoteOffsets(cd.TJANoteDatas[(size_t)index], ctx_.timeline.MotionOf(index), cd, nowTime);
+}
+
+std::pair<double, double> PlayingRenderer::TmgOffsets(int index, double nowTime) const {
+	const ChartData& cd = ctx_.session.chart;
+	return ctx_.field.NoteOffsets(cd.TMGNoteDatas[(size_t)index], ctx_.timeline.ParamsOf(index), ctx_.timeline.MotionOf(index), cd, nowTime);
 }
 
 int PlayingRenderer::VisibleNoteCount(double ox, double oy) const {
@@ -250,38 +256,40 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	const Skin& skin = ctx_.skin;
 	const auto& notes = cd.TJANoteDatas;
 	const TJANoteData& item = notes[index];
-	if (!item.Barline && (item.Type == '0' || item.Type == ',' || item.Type == '8')) { return std::nullopt; }
+	const NoteState& state = cd.NoteStates[(size_t)index];
+	const NoteMotion motion = ctx_.timeline.MotionOf(index);
+	const char type = state.gone ? '0' : item.Type; // (叩かれて消えた音符は、小節線だけ描く)
+	if (!item.Barline && (type == '0' || type == ',' || type == '8')) { return std::nullopt; }
 	// 出現前の SUDDEN は描かれない (後の判定でも除かれる。位置を計算する前に除いておく)。
 	// TJAPlayer3 の再現では、小節線は SUDDEN と関係なく描く (TJAPlayer3 の小節線は SUDDEN の値を持たず、隠れも止まりもしない)
-	const bool suddenHidden = !(item.SuddenFlag == 0 || item.SuddenFlag == 1);
-	const bool barlineIgnoresSudden = (cd.Environment == GameEnvironment::TJAPlayer || cd.Environment == GameEnvironment::OpenTaiko) && item.Barline && item.SuddenFlag != 0;
+	const bool suddenHidden = motion.Hidden();
+	const bool barlineIgnoresSudden = (cd.Environment == GameEnvironment::TJAPlayer || cd.Environment == GameEnvironment::OpenTaiko) && item.Barline && motion.sudden != 0;
 	if (suddenHidden && !barlineIgnoresSudden) { return std::nullopt; }
 
 	// ノーツの位置 (x と y を一度に求める。同じノーツの位置は 1 フレームの中で何度求めても同じ)
-	auto offsetsOf = [&](const TJANoteData& n) { return field.NoteOffsets(n, cd, nowTime, cd.NowBPM); };
 	const TJANoteData& end = notes[item.RollEndIndex];
-	const auto [itemX, itemY] = offsetsOf(item);
+	const auto [itemX, itemY] = field.NoteOffsets(item, motion, cd, nowTime);
 	// 終点の位置は連打・風船のときだけ使う (使うときに 1 回だけ求める)
 	std::optional<std::pair<double, double>> endOffsets;
 	auto endOffset = [&]() -> const std::pair<double, double>& {
-		if (!endOffsets) { endOffsets = offsetsOf(end); }
+		if (!endOffsets) { endOffsets = TjaOffsets((int)item.RollEndIndex, nowTime); }
 		return *endOffsets;
 	};
 
-	auto [x, y] = item.JiroFollowNote >= 0 ? offsetsOf(notes[item.JiroFollowNote]) : std::pair{itemX, itemY};
+	auto [x, y] = item.JiroFollowNote >= 0 ? TjaOffsets(item.JiroFollowNote, nowTime) : std::pair{itemX, itemY};
 
-	const bool hasNote = item.Type >= '1' && item.Type <= '9';
+	const bool hasNote = type >= '1' && type <= '9';
 	const bool showNote = hasNote && !suddenHidden;
 	const bool showBarline = item.Barline;
 	double barlineX = itemX;
 	double barlineY = itemY;
 	if (barlineIgnoresSudden) {
 		// 小節線は SUDDEN で止まらずに流れる位置
-		TJANoteData moving = item;
-		moving.SuddenFlag = 0;
-		std::tie(barlineX, barlineY) = offsetsOf(moving);
+		NoteMotion moving = motion;
+		moving.sudden = 0;
+		std::tie(barlineX, barlineY) = field.NoteOffsets(item, moving, cd, nowTime);
 	}
-	if (item.Type == '9' && item.DummyFlag && (item.JiroTimedPosition || item.JiroFollowNote >= 0)) {
+	if (type == '9' && item.DummyFlag && (item.JiroTimedPosition || item.JiroFollowNote >= 0)) {
 		// 次郎のくす玉は始点と終点が判定枠を挟む間だけ枠に留まり、通過後は終点の位置を流れる。
 		// 大カッに重ねた始点も、終点に切り替わると譜面で指定した間隔だけ大カッの後ろを流れる。
 		const double endX = endOffset().first;
@@ -289,14 +297,14 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	}
 	// (ノーツを描かず小節線だけ描くときは、小節線の位置で見る)
 	bool inRange = showNote || !showBarline ? field.InRange(ox + x, oy + y) : field.InRange(ox + barlineX, oy + barlineY);
-	bool shown = cd.OnPlayableBranch(item);
-	const bool judgeableBalloon = IsBalloonType(item.Type) && !item.DummyFlag;
+	bool shown = cd.OnPlayableBranch(index);
+	const bool judgeableBalloon = IsBalloonType(type) && !item.DummyFlag;
 
 	// 連打は始点か終点が見えていれば描く
-	if (!inRange && showNote && IsRollType(item.Type)) { inRange = item.RollFlag || field.InRange(ox + endOffset().first, oy + endOffset().second); }
+	if (!inRange && showNote && IsRollType(type)) { inRange = state.rolling || field.InRange(ox + endOffset().first, oy + endOffset().second); }
 	// 風船は叩いている間は判定枠に留まり、終わったら終点から流れる
 	if (judgeableBalloon) {
-		if (item.BalloonFlag == 1) { inRange = true; }
+		if (state.balloon == BalloonPhase::Open) { inRange = true; }
 		else if (end.AbsTime < nowTime) {
 			x = endOffset().first;
 			y = endOffset().second;
@@ -306,7 +314,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 
 	// 段の切り替えのアニメーション
 	double slideY = 0;
-	if (auto slide = BranchSlideOffset(item.IsBranch)) {
+	if (auto slide = BranchSlideOffset(state.branch)) {
 		shown = true;
 		slideY = *slide;
 		y += slideY;
@@ -320,7 +328,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	planned.screenCulled = false; // TJA は叩いている連打・風船も含めて、描かれるなら必ず候補に入る
 	NoteSprite& sprite = planned.sprite;
 	sprite.index = index;
-	sprite.type = showNote ? item.Type : '0';
+	sprite.type = showNote ? type : '0';
 	sprite.barline = showBarline;
 	sprite.branchStart = item.BranchStart;
 	sprite.x = x;
@@ -328,22 +336,23 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 	// 小節線は風船の状態に関係なく、そのノーツ本来の位置を流れる
 	sprite.barlineX = barlineX;
 	sprite.barlineY = barlineY + slideY;
+	const auto [scrollX, scrollY] = cd.ScrollOf(item);
 	if (cd.Environment == GameEnvironment::TJAPlayer) {
 		// TJAPlayer3: ノーツは回らない。小節線は進む向きと関係なく、虚部で回る (0〜4 で 1 回転。正なら時計回り)
 		sprite.theta = 0;
 		// (設定 AddSCROLL の倍率は速さだけに効かせて、回る角度は譜面に書いてあるまま)
 		const double add = ctx_.config.AddSCROLL != 0 ? ctx_.config.AddSCROLL : 1;
-		sprite.barlineTheta = item.Scrolli / add * (std::numbers::pi / 2);
+		sprite.barlineTheta = scrollY / add * (std::numbers::pi / 2);
 	}
 	else {
-		sprite.theta = std::atan2(item.Scrolli, item.Scroll);
+		sprite.theta = std::atan2(scrollY, scrollX);
 		sprite.barlineTheta = sprite.theta;
 	}
 	sprite.size = 1;
 	sprite.barlineWidth = item.BranchStart ? skin.Barline.branchWidth : skin.Barline.width;
 	sprite.barlineHalfLength = skin.Barline.height / 2;
 	sprite.centerMarkerInset = 2;
-	if (IsRollType(item.Type)) {
+	if (IsRollType(type)) {
 		// (段の切り替えのアニメーションでは、連打も段と一緒に動かす)
 		sprite.rollStartX = itemX;
 		sprite.rollStartY = itemY + slideY;
@@ -351,8 +360,8 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTjaNote(int index, double
 		sprite.rollEndY = endOffset().second + slideY;
 	}
 	if (judgeableBalloon) {
-		if (item.BalloonFlag == 1) { sprite.x = 0; sprite.y = 0; }
-		if (item.BalloonFlag == 2) { sprite.x = endOffset().first; sprite.y = endOffset().second + slideY; }
+		if (state.balloon == BalloonPhase::Open) { sprite.x = 0; sprite.y = 0; }
+		if (state.balloon == BalloonPhase::Over) { sprite.x = endOffset().first; sprite.y = endOffset().second + slideY; }
 	}
 	return planned;
 }
@@ -373,15 +382,14 @@ void PlayingRenderer::PlanDaijiroNotes(double nowTime, double ox, double oy) {
 		const DaijiroElement& picture = cd.DaijiroElements[(size_t)item.picture];
 		const TJANoteData& note = notes[(size_t)picture.note];
 		if (!picture.barline && note.Type == '8') { continue; } // (始点の無い 8 は、数えるだけで絵が無い)
-		auto offsetsOf = [&](const TJANoteData& n) { return field.NoteOffsets(n, cd, nowTime, cd.NowBPM); };
-		const TJANoteData* flow = DaijiroSprites::FlowOf(cd, item, nowTime);
-		const auto [x, y] = flow != nullptr ? offsetsOf(*flow) : std::pair(0., 0.);
+		const int flow = DaijiroSprites::FlowOf(cd, item, nowTime);
+		const auto [x, y] = flow >= 0 ? TjaOffsets(flow, nowTime) : std::pair(0., 0.);
 		// 連打は、絵の要素の長さのまま、始点を位置の要素に合わせる
 		double endX = x, endY = y;
 		const bool roll = !picture.barline && IsRollType(note.Type);
-		if (const TJANoteData* end = roll ? cd.RollEndOf(picture.note) : nullptr) {
-			const auto [headX, headY] = offsetsOf(note);
-			const auto [tailX, tailY] = offsetsOf(*end);
+		if (roll && cd.RollEndOf(picture.note) != nullptr) {
+			const auto [headX, headY] = TjaOffsets(picture.note, nowTime);
+			const auto [tailX, tailY] = TjaOffsets((int)note.RollEndIndex, nowTime);
 			// (終わりの時刻が無限大になる連打 (途中に #BPMCHANGE 0) は、始点だけ描く)
 			if (std::isfinite(tailX) && std::isfinite(tailY)) {
 				endX += tailX - headX;
@@ -392,7 +400,7 @@ void PlayingRenderer::PlanDaijiroNotes(double nowTime, double ox, double oy) {
 
 		// 段の切り替えのアニメーション: 見えるかが変わった範囲だけを、段と一緒に動かす
 		double slideY = 0;
-		if (slideEnds && cd.MovesWithLane(note)) { slideY = BranchSlideOffset(cd.Shows(note) ? slideEnds->second : slideEnds->first).value_or(0); }
+		if (slideEnds && cd.MovesWithLane(note)) { slideY = BranchSlideOffset(cd.Shows(picture.note) ? slideEnds->second : slideEnds->first).value_or(0); }
 
 		NoteSprite& sprite = plannedNotes_.emplace_back();
 		sprite.index = picture.note;
@@ -460,23 +468,23 @@ void PlayingRenderer::DrawNotes(const NoteLook& look) {
 }
 
 void PlayingRenderer::PlanTjaNotes() {
-	ChartData& cd = ctx_.session.chart;
+	const ChartData& cd = ctx_.session.chart;
 	const PlayField& field = ctx_.field;
-	auto& notes = cd.TJANoteDatas;
-	const double nowTime = timeline_.TjaDrawTime(NoteClock());
+	const auto& notes = cd.TJANoteDatas;
+	const double nowTime = ctx_.timeline.TjaDrawTime(NoteClock());
 	const double ox = field.OriginX();
 	const double oy = field.OriginY();
 
 	PlayPerf& perf = ctx_.session.perf;
 	{
 		PerfMeter::Scope measure(perf.timeline);
-		timeline_.UpdateTja(nowTime);
+		ctx_.timeline.UpdateTja(nowTime);
 	}
 
 	// BMSCROLL/HBSCROLL: 現在の BPM で流れたとした場合の時刻を作り直す
 	if (cd.ScrollType != SCROLLType::Normal) {
 		PerfMeter::Scope measure(perf.bmTime);
-		timeline_.RebuildBmTime();
+		ctx_.timeline.RebuildBmPositions();
 	}
 
 	if (cd.Daijiro()) {
@@ -505,60 +513,59 @@ void PlayingRenderer::PlanTjaNotes() {
 		[&](int i) { return PlanTjaNote(i, nowTime, ox, oy); },
 		[&](int i, const CullCheck::Planned&, FixedText<512>& text) {
 			const TJANoteData& n = notes[i];
+			const NoteState& state = cd.NoteStates[(size_t)i];
 			text.Format("abs=%s bpm=%s scroll=(%s, %s) sudden=%d roll=%d balloon=%d branch=%d end=#%d origin=(%s, %s)",
 				Fixed(n.AbsTime, 3).c_str(), Shortest(n.BPM).c_str(), Shortest(n.Scroll).c_str(), Shortest(n.Scrolli).c_str(),
-				n.SuddenFlag, n.RollFlag ? 1 : 0, n.BalloonFlag, (int)n.IsBranch,
+				ctx_.timeline.MotionOf(i).sudden, state.rolling ? 1 : 0, (int)state.balloon, (int)state.branch,
 				(int)n.RollEndIndex, Fixed(ox, 1).c_str(), Fixed(oy, 1).c_str());
 		});
 }
 
 // TMG のノーツ 1 個を描くか (旧実装の描画ループの判定)。描くなら描く形を返す
-// 描画ループとカリングの確認 (CullCheck) の両方がこれを使う。GRADATION の値はここで反映する (NoteTimeline::Materialize)
-std::optional<CullCheck::Planned> PlayingRenderer::PlanTmgNote(int index, double nowTime, double ox, double oy) {
-	ChartData& cd = ctx_.session.chart;
+// 描画ループとカリングの確認 (CullCheck) の両方がこれを使う
+std::optional<CullCheck::Planned> PlayingRenderer::PlanTmgNote(int index, double nowTime, double ox, double oy) const {
+	const ChartData& cd = ctx_.session.chart;
 	const PlayField& field = ctx_.field;
-	auto& notes = cd.TMGNoteDatas;
+	const auto& notes = cd.TMGNoteDatas;
 	const TMGNoteData& item = notes[index];
-	if (!item.Barline && (item.Type == '0' || item.Type == ',' || item.Type == '8')) { return std::nullopt; }
-	// 非表示 (NOTESPAWN)・出現前の SUDDEN は描かれない (後の判定でも除かれる。位置を計算する前に除いておく)
-	if (!item.DisplayFlag || !(item.SuddenFlag == 0 || item.SuddenFlag == 1)) { return std::nullopt; }
-	timeline_.Materialize(index); // GRADATION の値を反映してから読む
+	const NoteState& state = cd.NoteStates[(size_t)index];
+	const char type = state.gone ? '0' : item.Type; // (叩かれて消えた音符は、小節線だけ描く)
+	if (!item.Barline && (type == '0' || type == ',' || type == '8')) { return std::nullopt; }
+	// 非表示 (NOTESPAWN)・出現前の SUDDEN は描かない
+	if (!ctx_.timeline.Displayed(index)) { return std::nullopt; }
+	const NoteMotion motion = ctx_.timeline.MotionOf(index);
+	if (motion.Hidden()) { return std::nullopt; }
+	const TMGNoteParams params = ctx_.timeline.ParamsOf(index); // (GRADATION の今の値)
 
 	// ノーツの位置 (x と y を一度に求める。同じノーツの位置は 1 フレームの中で何度求めても同じ)
-	auto offsetsOf = [&](const TMGNoteData& n) { return field.NoteOffsets(n, cd, nowTime, cd.NowBPM, cd.NowHiSpeed); };
 	const TMGNoteData& end = notes[item.RollEndIndex];
-	const auto [itemX, itemY] = offsetsOf(item);
+	const auto [itemX, itemY] = field.NoteOffsets(item, params, motion, cd, nowTime);
 	std::optional<std::pair<double, double>> endOffsets;
 	auto endOffset = [&]() -> const std::pair<double, double>& {
-		if (!endOffsets) {
-			timeline_.Materialize((int)item.RollEndIndex);
-			endOffsets = offsetsOf(end);
-		}
+		if (!endOffsets) { endOffsets = TmgOffsets((int)item.RollEndIndex, nowTime); }
 		return *endOffsets;
 	};
 
 	double x = itemX;
 	double y = itemY;
 	// 小節線・連打・風船は位置に関係なく描く
-	const bool inRange = field.InRange(ox + x, oy + y) || (item.Barline || IsRollOrBalloonType(item.Type));
-	const bool suddenVisible = item.SuddenFlag == 0 || item.SuddenFlag == 1;
-	const bool visible = inRange && suddenVisible && item.DisplayFlag;
-	bool onBranch = cd.OnPlayableBranch(item);
+	const bool inRange = field.InRange(ox + x, oy + y) || (item.Barline || IsRollOrBalloonType(type));
+	bool onBranch = cd.OnPlayableBranch(index);
 
 	// 風船は叩き終わったら終点から流れる
-	if (IsBalloonType(item.Type) && item.BalloonFlag != 1 && end.AbsTime < nowTime) {
+	if (IsBalloonType(type) && state.balloon != BalloonPhase::Open && end.AbsTime < nowTime) {
 		x = endOffset().first;
 		y = endOffset().second;
 	}
 
 	double slideY = 0;
-	if (auto slide = BranchSlideOffset(item.IsBranch)) {
+	if (auto slide = BranchSlideOffset(state.branch)) {
 		onBranch = true;
 		slideY = *slide;
 		y += slideY;
 	}
 
-	if (!(visible && onBranch)) { return std::nullopt; }
+	if (!(inRange && onBranch)) { return std::nullopt; }
 
 	CullCheck::Planned planned;
 	planned.x = x;
@@ -566,7 +573,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTmgNote(int index, double
 	planned.screenCulled = item.Barline; // 小節線 (とその上のノーツ) は画面に映るかで除かれる (連打・風船は必ず候補)
 	NoteSprite& sprite = planned.sprite;
 	sprite.index = index;
-	sprite.type = item.Type;
+	sprite.type = type;
 	sprite.barline = item.Barline;
 	sprite.branchStart = item.BranchStart;
 	sprite.x = x;
@@ -574,36 +581,36 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTmgNote(int index, double
 	// 小節線は風船の状態に関係なく、そのノーツ本来の位置を流れる
 	sprite.barlineX = itemX;
 	sprite.barlineY = itemY + slideY;
-	sprite.theta = (item.ScrollPolarFlag ? ((2 * std::numbers::pi) / item.ScrollDivValue) * item.ScrollTheta * -1 : std::atan2(item.Scrolli, item.Scroll)) + item.Angle;
+	sprite.theta = (item.ScrollPolarFlag ? ((2 * std::numbers::pi) / params.ScrollDivValue) * params.ScrollTheta * -1 : std::atan2(params.Scrolli, params.Scroll)) + params.Angle;
 	sprite.barlineTheta = sprite.theta;
-	sprite.size = item.Size;
+	sprite.size = params.Size;
 	// (#BARLINESIZE は譜面の px)
-	sprite.barlineWidth = item.BarlineSizeW * item.Size * ctx_.field.ChartScale();
-	sprite.barlineHalfLength = (item.BarlineSizeH / 2) * item.Size * ctx_.field.ChartScale();
+	sprite.barlineWidth = params.BarlineSizeW * params.Size * ctx_.field.ChartScale();
+	sprite.barlineHalfLength = (params.BarlineSizeH / 2) * params.Size * ctx_.field.ChartScale();
 	sprite.tinted = true;
-	sprite.addR = (int)(item.ColorR - 255);
-	sprite.addG = (int)(item.ColorG - 255);
-	sprite.addB = (int)(item.ColorB - 255);
-	sprite.alpha = (int)item.Alpha;
+	sprite.addR = (int)(params.ColorR - 255);
+	sprite.addG = (int)(params.ColorG - 255);
+	sprite.addB = (int)(params.ColorB - 255);
+	sprite.alpha = (int)params.Alpha;
 	sprite.dummy = item.DummyFlag;
 	sprite.centerMarkerInset = 0;
-	if (IsRollType(item.Type)) {
+	if (IsRollType(type)) {
 		sprite.rollStartX = itemX;
 		sprite.rollStartY = itemY + slideY; // (段の切り替えのアニメーションでは、連打も段と一緒に動かす)
 		sprite.rollEndX = endOffset().first;
 		sprite.rollEndY = endOffset().second + slideY;
 	}
-	if (IsBalloonType(item.Type)) {
-		if (item.BalloonFlag == 1) { sprite.x = 0; sprite.y = 0; }
-		if (item.BalloonFlag == 2) { sprite.x = endOffset().first; sprite.y = endOffset().second + slideY; }
+	if (IsBalloonType(type)) {
+		if (state.balloon == BalloonPhase::Open) { sprite.x = 0; sprite.y = 0; }
+		if (state.balloon == BalloonPhase::Over) { sprite.x = endOffset().first; sprite.y = endOffset().second + slideY; }
 	}
 	return planned;
 }
 
 void PlayingRenderer::PlanTmgNotes() {
-	ChartData& cd = ctx_.session.chart;
+	const ChartData& cd = ctx_.session.chart;
 	const PlayField& field = ctx_.field;
-	auto& notes = cd.TMGNoteDatas;
+	const auto& notes = cd.TMGNoteDatas;
 	const double nowTime = NoteClock();
 
 	inspector_.PollMouse(ctx_.mouse);
@@ -611,53 +618,12 @@ void PlayingRenderer::PlanTmgNotes() {
 	PlayPerf& perf = ctx_.session.perf;
 	{
 		PerfMeter::Scope measure(perf.timeline);
-		timeline_.UpdateTmg(nowTime);
+		ctx_.timeline.UpdateTmg(nowTime);
 	}
 
 	if (cd.ScrollType != SCROLLType::Normal) {
-		// BMSCROLL/HBSCROLL: 基準のノーツ (BMFlag・先頭) からの道のりを、流れの順 (NoteIndex::Flow) に、ノーツごとの速さ (BPM × HISPEED) で足していく。
-		// (今の速さで割って時刻に直さないので、HISPEED が 0 でも割らずに済む)
 		PerfMeter::Scope measure(perf.bmTime);
-		const std::vector<NoteIndex::FlowRun>& flow = ctx_.session.index.Flow();
-		for (const NoteIndex::FlowRun& run : flow) {
-			double anchor = 0;
-			double distance = 0;
-			double gap = run.gap; // 1 つ前のノーツからの時間
-			const TMGNoteData* previous = nullptr; // 元の流れの、1 つ前のノーツ
-			if (run.before >= 0) {
-				previous = &notes[flow[run.before].last];
-				anchor = previous->BMTime;
-				distance = previous->BMDistance;
-			}
-			for (int i = run.first; i <= run.last; ++i) {
-				TMGNoteData& item = notes[i];
-				if (item.Overlay()) { continue; }
-				if (item.BMFlag || previous == nullptr) {
-					anchor = item.AbsTime;
-					distance = 0;
-				}
-				else { distance += gap * (previous->BPM * previous->HiSpeed); }
-				item.BMTime = anchor;
-				item.BMDistance = distance;
-				previous = &item;
-				gap = item.RelaTime + item.DelayTime;
-			}
-		}
-		// #LAYERSTART で重ねたノーツは、元の流れの同じ時刻の場所に置く (そこに元の流れのノーツがあれば、そのノーツと同じ位置になる)。
-		// 重ねた範囲の中の BPM・HISPEED は、流れる速さには効かない (流れは元の範囲が決める)
-		for (const NoteIndex::OverlayNote& overlay : ctx_.session.index.OverlayNotes()) {
-			TMGNoteData& item = notes[overlay.note];
-			const TMGNoteData& base = notes[overlay.base];
-			const double speed = base.BPM * base.HiSpeed;
-			if (item.BMFlag) { // 過ぎた: 元の流れの、その場所の速さで離れていく
-				item.BMTime = nowTime;
-				item.BMDistance = (item.AbsTime - nowTime) * speed;
-			}
-			else {
-				item.BMTime = base.BMTime;
-				item.BMDistance = base.BMDistance + overlay.since * speed;
-			}
-		}
+		ctx_.timeline.RebuildBmPositions();
 	}
 
 	// 注意: 判定枠の位置 (origin) はフレーム冒頭の値を使う (旧実装どおり、JPOSSCROLL の反映は 1 フレーム遅れる)
@@ -677,9 +643,7 @@ void PlayingRenderer::PlanTmgNotes() {
 			const auto planned = PlanTmgNote(i, nowTime, ox, oy);
 			if (!planned) { continue; }
 			if (inspector_.IsSelecting()) {
-				const int selectedIndex = inspector_.SelectedIndex((int)notes.size());
-				timeline_.Materialize(selectedIndex);
-				const auto [selectedX, selectedY] = field.NoteOffsets(notes[selectedIndex], cd, nowTime, cd.NowBPM, cd.NowHiSpeed);
+				const auto [selectedX, selectedY] = TmgOffsets(inspector_.SelectedIndex((int)notes.size()), nowTime);
 				inspector_.ConsiderNote(i, ox + planned->x, oy + planned->y, ox + selectedX, oy + selectedY);
 			}
 			if (clipFree && !ctx_.config.DebugBound) {
@@ -699,12 +663,13 @@ void PlayingRenderer::PlanTmgNotes() {
 		[&](int i) { return PlanTmgNote(i, nowTime, ox, oy); },
 		[&](int i, const CullCheck::Planned&, FixedText<512>& text) {
 			const TMGNoteData& n = notes[i];
+			const TMGNoteParams p = ctx_.timeline.ParamsOf(i);
 			text.Format("abs=%s delay=(%sms, %s, %s) bpm=%s scroll=(%s, %s) polar=%d(%s, %s, %s) size=%s sudden=%d grad=%d branch=%d origin=(%s, %s)",
-				Fixed(n.AbsTime, 3).c_str(), Shortest(n.JudgeDelaySec).c_str(), Shortest(n.JudgeDelayX).c_str(), Shortest(n.JudgeDelayY).c_str(),
-				Shortest(n.BPM).c_str(), Shortest(n.Scroll).c_str(), Shortest(n.Scrolli).c_str(),
-				n.ScrollPolarFlag ? 1 : 0, Shortest(n.ScrollRadius).c_str(), Shortest(n.ScrollDivValue).c_str(), Shortest(n.ScrollTheta).c_str(),
-				Shortest(n.Size).c_str(), n.SuddenFlag,
-				(int)ctx_.session.chart.GradationFlagOf(n), (int)n.IsBranch, Fixed(ox, 1).c_str(), Fixed(oy, 1).c_str());
+				Fixed(n.AbsTime, 3).c_str(), Shortest(p.JudgeDelaySec).c_str(), Shortest(p.JudgeDelayX).c_str(), Shortest(p.JudgeDelayY).c_str(),
+				Shortest(n.BPM).c_str(), Shortest(p.Scroll).c_str(), Shortest(p.Scrolli).c_str(),
+				n.ScrollPolarFlag ? 1 : 0, Shortest(p.ScrollRadius).c_str(), Shortest(p.ScrollDivValue).c_str(), Shortest(p.ScrollTheta).c_str(),
+				Shortest(p.Size).c_str(), ctx_.timeline.MotionOf(i).sudden,
+				(int)cd.GradationFlagOf(n), (int)cd.NoteStates[(size_t)i].branch, Fixed(ox, 1).c_str(), Fixed(oy, 1).c_str());
 			if (const NoteCuller::NoteBound* bound = ctx_.culler.BoundOf(i)) {
 				text.Append(" bound: screen=%d time=%s±%s k=%s margin=%s", bound->screen ? 1 : 0, Fixed(bound->time, 3).c_str(),
 					Fixed(bound->halfWidth, 3).c_str(), Shortest(bound->k).c_str(), Shortest(bound->margin).c_str());

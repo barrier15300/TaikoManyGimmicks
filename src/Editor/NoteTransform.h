@@ -50,8 +50,9 @@ public:
 	bool jposDefault = false;
 
 	// 読み込んだ譜面 chart の音符 notes[index] (notes は chart のノーツの配列) の値 (.tja はスクロール・SUDDEN・JPOSSCROLL・小節線を出すかだけ)。
-	// chart からは、小節線 (小節線を出すか) と #NOTESPAWN を読む
-	static NoteTransform Of(const std::vector<TMGNoteData>& notes, size_t index, const ChartData& chart);
+	// chart からは、小節線 (小節線を出すか) と #NOTESPAWN を読む。
+	// now: #GRADATION の区間の中の音符の、今の時刻の値 (NoteTimeline::ParamsOf)。無ければ、書いてある値
+	static NoteTransform Of(const std::vector<TMGNoteData>& notes, size_t index, const ChartData& chart, const TMGNoteParams* now = nullptr);
 	static NoteTransform Of(const std::vector<TJANoteData>& notes, size_t index, const ChartData& chart);
 	// seconds 秒後の音符から見た値 (#NOTESPAWN の出る・消えるは、命令のあった音符の時刻で決まるので、後ろの音符からは秒数が増える)
 	NoteTransform SeenLater(double seconds) const;
@@ -108,18 +109,21 @@ public:
 	bool operator==(const GradationSetting&) const = default;
 };
 
-// 極座標で書いてあった GRADATION のスクロールの、キーごとの半径と角度 (書いてあったまま。書き直すとき、値を変えなかったキーはこれで書く)
+// 極座標で書く GRADATION のスクロールの、キーごとの半径と角度 (書き直すとき、値を変えなかったキーはこれで書く)
 class PolarSeries {
 public:
 	std::vector<double> radius;    // (負もある。設定 AddSCROLL を掛ける前の、文に書く値)
 	std::vector<double> theta;     // (1 回転を分割数で等分した単位。回った分も足したまま)
-	int turns = 0;                 // 回った数 (GradationSetting::polarTurns に読んだもの)
+	double div = 360;              // theta の分割数
+	int turns = 0;                 // 回った数 (これを読んだ・作ったときの GradationSetting::polarTurns)
 	bool Fits(size_t count) const { return radius.size() == count && theta.size() == count; }
 	// 半径か角度がキーで変わる (キーのスクロールの向きが同じでも、間で動く)
 	bool Varies() const {
 		auto differs = [](const std::vector<double>& values) { return std::any_of(values.begin(), values.end(), [&](double v) { return v != values.front(); }); };
 		return differs(radius) || differs(theta);
 	}
+	// 角度の並びが、前のキーから近い向きへ回したときより何回転多く回っているか
+	int CountTurns() const;
 };
 
 // 譜面に書いてあった GRADATION (#GRADATION(Start) の音符の GradationData) を、値の並び (キー) にしたもの
@@ -163,10 +167,12 @@ public:
 	std::vector<std::string> Commands(const NoteTransform& from, const NoteTransform& to, bool barline, std::vector<std::string>* removed = nullptr, const NoteTransform::GroupMask& forced = {}) const;
 	// GRADATION を始める命令 (#GRADATION(Set, …)、キーで違うまとまりの a~b~c の命令、#GRADATION(Start))。違うものが無ければ空。
 	// keys: 始めの値から終わりの値まで (2 つ以上。値の間は同じ長さの時間)。
-	// 極座標で書いてあったものを書き直すときは、読んだときのキー (loadedKeys) と半径・角度 (loadedPolar) を渡す:
+	// 極座標で書いてあったものを書き直すときは、半径・角度の並び (known) と、それに対応するキー (knownKeys) を渡す:
 	// スクロールを変えなかったキーは書いてあったまま、変えたキーは書いてあった回り方 (半径の符号・前のキーからの回り方) に合わせる
 	std::vector<std::string> GradationBlock(std::span<const NoteTransform> keys, const GradationSetting& setting, bool barline,
-		std::span<const NoteTransform> loadedKeys = {}, const PolarSeries* loadedPolar = nullptr) const;
+		std::span<const NoteTransform> knownKeys = {}, const PolarSeries* known = nullptr) const;
+	// 極座標で書くときの、キーごとの半径と角度 (GradationBlock が書くもの)
+	PolarSeries PolarOf(std::span<const NoteTransform> keys, const GradationSetting& setting, std::span<const NoteTransform> knownKeys, const PolarSeries* known) const;
 	// GRADATION で変えられるまとまりか (出る・消える・ダミー・小節線を出すか・判定枠を動かすは変えられない)
 	static bool Gradable(NoteTransform::Group group);
 
