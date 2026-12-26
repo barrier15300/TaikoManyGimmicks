@@ -231,7 +231,7 @@ public:
 	bool rotateScroll = false;     // 回すとき、スクロールの向きも回す
 	bool scalePosition = true;     // 大きさを変えるとき、起点からの判定の位置も変える
 	bool spanByTime = false;       // 見える区間をそろえるとき、判定からの秒数ではなく、時刻をそろえる
-	int lerpMode = 0, lerpCurve = 0; // 始めから終わりへ変えるときの、進み方と曲線 (GradationSetting の番号)
+	GradationEase lerpEase;        // 始めから終わりへ変えるときの、進み方と曲線 (作った曲線 (#CURVE) は、次に開いたときには残さない)
 	bool lerpByTime = true;        // 音符の時刻で割り振る (false なら順番で等しく)
 	bool carryAll = true;          // 後ろの音符にも続ける (まとまりごとに逆にもできる)
 	bool confirmDiff = false;      // 適用の前に、書く行を確かめる窓を出す

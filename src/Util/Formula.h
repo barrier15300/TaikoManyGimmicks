@@ -58,6 +58,9 @@ public:
     // Formula::Evaluate と同じ。定義した変数・関数も使える
     double Evaluate(const std::string& expression) const;
 
+    // 変数・関数・曲線 (.tmg の #CURVE) の名前に使えるか (英字か _ で始まる英数字と _。使えなければ FormulaError)
+    static void CheckName(const std::string& name, const Localization& lang);
+
     // "int" "double" "bool" (大文字小文字は問わない)
     static std::optional<ValueType> ParseType(std::string_view text);
     static const char* TypeName(ValueType type);

@@ -144,21 +144,22 @@ OS で処理が違うところだけを `#ifdef _WIN32` で切り替えていま
    ├─ Chart/      ChartTypes / ChartData（譜面データ。音符・分岐は読み終えたら書き換えず、演奏で変わるものは別に持つ。下の「譜面と演奏の状態」）, ChartSource（ファイルの行。#INCLUDE は、演奏ではパーサーがその行に来たときに読み、エディターの文の並びでは展開する）,
    │              ChartInfo / ChartInfoReader（ヘッダとコースの範囲）, ChartHeaderText（曲の一覧用に、ヘッダーの行だけを取り出す）, ChartResult（エラー位置つきの結果）,
    │              ChartHeader（ヘッダを譜面に写す）, ChartReadOptions（読み方）, GameEnvironment（再現する演奏環境）,
-   │              TjaChartParser, TmgChartParser, TjaToTmgConverter（昔の TMG の命令のある .tja）, PlainTjaConverter（今の .tja）, ChartLint（書き方の確かめ）, ChartSyntax（共通の構文処理・命令表 CommandTable）
+   │              TjaChartParser, TmgChartParser, TjaToTmgConverter（昔の TMG の命令のある .tja）, PlainTjaConverter（今の .tja）, ChartLint（書き方の確かめ）, ChartSyntax（共通の構文処理・命令表 CommandTable）,
+   │              KeyMotion（キーの並びのたどり方。#GRADATION・#TEMPOSTART・#JPOSSTART で共通）, TempoCurve（BPM が少しずつ変わる区間の、位置と時刻の対応）
    ├─ Play/       PlaySession（演奏状態）, PlayLogic（ゲーム処理 1 回分を進める順。次の 4 つを持つ）, NoteJudge（叩いた判定）, NoteProgress（時間経過）,
    │              BranchDirector（譜面分岐）, AutoPlayer, AutoSounds（オートの打音の予約）, SongSync（曲と時計のずれの補正）, NoteIndex（ノーツの索引）, NoteTimeline（SUDDEN/JPOS/GRADATION など、描く時刻で決まる音符の様子を持つ）, NoteMotion（その様子の型）, SeNotes（音符の名前）
    ├─ Render/     LabelText（背景付きの文字）, PlayField（座標系）, NoteRenderer（ノーツ描画）, NoteInspector,
    │              EditorGrid（譜面制作モードのグリッド）, NoteCuller（カリング）, CullCheck（カリングの自己確認）,
    │              TextureSheet（スキンの分割画像）
    ├─ Record/     Replay（演奏データ .tmgreplay）, RecordState（演奏データの記録・録画の予約）, RecordSession（書き出し 1 回分）, Ffmpeg, AudioMix, SeLog
-   ├─ EditorUi/   ChartEditor（譜面エディターの画面。試作。ChartEditorTime：時間軸のパネル、ChartEditorNotes：ノーツエディターと譜面の書き換え、ChartEditorAssist：テキストの入力の候補と命令の説明、ChartEditorTransform：トランスフォームの画面、ChartEditorTransformEdit：値を変える・書く・ゲームに映す、ChartEditorTransformTime：目盛りと帯、ChartEditorProperties：プロパティ・近くのもの・差分、ChartEditorTools：エクスプローラー・インスペクター、ChartEditorDraw：共有する描き方、ChartEditorUi：画面の小物）
+   ├─ EditorUi/   ChartEditor（譜面エディターの画面。試作。ChartEditorTime：時間軸のパネル、ChartEditorNotes：ノーツエディターと譜面の書き換え、ChartEditorAssist：テキストの入力の候補と命令の説明、ChartEditorTransform：トランスフォームの画面、ChartEditorTransformEdit：値を変える・書く・ゲームに映す、ChartEditorTransformTime：目盛りと帯、ChartEditorProperties：プロパティ・近くのもの・差分、ChartEditorTools：エクスプローラー・インスペクター、CurveWindow：曲線を描く窓、ChartEditorDraw：共有する描き方、ChartEditorUi：画面の小物）
    ├─ Editor/     譜面エディターの、ゲームに頼らない処理: ChartLines（文の行）, ChartSourceMap（文の行と小節・時刻の対応）,
    │              NoteEditing（タイムラインで音符を置くときの文の書き換え）, TransformState（トランスフォームの状態）, NoteTransform（値と命令の書き方）,
-   │              NoteLocator（音符と文の対応）, LineFlows（命令の行がどの流れ（分岐の段・重ねる範囲）のものか）, LineDiff（行の差分）, CommandHelp（命令の表）, CommandLerp, ChartHighlight（テキストの色分け）,
+   │              NoteLocator（音符と文の対応）, LineFlows（命令の行がどの流れ（分岐の段・重ねる範囲）のものか）, LineDiff（行の差分）, CommandHelp（命令の表）, CommandLerp, CurveCommand（#CURVE の行の読み書き）, JposScrollConverter（#JPOSSCROLL を #JPOSSTART に書き直す）, ChartHighlight（テキストの色分け）,
    │              EditorKeys（キー）, TimeWarp, Waveform（波形・RMS・立ち上がり）, Spectrogram（スペクトログラム・スペクトル流束）, TempoEstimate（BPM 推定）
    ├─ Scenes/     Title / SongSelect / ChartLoad / Playing（+ PlayingRenderer）/ Result / Config（ConfigScene：出すものと操作、ConfigView：文書とのつなぎ）
    ├─ ThirdParty/ third_party の 1 ファイルのライブラリ（stb・dr_libs・cgltf）の本体
-   └─ Util/       Text, TextLines（文を行に分ける）, TextFileReader, Encoding, Formula（数式評価。math_expr を使う）, MathEx（極座標・イージング）,
+   └─ Util/       Text, TextLines（文を行に分ける）, TextFileReader, Encoding, Formula（数式評価。math_expr を使う）, MathEx（極座標・イージング）, BezierCurve（点を並べて作る変化の曲線）,
                   NumberParse（ロケールに依らない数の読み書き）, ChildProcess（外部コマンド）, Sha256, ZipArchive（zip の展開。自動更新）, FileIo（ファイルの読み書き・大きさと更新時刻）, WorkerThread（裏のスレッド。例外を受けて理由を渡す）
 ```
 
@@ -226,10 +227,10 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
 - **スライダーと数の欄**：拡大率・音符の大きさ・時間の細かさ・目印の見つけ方・追いかける位置・文字の大きさのスライダーには、右に数を直接入れる欄を並べます（`EditorDraw::SliderWithInput`。欄で Enter を押すか、欄を離れたら決まる）。どのスライダーも、ダブルクリックか Ctrl + クリックで、その場所で数を打てます
 - **テキスト**：読み込んでいる譜面のファイル（#INCLUDE 先は、F12 や書き換えたときに開く）を色分けして編集します（`Gui/TextEditor`。下の「テキスト欄」）。ファイルごとのタブで、エクスプローラーから開いたほかの譜面も並べられます（読み込んでいる譜面のタブは閉じられない）。Ctrl+S（「ファイル → 保存」）で選んでいるタブを、元の文字コード（Shift-JIS なら Shift-JIS に戻す。Shift-JIS で書けない文字があれば保存しない）・BOM・改行（CRLF / LF）のまま、一時ファイルに書いてから置き換えます。読み込んでいる譜面のファイルなら、`ReloadChart`（既定 Q）と同じく止めて読み直します。未保存の変更があるタブには印が付きます。ファイルが外で書き換えられたら、未保存の変更が無ければ読み直し、あれば知らせます。タブを閉じる・読み直す・エディターを閉じるときに未保存の変更があれば確認します
 - **テキストの入力の補助**（`EditorUi/ChartEditorAssist.cpp`・`Editor/CommandHelp`）：
-  - **入力の候補**：行の頭の `#` の後ろでは命令（`CommandHelp` の表。.tmg なら引数の無いものは `()`、あるものは `(` まで入れる。TJA は TJA の書き方）、.tmg の命令の括弧の中で名前を書き始めると、`#VARIABLE`・`#FUNCTION` の Define で作った名前（文を書き換えるたびに作り直す）・`Formula::BuiltinNames`（`Math.sin` などと `PI` などの定数）・`TmgChartParser::SubstitutedNames`（`NowValue.Scroll` など）・言葉（`ChartHighlight::Keywords`）を、名前の始まりが合うもの、含むものの順に 60 個まで出します。↑・↓・PageUp・PageDown で選び、Tab・Enter で入れ、Esc で閉じる（そのキーは `Gui::EatKey` で使ったことにして、テキストに渡さない）。クリックで選んでも、キーはテキストが受けたまま。Ctrl+Space で、書き始める前でも出す。消したとき（Backspace・Delete）は、出していれば作り直すだけ
+  - **入力の候補**：行の頭の `#` の後ろでは命令（`CommandHelp` の表。.tmg なら引数の無いものは `()`、あるものは `(` まで入れる。TJA は TJA の書き方）、.tmg の命令の括弧の中で名前を書き始めると、`#VARIABLE`・`#FUNCTION`・`#CURVE` の Define で作った名前（文を書き換えるたびに作り直す）・`Formula::BuiltinNames`（`Math.sin` などと `PI` などの定数）・`TmgChartParser::SubstitutedNames`（`NowValue.Scroll` など）・言葉（`ChartHighlight::Keywords`）を、名前の始まりが合うもの、含むものの順に 60 個まで出します。↑・↓・PageUp・PageDown で選び、Tab・Enter で入れ、Esc で閉じる（そのキーは `Gui::EatKey` で使ったことにして、テキストに渡さない）。クリックで選んでも、キーはテキストが受けたまま。Ctrl+Space で、書き始める前でも出す。消したとき（Backspace・Delete）は、出していれば作り直すだけ
   - **命令の説明**：命令の名前にマウスを 0.35 秒止めると、書き方と短い説明（`CommandHelp`。TMG_FORMAT.md の命令一覧と同じ中身）を出す
   - **行番号**をクリックするとその行を改行まで選び（ドラッグで何行も）、ドラッグで選んでいる間に欄の外へ出ると、その向きへ送る（遠いほど速く）
-  - **畳む**：`COURSE:` から次のコースの前まで・`#START`〜`#END`・`#BRANCHSTART`〜`#BRANCHEND`・`#N`／`#E`／`#M` の段・`#GRADATION(Set)`〜`(End)` を、行番号と文の間の印か右クリック（ここを畳む・すべて畳む・すべて開く）で畳む。範囲は書き換えるたびに作り直して渡し、行を足す・消すと畳んでいる範囲もずらす。畳んだ中にカーソルが入ったら開く
+  - **畳む**：`COURSE:` から次のコースの前まで・`#START`〜`#END`・`#BRANCHSTART`〜`#BRANCHEND`・`#N`／`#E`／`#M` の段・`#GRADATION(Set)`〜`(End)`・`#TEMPOSTART`〜`#TEMPOEND`・`#JPOSSTART`〜`#JPOSEND` を、行番号と文の間の印か右クリック（ここを畳む・すべて畳む・すべて開く）で畳む。範囲は書き換えるたびに作り直して渡し、行を足す・消すと畳んでいる範囲もずらす。畳んだ中にカーソルが入ったら開く
   - 行の畳み・行番号で選ぶことなどは、テキスト欄（`Gui/TextEditor`）が持つ。描く行・マウスの位置・上下の移動・スクロールは、畳んだ範囲を除いた「見える行」で数える。コードからカーソルを動かした・書き換えた後は、カーソルの見えるところへ送るだけで、フォーカスは移さない（ノーツエディターで置いても、キーはノーツエディターが受けたまま。定義へ移る・編集のメニューなど、テキストに入力を移すところは `ChartEditor::FocusText` で移す）
   - **書き方の確かめ**（`Chart/ChartLint`）：0.6 秒手を止めるたびに、書いている途中の文を裏のスレッドで全部のコースについて読み、最初のエラーを下の行（「✓ 書き方 OK」か「× N 行目: …」）とその行の赤い印に出す。読み込めなかった譜面はゲームの読み込み画面で待ち（`ChartLoader` の WaitingFix）、テキストの上に理由を出して、直して保存すると読み直す。知らせ（0.6.6α と値が違うなど）もテキストの上に出す
   - 下の行の右に、選んでいる範囲の文字・音符・小節の数（選んでいなければファイル全体の音符・小節の数）。テキストの文字の大きさは `EditorTextFontSize`（0 なら `EditorFontSize` と同じ）
@@ -273,6 +274,18 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
   - **`#GRADATION(Set, In~Out~In, …)`（区間ごとの進み方・曲線）**：値と値の間ごとの動き方です（`GradationData::Eases`。1 つずつなら空で、どの区間も `Ease`）。片方だけ並べたときは、もう片方はどの区間も同じ。値の並び・`#VARIABLE(Write, v, a~b)`・キーの時刻の数が、並べた数より 1 つ多くなければエラーにします（`CheckKeyCount`。`EaseList`）。トランスフォームでは `GradationSetting::each`（「区間ごとに決める」）。名前は `Easing::ModeNames`・`CurveNames` にまとめてあります
   - **差分**（`Editor/LineDiff.h`）：書く前と後の文を比べます（少しの行を足した・消した・書き換えた文のための、近くの同じ行を探すだけの比べ方）
 - **難易度を選び直す**（`ChartEditor::RequestCourse`）：難易度の一覧は、書き方の確かめ（`ChartLint::Check`）がヘッダーから調べたものです（`ChartLint::Course`）。選ぶと、`PlayingScene`（読めなかった譜面を直しているときは `ChartLoader`）が `TakeCourseRequest` で受け取り、`SongSelection::course` と `ChartData::SourceCourse` を変えて読み直します
+- **変化の曲線**（`.tmg` の `#CURVE`。書き方は TMG_FORMAT.md の 7 章）
+  - **読む**：作った曲線（`BezierCurve`。作った後は変わらない）は `ChartData::Curves` に並べ、使う命令は同じ 1 つを指します（`GradationEase::custom`）。値の並びのたどり方（進み方・曲線・キーの時刻）は `KeyMotion` にまとめ、`#GRADATION`・`#TEMPOSTART`・`#JPOSSTART` が同じものを使います（読むのは `TmgChartParser::ReadKeyMotion`）。
+  - **描く窓**（`EditorUi/CurveWindow`）：点を動かすのは窓の中だけで、譜面の文に書くのは `ChartEditor` です。文の行との行き来は `CurveCommand`。
+  - 無い名前を書いた `#GRADATION` は、今までどおり `In`・`Linear` で読み、エディターにだけ知らせます（`ChartNotices`。`AddWarning` は遊ぶときに窓を出すので使わない）。
+- **BPM が少しずつ変わる区間**（`#TEMPOSTART`〜`#TEMPOEND`。`TempoRegion`・`TempoCurve`）
+  - **2 回読む**：区間の長さは終わりまで読まないと決まらないので、1 回目で長さを測り（`tempoMeasured_`）、2 回目でその長さの曲線を使って時刻を決めます。長さが変わるなら（中の `#IF` が `NowValue.BPM` を見るなど）、決まるまで読み直し、決まらなければエラーです。区間の無い譜面は 1 回だけです。
+  - **時刻**：位置（拍）p までの時間は ∫ 240 ÷ BPM(u) du。区間の中の音符・小節線の時刻はこの積分の差で決め、`BPM` にはその場所の値を入れます。普通のスクロールは、この値だけで流れます。
+  - **`#BMSCROLL`・`#HBSCROLL`**：音符の間の道のりは、区間の中では位置の差です（`TempoRegion::At`。区間の途中の今の時刻からも測れる）。
+- **判定枠の動く区間**（`#JPOSSTART`〜`#JPOSEND`。`JposRegion`）
+  - `NoteTimeline` が、始まった順に、区間が動かした量を足します（`JposRegionOffset`）。区間の値は、始まったときの位置からの px。`Default` は、それまでに動いた分を打ち消す値です。
+  - **重なりはエラー**（`TmgChartParser::CheckJposOverlap`。読み終えてから、同時に通りうる段どうしの時刻を比べる）。`#JPOSSCROLL` どうしの重なりは今までどおり読んで、エディターにだけ知らせます。
+  - **書き直し**（`Editor/JposScrollConverter`）：1 つの `#JPOSSCROLL` を、次の `#JPOSSCROLL` までの区間 1 つにします。重なっていた動きは、足した位置をキーに並べます（直線どうしなので、ずれない）。書いた後の文をもう一度読んで、時刻の違う区間は元の行に戻し、理由を返します。読むのに時間のかかる譜面があるので、エディターでは裏で動かします（`ChartEditor::StartJposConvert`。その間に文が変わったら、使わない）。
 - **テキスト欄**（`Gui/TextEditor`・`TextEditorView`）：動きは VS Code に合わせます。
   - **カーソル**：いつも 1 つ以上のカーソル（選び始めた位置と、今の位置）の一覧で持ち、1 つのときも同じ処理を通ります。矩形選択は、行ごとにカーソルを作ったものです（横の位置は、日本語・タブの幅に合わせて画面の位置で決める）。重なったカーソルは 1 つにまとめます。
   - **書き換え**：文字を入れる・消す・貼り付ける・字下げ・行の移動（Alt + ↑・↓）・文の移動（Alt + ←・→）など、どれも「範囲を文に替える」の一覧（`Edit`）にして `Apply` に渡し、変わった行をまとめて 1 つの「元に戻す」の記録にします（前と後のカーソルも覚える）。続けて打った文字は 1 回で戻り、IME で決めた文は 1 回分です。

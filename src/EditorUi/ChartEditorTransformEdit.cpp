@@ -76,8 +76,8 @@ std::string TransformSettings::Write() const {
 	put("RotateScroll", rotateScroll);
 	put("ScalePosition", scalePosition);
 	put("SpanByTime", spanByTime);
-	put("LerpMode", lerpMode);
-	put("LerpCurve", lerpCurve);
+	put("LerpMode", (int)lerpEase.mode);
+	put("LerpCurve", (int)lerpEase.curve);
 	put("LerpByTime", lerpByTime);
 	put("CarryAfter", carryAll); // (前の "CarryAll" は、既定が逆だったので読まない)
 	put("ConfirmDiff", confirmDiff);
@@ -116,8 +116,8 @@ void TransformSettings::Read(std::string_view name, double value) {
 	if (in("RotateScroll")) { rotateScroll = value != 0; }
 	if (in("ScalePosition")) { scalePosition = value != 0; }
 	if (in("SpanByTime")) { spanByTime = value != 0; }
-	if (in("LerpMode")) { lerpMode = choice((int)std::size(GradationSetting::ModeNames)); }
-	if (in("LerpCurve")) { lerpCurve = choice((int)std::size(GradationSetting::CurveNames)); }
+	if (in("LerpMode")) { lerpEase.mode = (EaseMode)choice((int)std::size(GradationSetting::ModeNames)); }
+	if (in("LerpCurve")) { lerpEase.curve = (EaseCurve)choice((int)std::size(GradationSetting::CurveNames)); }
 	if (in("LerpByTime")) { lerpByTime = value != 0; }
 	if (in("CarryAfter")) { carryAll = value != 0; }
 	if (in("ConfirmDiff")) { confirmDiff = value != 0; }
@@ -289,6 +289,7 @@ bool ChartEditor::FillTransformEntry(TransformEntry& entry, int note) const {
 		entry.bpm = item.BPM;
 		entry.loaded = NoteTransform::Of(notes, (size_t)note, cd);
 		entry.locked = MovingAt(notes, (size_t)note, cd); // (区間の中: キーで変わるまとまりは、始めの音符の GRADATION で変える)
+		if (cd.IsTmg() && cd.TempoRegionOf(note) != nullptr) { entry.locked[(size_t)Group::Bpm] = true; } // (BPM は、区間の #TEMPOSTART で決まる)
 		found = true;
 	});
 	return found;
@@ -322,7 +323,19 @@ void ChartEditor::ResolveTransformSelection() {
 	t.mapGeneration = mapGeneration_;
 	const ChartData& cd = TransformBase();
 	const NoteLocator locator = BaseLocator();
+	auto renew = [&cd](GradationEase& ease) {
+		if (!ease.custom) { return true; }
+		const auto found = std::ranges::find(cd.Curves, ease.custom->Name(), [](const auto& curve) { return curve->Name(); });
+		if (found == cd.Curves.end()) { return false; }
+		ease.custom = *found;
+		return true;
+	};
+	if (!renew(t.settings.lerpEase)) { t.settings.lerpEase.custom = nullptr; }
 	auto refresh = [&](TransformDraft& draft) {
+		for (GradationEdit& grad : draft.grads) {
+			renew(grad.setting.ease); // (無くなった曲線は、名前を残す: 書いたときに、無いことが分かる)
+			for (GradationEase& ease : grad.setting.each) { renew(ease); }
+		}
 		if (t.dropEdits) { draft.slotExtra.clear(); } // (適用した: '0' の前に入れる命令も、もう書いた)
 		std::erase_if(draft.entries, [&](auto& item) {
 			TransformEntry& entry = item.second;
@@ -644,7 +657,7 @@ void ChartEditor::ApplyTransformField(const TransformField& field, double value,
 			const bool front = i <= at;
 			const double from = front ? rates.front() : rates[at], to = front ? rates[at] : rates.back();
 			const double local = to > from ? (rates[i] - from) / (to - from) : 1;
-			const double rate = Easing::Rate(local, (EaseMode)t.settings.lerpMode, (EaseCurve)t.settings.lerpCurve);
+			const double rate = t.settings.lerpEase.Rate(local);
 			const double a = front ? first : value, b = front ? value : last;
 			SetLerpField(picked, i, field, i == at ? value : a + (b - a) * rate);
 		}
@@ -809,7 +822,7 @@ void ChartEditor::LerpTransformField(const TransformField& field, double from, d
 	const std::vector<double> rates = TransformRates(picked);
 	const TransformSettings& s = transform_.settings;
 	for (size_t i = 0; i < picked.size(); ++i) {
-		const double rate = Easing::Rate(rates[i], (EaseMode)s.lerpMode, (EaseCurve)s.lerpCurve);
+		const double rate = s.lerpEase.Rate(rates[i]);
 		SetLerpField(picked, i, field, from + (to - from) * rate);
 	}
 	if (TransformEntry* end = LerpEndEntry(picked, field.group == Group::Measure)) {
@@ -851,7 +864,7 @@ bool ChartEditor::ApplyLerpText() {
 		std::optional<CommandLerp> lerp = CommandLerp::Parse(source, writer.tmg, lang, t.lerpError);
 		// 1 つの値に、その割合の命令文を入れる (値として持っていない命令なら、音符に足す命令にする)
 		auto apply = [&](NoteTransform& value, double rate, TransformEntry* entry) {
-			const std::string line = lerp->At(rate, (EaseMode)s.lerpMode, (EaseCurve)s.lerpCurve);
+			const std::string line = lerp->At(rate, s.lerpEase);
 			NoteTransform read = value;
 			NoteTransform::GroupMask touched{};
 			if (writer.Read(line, lang, read, touched)) {
@@ -859,7 +872,9 @@ bool ChartEditor::ApplyLerpText() {
 					const auto group = (Group)g;
 					if (!touched[(size_t)g] || (group == Group::Measure && entry != nullptr && !entry->head)) { continue; } // (拍子は、小節の頭だけ)
 					if (entry != nullptr && entry->locked[(size_t)g]) {
-						t.lerpError = lang.Format("小節 {0} の {1} 文字目は GRADATION の区間の中なので、{2} を変えられません", entry->key.barline, entry->key.slot + 1, lang.Tr(TransformGroupName(group)));
+						const char* reason = group == Group::Bpm ? TrKey("小節 {0} の {1} 文字目は #TEMPOSTART の区間の中なので、{2} を変えられません")
+							: TrKey("小節 {0} の {1} 文字目は GRADATION の区間の中なので、{2} を変えられません");
+						t.lerpError = lang.Format(reason, entry->key.barline, entry->key.slot + 1, lang.Tr(TransformGroupName(group)));
 						continue;
 					}
 					if (entry == nullptr && !TransformWriter::Gradable(group)) {
@@ -895,7 +910,7 @@ bool ChartEditor::ApplyLerpText() {
 		};
 		// 選んだものの次に、終わりの値を入れる (入れない設定なら、前に入れたものを取り除く)
 		auto applyEnd = [&] {
-			const std::string line = lerp->At(1, (EaseMode)s.lerpMode, (EaseCurve)s.lerpCurve);
+			const std::string line = lerp->At(1, s.lerpEase);
 			NoteTransform value = end != nullptr ? end->desired : measureEnd->desired;
 			NoteTransform::GroupMask touched{};
 			if (writer.Read(line, lang, value, touched)) {
@@ -932,7 +947,7 @@ bool ChartEditor::ApplyLerpText() {
 						for (auto& [key, lines] : t.draft.slotExtra) {
 							std::erase_if(lines, [&](const std::string& other) { return NoteEditing::CommandNameOf(other) == name; });
 						}
-						for (const auto& [key, rate] : zeros) { t.draft.slotExtra[key].push_back(lerp->At(rate, (EaseMode)s.lerpMode, (EaseCurve)s.lerpCurve)); }
+						for (const auto& [key, rate] : zeros) { t.draft.slotExtra[key].push_back(lerp->At(rate, s.lerpEase)); }
 					}
 				}
 				any = true;
@@ -1146,6 +1161,7 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 			for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 				if (name == "#RESETCOMMAND" || name.starts_with(NoteTransform::CommandOf((Group)g)) || (name == "#GRADATION" && (*moved)[(size_t)g])) { set[(size_t)g] = true; }
 			}
+			if (name == "#TEMPOSTART" || name == "#TEMPOEND") { set[(size_t)Group::Bpm] = true; }
 		}
 		if (found.spawn && found.vanish) { set[(size_t)Group::Spawn] = true; }
 		return found;

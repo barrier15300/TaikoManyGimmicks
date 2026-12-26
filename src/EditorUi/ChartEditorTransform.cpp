@@ -353,10 +353,10 @@ void ChartEditor::DrawTransformOptions() {
 		check(lang.Tr("時刻で割り振る"), "optLerpTime", s.lerpByTime, lang.Tr("音符の時刻に合わせて、始めから終わりまでの値を割り振る (入れなければ、順番で等しく)"));
 		ui_->SameLineIfFits(ui_->FontSize() * 12, 8);
 		ui_->NextItemWidth(ui_->FontSize() * 5);
-		ui_->Combo("##optLerpMode", &s.lerpMode, GradationSetting::ModeNames);
+		ModeCombo("##optLerpMode", s.lerpEase);
 		ui_->SameLine(0, 2);
 		ui_->NextItemWidth(ui_->FontSize() * 6);
-		ui_->Combo("##optLerpCurve", &s.lerpCurve, GradationSetting::CurveNames);
+		CurveCombo("##optLerpCurve", s.lerpEase);
 	}
 	// 書く
 	const bool changed = t.HasChanges();

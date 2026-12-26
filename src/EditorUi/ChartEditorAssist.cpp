@@ -108,8 +108,8 @@ const std::vector<ChartEditor::CompletionItem>& ChartEditor::DefinedNamesOf(cons
 	const int count = doc.text->GetTotalLines();
 	for (int i = 0; i < count; ++i) {
 		std::string trimmed = Text::Trim(doc.text->GetLineText(i));
-		const bool variable = trimmed.starts_with("#VARIABLE(");
-		if (!variable && !trimmed.starts_with("#FUNCTION(")) { continue; }
+		const bool variable = trimmed.starts_with("#VARIABLE("), curve = trimmed.starts_with("#CURVE(");
+		if (!variable && !curve && !trimmed.starts_with("#FUNCTION(")) { continue; }
 		// (行をまたいで書いたものは、つないで読む)
 		if (const int end = ChartSourceMap::CommandEndLine(count, i, [&doc](int at) -> const std::string& { return doc.text->GetLineText(at); }); end > i) {
 			trimmed = Text::RemoveComment(trimmed);
@@ -121,7 +121,12 @@ const std::vector<ChartEditor::CompletionItem>& ChartEditor::DefinedNamesOf(cons
 		const std::vector<std::string> args = SplitTopLevel(std::string_view(trimmed).substr(open + 1, close - open - 1));
 		if (args.size() < 2 || (args[0] != "Define" && args[0] != "1")) { continue; }
 		CompletionItem item;
-		if (variable) {
+		item.curve = curve;
+		if (curve) {
+			item.label = item.insert = args[1];
+			item.detail = lang.Format("変化の曲線 ({0} 行目)", i + 1);
+		}
+		else if (variable) {
 			// "名前 in 型"
 			const std::string& spec = args[1];
 			size_t end = 0;

@@ -199,7 +199,45 @@ bool ChartEditor::FieldChanged(Group group, const TransformField& field) {
 
 bool ChartEditor::GroupLocked(Group group) {
 	const TransformEntry* primary = PrimaryEntry();
-	return primary != nullptr && primary->locked[(size_t)group] && ActiveGradation() == nullptr;
+	return primary != nullptr && primary->locked[(size_t)group] && (ActiveGradation() == nullptr || !TransformWriter::Gradable(group));
+}
+
+bool ChartEditor::ModeCombo(std::string_view label, GradationEase& ease) {
+	int mode = (int)ease.mode;
+	if (!ui_->Combo(label, &mode, GradationSetting::ModeNames)) { return false; }
+	ease.mode = (EaseMode)mode;
+	return true;
+}
+
+bool ChartEditor::CurveCombo(std::string_view label, GradationEase& ease) {
+	if (!ui_->BeginCombo(label, ease.CurveName())) { return false; }
+	const std::string before = ease.CurveName();
+	bool changed = false;
+	const int count = (int)std::size(GradationSetting::CurveNames) + (int)ctx_.session.chart.Curves.size();
+	for (int i = 0; i < count; ++i) {
+		const GradationEase choice = EaseAt((int)ease.mode, i);
+		if (choice.custom && i == (int)std::size(GradationSetting::CurveNames)) { ui_->Separator(); }
+		if (ui_->Selectable(choice.CurveName(), choice.CurveName() == before)) {
+			ease = choice;
+			changed = true;
+		}
+	}
+	if (ctx_.session.chart.IsTmg()) {
+		ui_->Separator();
+		if (ui_->Selectable(EditorUi::Label(ctx_.lang.Tr("曲線を描く..."), "drawCurve"))) { OpenCurveWindow(ease.custom ? ease.custom->Name() : std::string()); }
+	}
+	ui_->EndCombo();
+	return changed;
+}
+
+GradationEase ChartEditor::EaseAt(int mode, int curve) const {
+	constexpr int kBuiltin = (int)std::size(GradationSetting::CurveNames);
+	const auto& custom = ctx_.session.chart.Curves;
+	GradationEase ease;
+	ease.mode = (EaseMode)std::clamp(mode, 0, (int)std::size(GradationSetting::ModeNames) - 1);
+	if (curve >= kBuiltin && curve - kBuiltin < (int)custom.size()) { ease.custom = custom[(size_t)(curve - kBuiltin)]; }
+	else { ease.curve = (EaseCurve)std::clamp(curve, 0, kBuiltin - 1); }
+	return ease;
 }
 
 void ChartEditor::PropertyMenu(const std::string& label, const char* id, Group group, const TransformField* field) {
@@ -288,7 +326,10 @@ void ChartEditor::PropertyLabel(const std::string& label, const char* id, Group 
 	if (ui_->IsItemHovered() && ui_->IsMouseReleased(gui::MouseRight)) { ui_->OpenPopup(popup); }
 	const bool carry = changed && NoteTransform::Persistent(group) && TransformCarries(group);
 	ui_->Draw().Text(Vec2(at.x, at.y + ui_->Style().framePadding.y), locked ? kLockedColor : changed ? kChangedColor : EditorDraw::LabelColor, label + (carry ? " \xE2\x86\x92" : ""));
-	if (locked) { ui_->ItemTooltip(ctx_.lang.Tr("GRADATION で変わる値です (区間の始めの音符を選ぶと、キーの値を変えられます)")); }
+	if (locked) {
+		ui_->ItemTooltip(group == Group::Bpm ? ctx_.lang.Tr("BPM が少しずつ変わる区間の中です (テキストの #TEMPOSTART で変えます)")
+			: ctx_.lang.Tr("GRADATION で変わる値です (区間の始めの音符を選ぶと、キーの値を変えられます)"));
+	}
 	else if (changed) { ui_->ItemTooltip(ctx_.lang.Tr("変えた値 (右クリックで元に戻す・後ろの音符にも・そろえる)")); }
 	PropertyMenu(label, popup.c_str(), group, field);
 }
@@ -785,15 +826,14 @@ void ChartEditor::DrawGradationProperties() {
 		const int segment = std::clamp(t.editKey, 0, segments - 1);
 		const bool each = !g.each.empty();
 		if (each) { g.each.resize((size_t)segments, g.each.back()); }
-		const GradationEase ease = g.EaseOf((size_t)segment);
-		int mode = (int)ease.mode, curve = (int)ease.curve;
+		GradationEase ease = g.EaseOf((size_t)segment);
 		auto easeName = [&](const std::string& text) { return each ? lang.Format("{0} ({1}〜{2})", text, segment + 1, segment + 2) : text; };
 		name(easeName(lang.Tr("進み方")));
-		bool easeChanged = ui_->Combo("##gradMode", &mode, GradationSetting::ModeNames);
+		bool easeChanged = ModeCombo("##gradMode", ease);
 		name(easeName(lang.Tr("曲線")));
-		easeChanged |= ui_->Combo("##gradCurve", &curve, GradationSetting::CurveNames);
+		easeChanged |= CurveCombo("##gradCurve", ease);
 		if (easeChanged) {
-			g.SetEase((size_t)segment, GradationEase{ (EaseMode)mode, (EaseCurve)curve });
+			g.SetEase((size_t)segment, ease);
 			TouchTransform();
 		}
 		if (segments > 1 || each) {
@@ -1011,7 +1051,8 @@ void ChartEditor::DrawTempoProperties(const TransformEntry& primary) {
 	PropertyStyle style;
 	style.digits = 6;
 	style.enabled = ctx_.config.ConstantBPM == 0;
-	style.tip = style.enabled ? lang.Tr("#BPMCHANGE (この音符から後ろの時刻も変わる)") : lang.Tr("設定の ConstantBPM で、BPM が決まっています");
+	style.tip = !style.enabled ? lang.Tr("設定の ConstantBPM で、BPM が決まっています")
+		: GroupLocked(Group::Bpm) ? lang.Tr("BPM が少しずつ変わる区間の中です (テキストの #TEMPOSTART で変えます)") : lang.Tr("#BPMCHANGE (この音符から後ろの時刻も変わる)");
 	PropertyNumber(lang.Tr("BPM"), "bpm", Group::Bpm, TransformField::Of(&NoteTransform::bpm), style);
 	style.enabled = true;
 	style.step = 0.1;
@@ -1134,10 +1175,10 @@ void ChartEditor::DrawLerpProperties() {
 	ui_->ItemTooltip(lang.Tr("1 行に 1 つの命令 (どの命令でもよい)。変えたい値を 1~2 (1~3~2 のように並べてもよい) と書くと、選んだ音符の始めから終わりへ少しずつ変える (終わりの値になるのは、選んだものの次の音符の時刻)"));
 	bool again = false;
 	ui_->NextItemWidth(ui_->Avail().x * 0.45f);
-	again |= ui_->Combo("##lerpTextMode", &s.lerpMode, GradationSetting::ModeNames);
+	again |= ModeCombo("##lerpTextMode", s.lerpEase);
 	ui_->SameLine(0, 4);
 	ui_->NextItemWidth(-FLT_MIN);
-	again |= ui_->Combo("##lerpTextCurve", &s.lerpCurve, GradationSetting::CurveNames);
+	again |= CurveCombo("##lerpTextCurve", s.lerpEase);
 	again |= ui_->Checkbox(EditorUi::Label(lang.Tr("時刻で割り振る"), "lerpTextTime"), &s.lerpByTime);
 	ui_->ItemTooltip(lang.Tr("音符の時刻に合わせて、始めから終わりまでの値を割り振る (入れなければ、順番で等しく)"));
 	again |= DrawLerpEndCheck("lerpTextEnd");
@@ -1149,7 +1190,7 @@ void ChartEditor::DrawLerpProperties() {
 	gui::DrawList* draw = &ui_->Draw();
 	draw->Fill(p0, p1, EditorDraw::Background);
 	auto at = [&](double rate) {
-		const double eased = rate <= 0 ? 0 : rate >= 1 ? 1 : Easing::Rate(rate, (EaseMode)s.lerpMode, (EaseCurve)s.lerpCurve);
+		const double eased = rate <= 0 ? 0 : rate >= 1 ? 1 : s.lerpEase.Rate(rate);
 		return Vec2(p0.x + 6 + (float)rate * (width - 12), p1.y - 8 - (float)eased * (height - 16));
 	};
 	draw->PushClip(p0, p1);
@@ -1224,8 +1265,8 @@ void ChartEditor::DrawLerpPopup() {
 	ui_->InputDouble(EditorUi::Label(lang.Tr("始めの値"), "lerpFrom"), &t.lerpFrom, 0, 0, "{:.6g}");
 	ui_->InputDouble(EditorUi::Label(lang.Tr("終わりの値"), "lerpTo"), &t.lerpTo, 0, 0, "{:.6g}");
 	ui_->ItemTooltip(lang.Tr("選んだものの次の音符の時刻での値 (選んだ音符は、その手前まで)"));
-	ui_->Combo(EditorUi::Label(lang.Tr("進み方"), "lerpMode"), &s.lerpMode, GradationSetting::ModeNames);
-	ui_->Combo(EditorUi::Label(lang.Tr("曲線"), "lerpCurve"), &s.lerpCurve, GradationSetting::CurveNames);
+	ModeCombo(EditorUi::Label(lang.Tr("進み方"), "lerpMode"), s.lerpEase);
+	CurveCombo(EditorUi::Label(lang.Tr("曲線"), "lerpCurve"), s.lerpEase);
 	ui_->Checkbox(EditorUi::Label(lang.Tr("時刻で割り振る"), "lerpByTime"), &s.lerpByTime);
 	DrawLerpEndCheck("lerpEnd");
 	if (ui_->Button(EditorUi::Label(lang.Tr("変える"), "lerpApply"))) {

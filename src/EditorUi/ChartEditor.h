@@ -9,6 +9,8 @@
 #include "Editor/TimeWarp.h"
 #include "Editor/TransformState.h"
 #include "Editor/Waveform.h"
+#include "Editor/JposScrollConverter.h"
+#include "EditorUi/CurveWindow.h"
 #include "Render/NoteRenderer.h"
 #include "Sdl/EditorWindow.h"
 #include "Sdl/Graphics.h"
@@ -315,6 +317,20 @@ private:
 	void FlushProfile();
 	void DrawFontSettings();      // エディターのフォントと文字の大きさ (「設定」メニューとプリファレンス)
 	void DrawPreferences();       // プリファレンスの窓 (エディターの設定をまとめたもの)
+	// 変化の曲線 (.tmg の #CURVE) を描く窓。name の曲線が選んでいる文書にあれば、それを開く
+	void OpenCurveWindow(const std::string& name = "");
+	std::string CurveAtCursor(const Document& doc); // カーソルが #CURVE の行にあれば、その曲線の名前 (無ければ空)
+	void DrawCurveWindow();
+	void WriteCurve(Document& doc); // 描いた曲線を、文書の文に書く
+	const std::vector<CurveCommand>& CurvesOf(const Document& doc); // 文書の #CURVE (文を書き換えたら読み直す)
+	CurveWindow curveWindow_;
+	class WrittenCurves {
+	public:
+		const Document* doc = nullptr;
+		int version = -1;
+		std::vector<CurveCommand> items;
+	};
+	WrittenCurves writtenCurves_;
 	bool prefsOpen_ = false;      // プリファレンスの窓を出している
 	void BuildDefaultLayout();
 	void ReadSetting(std::string_view section, std::string_view key, std::string_view value); // editor_layout.ini の [TMGEditor][section] の 1 行
@@ -575,6 +591,11 @@ private:
 	bool GroupChanged(NoteTransform::Group group); // まとまりの値を変えたか
 	bool FieldChanged(NoteTransform::Group group, const TransformField& field);
 	bool GroupLocked(NoteTransform::Group group);
+	// 進み方・曲線を選ぶ欄 (曲線は、初めからあるものの後ろに、譜面の #CURVE で作ったもの)。変えたら true
+	bool ModeCombo(std::string_view label, GradationEase& ease);
+	bool CurveCombo(std::string_view label, GradationEase& ease);
+	// 番号で選ぶ (曲線の番号は、CurveCombo に並ぶ順。試験用)
+	GradationEase EaseAt(int mode, int curve) const;
 	bool ToolLocked(TransformTool tool);
 	TransformField SpanField(std::optional<double> VisibleSpan::* member); // 見える区間の出る・動き出す・消える
 	void SetSpan(std::optional<double> VisibleSpan::* member, std::optional<double> value); // 付ける・無しにする
@@ -634,6 +655,7 @@ private:
 		std::string label;  // 出す名前
 		std::string insert; // 語の代わりに入れる文
 		std::string detail; // 横に出す説明 (書き方・型など)
+		bool curve = false; // #CURVE で作った曲線の名前か
 	};
 	class CompletionState {
 	public:
@@ -647,7 +669,7 @@ private:
 		bool requested = false;        // (Ctrl+Space: 語が無くても出す)
 	};
 	CompletionState completion_;
-	// 文書で定義した変数・関数 (#VARIABLE・#FUNCTION の Define。文を書き換えたら作り直す)
+	// 文書で定義した変数・関数・曲線 (#VARIABLE・#FUNCTION・#CURVE の Define。文を書き換えたら作り直す)
 	class DefinedNames {
 	public:
 		const Document* doc = nullptr;
@@ -961,6 +983,25 @@ private:
 	void BeginConvert(const Document& doc);
 	void DrawConvertPopup();
 	bool ConvertToTmg(); // convert_ のとおりに作って開く (できなければ convert_.error に理由)
+	// #JPOSSCROLL を #JPOSSTART〜#JPOSEND に書き直す窓 (メニューの「編集」)。譜面を何度か読むので、裏で行う
+	class JposConvert {
+	public:
+		std::string path;           // 書き直すファイル (空なら書き直していない)
+		int version = -1;           // 裏に渡した文 (そのタブの editVersion)
+		bool snap = false;          // 動き終わりを音符にそろえる
+		bool openRequested = false; // 次に窓を開く
+		bool finished = false;      // 書き直した (残したものを見せている)
+		std::string error;
+		std::thread worker;
+		std::atomic<bool> done = false;
+		JposScrollConverter::Result result;
+	};
+	JposConvert jposConvert_;
+	void BeginJposConvert(const Document& doc);
+	void DrawJposConvertPopup();
+	void StartJposConvert();
+	void FinishJposConvert(); // 裏の処理が終わったら、文を書き換える
+	void JoinJposConvert();
 	void NewEntryMenuItems(const std::string& folder); // 右クリックのメニューの「新しいフォルダ...」「新しいファイル...」
 	void DrawNewEntryPopup();
 	bool CreateNewEntry();

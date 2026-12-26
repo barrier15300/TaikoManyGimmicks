@@ -323,8 +323,7 @@ double FormulaScope::Convert(double value, ValueType type, const Localization& l
 	}
 }
 
-namespace {
-void CheckName(const std::string& name, const Localization& lang) {
+void FormulaScope::CheckName(const std::string& name, const Localization& lang) {
 	if (name.empty() || !(std::isalpha((unsigned char)name[0]) || name[0] == '_')) {
 		throw FormulaError(lang.Format("名前「{0}」は使えません (英字か _ で始め、英数字と _ で書いてください)", name));
 	}
@@ -335,7 +334,6 @@ void CheckName(const std::string& name, const Localization& lang) {
 	}
 	if (name.find("__tmg") != std::string::npos) { throw FormulaError(lang.Format("名前「{0}」は使えません (__tmg は中で使います)", name)); }
 }
-} // namespace
 
 void FormulaScope::DefineVariable(const std::string& name, ValueType type, double initial) {
 	CheckName(name, impl_->lang);

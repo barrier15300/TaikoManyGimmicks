@@ -57,6 +57,19 @@ public:
 	static inline constexpr const char* CurveNames[] = { "Linear", "Sine", "Quad", "Cubic", "Quart", "Quint", "Expo", "Circ", "Back", "Elastic", "Bounce" };
 
 	static double Rate(double x, EaseMode mode, EaseCurve curve);
+	// ゆっくり始まる動き in と、ゆっくり終わる動き out (どちらも 0..1 → 値の割合) を、掛け方 mode で組み合わせる
+	template<class In, class Out>
+	static double Combine(double x, EaseMode mode, In&& in, Out&& out) {
+		switch (mode) {
+		case EaseMode::In: return in(x);
+		case EaseMode::Out: return out(x);
+		case EaseMode::InOut: // 前半 In / 後半 Out
+			return x < 0.5 ? in(x / 0.5) / 2 : 0.5 + (out((x - 0.5) / 0.5) / 2);
+		case EaseMode::OutIn: // 前半 Out / 後半 In
+			return x < 0.5 ? out(x / 0.5) / 2 : 0.5 + (in((x - 0.5) / 0.5) / 2);
+		}
+		return x;
+	}
 
 private:
 	static double In(double x, EaseCurve curve);

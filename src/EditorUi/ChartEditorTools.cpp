@@ -17,6 +17,7 @@
 #include "EditorUi/ChartEditorDraw.h"
 #include "Gui/TextEditor.h"
 #include "Util/TextLines.h"
+#include "Util/WorkerThread.h"
 #include <cwctype>
 
 namespace tmg {
@@ -59,13 +60,14 @@ int KindOf(const std::filesystem::path& path) {
 class ArgumentSpec {
 public:
 	const char* label;
-	std::vector<const char*> choices; // (空なら自由に書く)
+	std::vector<std::string> choices; // (空なら自由に書く)
 };
-// 命令の引数の並び (count: 引数の数。first: 1 つ目の引数 (種類)。合うものが無ければ空)
-std::vector<ArgumentSpec> ArgumentsOf(std::string_view name, size_t count, std::string_view first, bool tmg) {
+// 命令の引数の並び (count: 引数の数。first: 1 つ目の引数 (種類)。customCurves: 文の #CURVE で作った曲線の名前。合うものが無ければ空)
+std::vector<ArgumentSpec> ArgumentsOf(std::string_view name, size_t count, std::string_view first, bool tmg, const std::vector<std::string>& customCurves) {
 	using A = ArgumentSpec;
-	const std::vector<const char*> easeModes(std::begin(Easing::ModeNames), std::end(Easing::ModeNames));
-	const std::vector<const char*> easeCurves(std::begin(Easing::CurveNames), std::end(Easing::CurveNames));
+	const std::vector<std::string> easeModes(std::begin(Easing::ModeNames), std::end(Easing::ModeNames));
+	std::vector<std::string> easeCurves(std::begin(Easing::CurveNames), std::end(Easing::CurveNames));
+	easeCurves.insert(easeCurves.end(), customCurves.begin(), customCurves.end());
 	if (name == "#SCROLL" && tmg) {
 		if (count == 2) { return { A{ TrKey("実部"), {} }, A{ TrKey("虚部 (上が正)"), {} } }; }
 		if (count == 3) { return { A{ TrKey("半径"), {} }, A{ TrKey("分割数"), {} }, A{ TrKey("角度"), {} } }; }
@@ -84,6 +86,23 @@ std::vector<ArgumentSpec> ArgumentsOf(std::string_view name, size_t count, std::
 			return args;
 		}
 		return { A{ TrKey("操作"), { "Set", "Start", "End" } } };
+	}
+	if (name == "#TEMPOSTART" || name == "#JPOSSTART") {
+		std::vector<A> args{ A{ TrKey("進み方"), easeModes }, A{ TrKey("曲線"), easeCurves } };
+		if (name == "#TEMPOSTART") { args.push_back(A{ TrKey("BPM の並び"), {} }); }
+		else { args.insert(args.end(), { A{ TrKey("X の並び"), {} }, A{ TrKey("Y の並び"), {} } }); }
+		if (count > args.size()) { args.push_back(A{ TrKey("キーの時刻"), {} }); } // (書いてあるときだけ)
+		return args;
+	}
+	if (name == "#CURVE") {
+		std::vector<A> args{ A{ TrKey("操作"), { "Define", "Undef" } }, A{ TrKey("名前"), {} } };
+		// (間の点: 曲げる点 2 つ [, 通る点, 曲げる点 2 つ]…)
+		for (size_t i = args.size(); i < count; ++i) {
+			const size_t value = i - 2;
+			const bool anchor = value / 2 % 3 == 2;
+			args.push_back(A{ value % 2 == 0 ? (anchor ? TrKey("通る点 X") : TrKey("曲げる点 X")) : (anchor ? TrKey("通る点 Y") : TrKey("曲げる点 Y")), {} });
+		}
+		return args;
 	}
 	if (name == "#NOTESPAWN") {
 		if (first == "Init" || first == "0") { return { A{ TrKey("種類"), { "Init", "Spawn", "Vanish" } } }; }
@@ -816,6 +835,112 @@ void ChartEditor::DrawConvertPopup() {
 	ui_->EndPopup();
 }
 
+// ------------------------------------------------------------
+// #JPOSSCROLL を #JPOSSTART〜#JPOSEND に書き直す
+// ------------------------------------------------------------
+
+void ChartEditor::BeginJposConvert(const Document& doc) {
+	if (jposConvert_.worker.joinable()) { // (途中でやめたものが、まだ終わっていない)
+		SetStatus(ctx_.lang.Tr("前の書き直しの後始末をしています。少し待ってください"), true);
+		return;
+	}
+	jposConvert_.path = doc.path;
+	jposConvert_.error = JposScrollConverter::Uses(CurrentLines(doc)) ? std::string() : ctx_.lang.Tr("このファイルに #JPOSSCROLL はありません");
+	jposConvert_.result = JposScrollConverter::Result();
+	jposConvert_.finished = false;
+	jposConvert_.openRequested = true;
+}
+
+void ChartEditor::StartJposConvert() {
+	JposConvert& c = jposConvert_;
+	const auto doc = std::find_if(docs_.begin(), docs_.end(), [&c](const auto& item) { return item->path == c.path; });
+	if (doc == docs_.end()) { return; }
+	std::map<std::string, std::string> texts; // (ほかのタブに保存していない変更があれば、取り込むときはその文で読む)
+	for (const auto& other : docs_) {
+		if (other != *doc && other->dirty) { texts[ChartSource::PathKey(other->path)] = CurrentText(*other); }
+	}
+	c.version = (*doc)->editVersion;
+	c.error.clear();
+	c.done = false;
+	c.worker = WorkerThread::Start([this, path = c.path, text = CurrentText(**doc), times = c.snap ? JposScrollConverter::Times::Snap : JposScrollConverter::Times::Keep, texts = std::move(texts),
+		options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, ChartSetup::EnvironmentFor(ctx_.config, c.path))] {
+		auto result = JposScrollConverter(options, ctx_.lang).Convert(path, text, times, texts);
+		if (result) { jposConvert_.result = std::move(*result); }
+		else { jposConvert_.error = result.Error().line > 0 ? ctx_.lang.Format("{0} 行目: {1}", result.Error().line, result.Error().Reason(ctx_.lang)) : result.Error().Reason(ctx_.lang); }
+		jposConvert_.done.store(true, std::memory_order_release);
+	}, [this](const std::string& reason) { // (メモリが足りないときなど)
+		jposConvert_.error = reason;
+		jposConvert_.done.store(true, std::memory_order_release);
+	});
+}
+
+void ChartEditor::JoinJposConvert() {
+	if (jposConvert_.worker.joinable()) { jposConvert_.worker.join(); }
+}
+
+void ChartEditor::FinishJposConvert() {
+	const Localization& lang = ctx_.lang;
+	JposConvert& c = jposConvert_;
+	if (!c.worker.joinable() || !c.done.load(std::memory_order_acquire)) { return; }
+	c.worker.join();
+	if (c.path.empty() || !c.error.empty()) { return; } // (途中でやめた・読めなかった)
+	const auto doc = std::find_if(docs_.begin(), docs_.end(), [&c](const auto& item) { return item->path == c.path; });
+	if (doc == docs_.end() || (*doc)->editVersion != c.version) {
+		c.error = lang.Tr("書き直している間に文が変わったので、やめました。もう一度押してください");
+		return;
+	}
+	c.finished = true;
+	if (c.result.converted > 0) { ReplaceDocumentLines(**doc, CurrentLines(**doc), ChartLines::SplitText(c.result.text)); }
+	SetStatus(lang.Format("#JPOSSCROLL の行を {0} 行書き直しました", c.result.converted) + "  " + lang.Tr("保存すると、ゲームに反映") + KeyHint(EditorKey::Save, "{0}"));
+}
+
+void ChartEditor::DrawJposConvertPopup() {
+	const Localization& lang = ctx_.lang;
+	JposConvert& c = jposConvert_;
+	FinishJposConvert();
+	if (c.openRequested) {
+		ui_->OpenPopup("###convertJpos");
+		c.openRequested = false;
+	}
+	if (!ui_->BeginModal(lang.Tr("#JPOSSCROLL を書き直す") + "###convertJpos")) { return; }
+	const auto close = [&] {
+		c.path.clear();
+		ui_->ClosePopup();
+	};
+	const bool running = c.worker.joinable();
+	if (c.finished) {
+		ui_->Text(lang.Format("#JPOSSCROLL の行を {0} 行書き直しました", c.result.converted));
+		if (c.result.left.empty()) { close(); } // (全部書き直せたら、知らせはステータスバーだけ)
+		else {
+			ui_->TextColored(Rgba(255, 217, 102), lang.Format("{0} か所は、そのまま残しました:", c.result.left.size()));
+			constexpr size_t kShown = 12;
+			for (size_t i = 0; i < c.result.left.size() && i < kShown; ++i) {
+				const JposScrollConverter::Left& left = c.result.left[i];
+				ui_->Text(left.line >= 0 ? lang.Format("{0} 行目: {1}", left.line + 1, left.reason) : left.reason);
+			}
+			if (c.result.left.size() > kShown) { ui_->Text(lang.Format("ほか {0} か所", c.result.left.size() - kShown)); }
+		}
+		if (ui_->Button(EditorUi::Label(lang.Tr("閉じる"), "closeJpos")) || ui_->IsKeyPressed(gui::Key::Escape) || ui_->IsKeyPressed(gui::Key::Enter)) { close(); }
+		ui_->EndPopup();
+		return;
+	}
+	ui_->Text(lang.Format("{0} の #JPOSSCROLL を、全部の難易度で #JPOSSTART〜#JPOSEND に書き直します", EditorUi::FileNameOf(c.path)));
+	ui_->Text(lang.Tr("書き直した後は、テキストの「元に戻す」で戻せます"));
+	ui_->Separator();
+	ui_->BeginDisabled(running);
+	if (ui_->RadioButton(EditorUi::Label(lang.Tr("動き終わる時刻を保つ (音符の間で終わるものは、キーの時刻を書く)"), "jposKeep"), !c.snap)) { c.snap = false; }
+	if (ui_->RadioButton(EditorUi::Label(lang.Tr("動き終わりを、近い方の音符にそろえる (書き方は短くなる)"), "jposSnap"), c.snap)) { c.snap = true; }
+	ui_->EndDisabled();
+	if (!c.error.empty()) { ui_->TextColored(Rgba(255, 128, 102), c.error); }
+	if (running) { ui_->Text(lang.Tr("譜面を読んで、書き直しています…")); }
+	ui_->BeginDisabled(running);
+	if (ui_->Button(EditorUi::Label(lang.Tr("書き直す"), "doJpos"))) { StartJposConvert(); }
+	ui_->EndDisabled();
+	ui_->SameLine();
+	if (ui_->Button(EditorUi::Label(lang.Tr("やめる"), "cancelJpos")) || ui_->IsKeyPressed(gui::Key::Escape)) { close(); }
+	ui_->EndPopup();
+}
+
 bool ChartEditor::ConvertToTmg() {
 	const Localization& lang = ctx_.lang;
 	ConvertState& c = convert_;
@@ -1131,6 +1256,10 @@ void ChartEditor::DrawInspectorPanel() {
 	for (int i = first; i <= last; ++i) { window.push_back(doc->text->GetLineText(i)); }
 	auto lineAt = [&](int i) -> const std::string& { return window[(size_t)(i - first)]; };
 	const auto textAt = [doc](int i) -> const std::string& { return doc->text->GetLineText(i); };
+	std::vector<std::string> curveNames; // (文の #CURVE で作った曲線)
+	for (const CompletionItem& item : DefinedNamesOf(*doc)) {
+		if (item.curve) { curveNames.push_back(item.label); }
+	}
 	const bool centerChanged = center != inspectorCenter_;
 	inspectorCenter_ = center;
 	int nearest = -1; // 真ん中の行の近くの命令の行
@@ -1221,7 +1350,7 @@ void ChartEditor::DrawInspectorPanel() {
 			const bool spaced = !tmgLine && (command.name == "#SUDDEN" || command.name == "#JPOSSCROLL");
 			std::string separator;
 			std::vector<std::string> args = SplitArguments(command.value, spaced, separator);
-			const std::vector<ArgumentSpec> specs = ArgumentsOf(command.name, args.size(), args.empty() ? std::string_view() : std::string_view(args[0]), tmgLine);
+			const std::vector<ArgumentSpec> specs = ArgumentsOf(command.name, args.size(), args.empty() ? std::string_view() : std::string_view(args[0]), tmgLine, curveNames);
 			if (!tmgLine && !spaced && command.name == "#BRANCHSTART") { separator = ","; }
 			auto commit = [&](const std::string& value) {
 				if (value == command.value) { return; }
@@ -1252,7 +1381,7 @@ void ChartEditor::DrawInspectorPanel() {
 						// (選ぶもの。#GRADATION の進み方・曲線の並び (In~Out~In) は、文のまま書く)
 						if (a < specs.size() && !specs[a].choices.empty() && args[a].find('~') == std::string::npos) {
 							if (ui_->BeginCombo("##arg", args[a])) {
-								for (const char* choice : specs[a].choices) {
+								for (const std::string& choice : specs[a].choices) {
 									if (ui_->Selectable(choice, args[a] == choice)) {
 										args[a] = choice;
 										changed = true;

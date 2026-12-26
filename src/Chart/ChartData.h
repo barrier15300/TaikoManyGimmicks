@@ -63,6 +63,11 @@ public:
 	// 音符の中には持たない: 音符は何十万個にもなるので、音符を大きくしない)
 	std::vector<SeVolumeChangeData> SeVolumeChanges;
 	std::vector<int> ForceEndNotes;
+	// .tmg の、BPM が少しずつ変わる区間・判定枠の動く区間 (音符の順) と、作ってある曲線 (#CURVE)
+	std::vector<TempoRegion> TempoRegions;
+	std::vector<JposRegion> JposRegions;
+	std::vector<JposScrollSource> JposScrolls; // 読んだ #JPOSSCROLL (読んだ順。#LOOP の中のものは、回るたび)
+	std::vector<std::shared_ptr<const BezierCurve>> Curves;
 
 	std::vector<BarlineData> BarlineDatas;
 	// 読んだファイル (0 は譜面のファイル。#INCLUDE で取り込んだもの。.tja は空) と、取り込んだ所 (BarlineData::Include の番号。0 は譜面のファイル)
@@ -234,6 +239,12 @@ public:
 	std::span<const NoteSpawnData> NoteSpawnsOf(const TMGNoteData& note) const {
 		if (note.NoteSpawnCount <= 0 || note.NoteSpawnFirst < 0 || (size_t)note.NoteSpawnFirst + (size_t)note.NoteSpawnCount > NoteSpawns.size()) { return {}; }
 		return { NoteSpawns.data() + note.NoteSpawnFirst, (size_t)note.NoteSpawnCount };
+	}
+
+	// 音符 note が、BPM が少しずつ変わる区間 (#TEMPOSTART〜#TEMPOEND) の中なら、その区間 (区間の後の最初の音符は入らない。無ければ nullptr)
+	const TempoRegion* TempoRegionOf(int note) const {
+		const auto after = std::ranges::upper_bound(TempoRegions, note, {}, &TempoRegion::First);
+		return after != TempoRegions.begin() && (after - 1)->Contains(note) ? &*(after - 1) : nullptr;
 	}
 
 	// 効果音の音量 (百分率): time (秒) までに過ぎた、今の分岐の #CHANGESEVOL のうち、並びでいちばん後ろのもの (無ければ HeaderSeVolume)

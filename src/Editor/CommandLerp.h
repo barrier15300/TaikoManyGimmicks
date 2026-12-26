@@ -1,6 +1,6 @@
 #pragma once
 #include "Platform.h"
-#include "Util/MathEx.h"
+#include "Chart/KeyMotion.h"
 
 #if TMG_EDITOR
 
@@ -16,7 +16,7 @@ public:
 	// ひな形の 1 行を読む (読めなければ、error に理由を入れて nullopt)
 	static std::optional<CommandLerp> Parse(std::string_view line, bool tmg, const Localization& lang, std::string& error);
 	// 割合 rate (0〜1) のときの命令文 (値が 3 つ以上なら、間を等しく分けた区間ごとに、進み方と曲線で補う)
-	std::string At(double rate, EaseMode mode, EaseCurve curve) const;
+	std::string At(double rate, const GradationEase& ease) const;
 
 private:
 	// 文をそのまま書くところ (values が空) か、値の並び

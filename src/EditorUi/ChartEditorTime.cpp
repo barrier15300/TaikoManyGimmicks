@@ -8,6 +8,7 @@
 
 #if TMG_EDITOR
 #include "EditorUi/ChartEditorDraw.h"
+#include "Chart/TempoCurve.h"
 #include "Editor/EditorKeys.h"
 #include "Util/WorkerThread.h"
 
@@ -76,6 +77,27 @@ std::string ScrollText(const std::array<double, 5>& scroll) {
 	return imag != 0 ? Short(real) + (imag < 0 ? "+" : "-") + Short(std::abs(imag)) + "i" : Short(real);
 }
 
+// 値の並び (a~b~c)
+std::string SeriesText(const std::vector<double>& values) {
+	std::string text;
+	for (const double value : values) { text += (text.empty() ? "" : "~") + Short(value); }
+	return text;
+}
+// 音符 note (番号 index) の、BPM が少しずつ変わる区間 (区間の中でなければ nullptr)
+const TempoRegion* TempoRegionAt(const ChartData& chart, const TMGNoteData&, int index) { return chart.TempoRegionOf(index); }
+const TempoRegion* TempoRegionAt(const ChartData&, const TJANoteData&, int) { return nullptr; }
+
+// 判定枠の動く区間 (#JPOSSTART〜#JPOSEND) の印を付ける音符 (番号と文。番号の順で、同じ音符では終わりが先)
+std::vector<std::pair<int, const char*>> JposRegionMarks(const ChartData& chart) {
+	std::vector<std::pair<int, const char*>> marks;
+	for (const JposRegion& region : chart.JposRegions) {
+		if (region.Last != region.First) { marks.emplace_back(region.Last, "JPOS END"); }
+	}
+	for (const JposRegion& region : chart.JposRegions) { marks.emplace_back(region.First, "JPOS"); }
+	std::stable_sort(marks.begin(), marks.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	return marks;
+}
+
 // 1 つの譜面 (TJA か TMG) の命令 (値が変わったところ) とゴーゴーの区間を描く
 template<class Note>
 void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<Note>& notes, const TimeAxisView& view, float firstRowY, float rowHeight) {
@@ -83,6 +105,8 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 	std::vector<std::optional<CommandValues>> flows; // 流れごと (#LAYERSTART で重ねた範囲は、その範囲の中で変わったところ)
 	std::vector<std::pair<double, bool>> gogo;       // ゴーゴーの始まり (true)・終わりの時刻
 	int nextBranch = 0;                              // まだ印を付けていない #BRANCHSTART (太鼓さん大次郎の再現)
+	const std::vector<std::pair<int, const char*>> jposMarks = JposRegionMarks(chart);
+	size_t nextJpos = 0; // まだ印を付けていない jposMarks
 	auto band = [&view](double from, double to, ColorA color) {
 		const float x1 = (std::max)(view.X(from), view.left), x2 = (std::min)(view.X(to), view.right);
 		if (x2 > x1) { view.draw->Fill(Vec2(x1, view.top), Vec2(x2, view.bottom), color); }
@@ -98,6 +122,9 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 		if (gogoStartHere) { gogo.emplace_back(note.AbsTime, true); }
 		if (gogoEndHere) { gogo.emplace_back(note.AbsTime, false); }
 		// 命令 (今の分岐のものだけ。値が変わったところ)
+		for (; nextJpos < jposMarks.size() && jposMarks[nextJpos].first == (int)i; ++nextJpos) {
+			if (onBranch && visible) { markers.Put(x, Rgba(160, 200, 255), jposMarks[nextJpos].second); }
+		}
 		if (onBranch) {
 			if ((size_t)note.Layer >= flows.size()) { flows.resize((size_t)note.Layer + 1); }
 			std::optional<CommandValues>& flow = flows[(size_t)note.Layer];
@@ -109,10 +136,13 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 					scrollMoving = gradation->Flag == GradationType::Start && std::any_of(gradation->Tracks.begin(), gradation->Tracks.end(), [](const GradationTrack& track) { return track.param <= GradationParamType::ScrollTheta; });
 				}
 			}
-			if (note.BPM != bpm) {
-				if (visible) { markers.Put(x, Rgba(255, 120, 120), "BPM " + Short(note.BPM)); }
-				bpm = note.BPM;
+			// (BPM が少しずつ変わる区間は、始めに値の並びを出す。中の音符ごとには出さない)
+			const TempoRegion* const region = TempoRegionAt(chart, note, (int)i);
+			if (region != nullptr && region->First == (int)i) {
+				if (visible) { markers.Put(x, Rgba(255, 120, 120), "BPM " + SeriesText(region->Curve->Values())); }
 			}
+			else if (note.BPM != bpm && region == nullptr && visible) { markers.Put(x, Rgba(255, 120, 120), "BPM " + Short(note.BPM)); }
+			bpm = note.BPM;
 			if (const std::array<double, 5> values = ScrollValues(chart, note); !scrollMoving && values != scroll) {
 				if (visible && i > 0) { markers.Put(x, Rgba(120, 220, 120), "SC " + ScrollText(values)); }
 				scroll = values;

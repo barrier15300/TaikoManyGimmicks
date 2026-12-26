@@ -81,7 +81,7 @@ private:
 	};
 	// イージングの値が取りうる範囲 (はみ出しを含め、余裕を持たせる)。種類ごとに 1 回だけ計算して覚えておく
 	// (#INCLUDE で GRADATION が数万個になる譜面もあるので、毎回計算しない)
-	std::pair<double, double> EaseRange(EaseMode mode, EaseCurve curve);
+	std::pair<double, double> EaseRange(const GradationEase& ease);
 	static std::pair<double, double> ComputeEaseRange(EaseMode mode, EaseCurve curve);
 	// GRADATION の値の列が、イージングの値 [rateLo, rateHi] で取りうる範囲
 	static Interval GradationInterval(const std::vector<double>& values, double rateLo, double rateHi);

@@ -106,16 +106,25 @@ void NoteTimeline::UpdateTmg(double drawTime) {
 	const NoteIndex& index = session_.index;
 	const std::vector<int>& jposNotes = index.JposNotes();
 
-	// JPOSSCROLL (Default 指定なら、それまでの移動量を打ち消す位置へ戻る。「それまで」は一覧で前にあるノーツの合計。
+	// 判定枠の動き (Default 指定の JPOSSCROLL は、それまでの移動量を打ち消す位置へ戻る。「それまで」は一覧で前にあるものの合計。
 	// 一覧は配列の順。#LAYERSTART で重ねた譜面では時刻の順)
 	double jposX = 0;
 	double jposY = 0;
-	for (size_t k = 0; k < jposNotes.size(); ++k) {
+	for (size_t s = 0; s < jposSteps_.size(); ++s) {
+		if (const int region = jposSteps_[s].region; region >= 0) {
+			// (区間は、ほかの動きと重ならない (TmgChartParser::CheckJposOverlap) ので、始まった後は、それまでの合計は変わらない)
+			jposFrom_[(size_t)region] = { jposX, jposY };
+			const auto [x, y] = JposRegionOffset((size_t)region, cd.NowTime);
+			jposX += x;
+			jposY += y;
+			continue;
+		}
+		const size_t k = (size_t)jposSteps_[s].scroll;
 		const TMGNoteData& item = notes[(size_t)jposNotes[k]];
 		JposState& state = jpos_[k];
 		if (item.AbsTime < cd.NowTime && state.flag != 0 && cd.OnPlayableBranch(jposNotes[k])) {
 			// (打ち消すのは、この移動が終わる時刻まで (途中なら今まで) に動いた分。フレームの間隔で変わらないように、時刻から求める)
-			if (item.JPOSDefaultPosFlag) { std::tie(state.motionX, state.motionY) = JposTakenBack(k, (std::min)(cd.NowTime, item.AbsTime + item.JPOSMotionSec)); }
+			if (item.JPOSDefaultPosFlag) { std::tie(state.motionX, state.motionY) = JposTakenBack(s, (std::min)(cd.NowTime, item.AbsTime + item.JPOSMotionSec)); }
 			const bool ended = item.AbsTime + item.JPOSMotionSec < cd.NowTime;
 			state.flag = ended ? 0 : 1;
 			state.addX = ended ? state.motionX : ((cd.NowTime - item.AbsTime) / item.JPOSMotionSec) * state.motionX;
@@ -147,7 +156,14 @@ void NoteTimeline::UpdateTmg(double drawTime) {
 std::pair<double, double> NoteTimeline::JposTakenBack(size_t which, double time) const {
 	const auto& notes = session_.chart.TMGNoteDatas;
 	double x = 0, y = 0;
-	for (size_t k = 0; k < which; ++k) {
+	for (size_t s = 0; s < which; ++s) {
+		if (jposSteps_[s].region >= 0) {
+			const auto [regionX, regionY] = JposRegionOffset((size_t)jposSteps_[s].region, time);
+			x += regionX;
+			y += regionY;
+			continue;
+		}
+		const size_t k = (size_t)jposSteps_[s].scroll;
 		const TMGNoteData& item = notes[(size_t)session_.index.JposNotes()[k]];
 		if (!(item.AbsTime < time) || jpos_[k].flag == 2) { continue; } // (2: まだ始まっていない・叩けない段のもの)
 		const double rate = item.AbsTime + item.JPOSMotionSec < time ? 1 : (time - item.AbsTime) / item.JPOSMotionSec;
@@ -155,6 +171,30 @@ std::pair<double, double> NoteTimeline::JposTakenBack(size_t which, double time)
 		y += rate * jpos_[k].motionY;
 	}
 	return { -x, -y };
+}
+
+std::pair<double, double> NoteTimeline::JposRegionOffset(size_t region, double time) const {
+	const ChartData& cd = session_.chart;
+	const JposRegion& move = cd.JposRegions[region];
+	const TMGNoteData& first = cd.TMGNoteDatas[(size_t)move.First];
+	const double start = first.AbsTime, end = cd.TMGNoteDatas[(size_t)move.Last].AbsTime;
+	if (!(start < time) || !cd.BlockFlows(first.BranchBlock)) { return { 0, 0 }; }
+	const double rate = time < end ? (time - start) / (end - start) : 1;
+	const auto& [fromX, fromY] = jposFrom_[region];
+	return { move.OffsetOf(move.X, fromX, rate), move.OffsetOf(move.Y, fromY, rate) };
+}
+
+void NoteTimeline::BuildJposSteps() {
+	const ChartData& cd = session_.chart;
+	const std::vector<int>& scrolls = session_.index.JposNotes();
+	jposSteps_.clear();
+	for (int k = 0; k < (int)scrolls.size(); ++k) { jposSteps_.push_back({ k, -1 }); }
+	for (int r = 0; r < (int)cd.JposRegions.size(); ++r) { jposSteps_.push_back({ -1, r }); }
+	const auto noteOf = [&](const JposStep& step) { return step.region >= 0 ? cd.JposRegions[(size_t)step.region].First : scrolls[(size_t)step.scroll]; };
+	if (!cd.JposRegions.empty()) {
+		std::stable_sort(jposSteps_.begin(), jposSteps_.end(), [&](const JposStep& a, const JposStep& b) { return session_.index.Before(cd.TMGNoteDatas, noteOf(a), noteOf(b)); });
+	}
+	jposFrom_.assign(cd.JposRegions.size(), {});
 }
 
 // ------------------------------------------------------------
@@ -222,6 +262,7 @@ bool NoteTimeline::BeginUpdate(double drawTime) {
 				for (const auto& spawn : cd.NoteSpawnsOf(notes[i])) { spawnSteps_.push_back({ notes[i].AbsTime - spawn.Sec, i, k++ }); }
 			}
 			NoteIndex::SortSteps(spawnSteps_);
+			BuildJposSteps();
 		}
 		bmEditing_ = true;
 		bmStoppedTime_ = -std::numeric_limits<double>::infinity();
@@ -391,6 +432,17 @@ void NoteTimeline::RebuildTmgPositions() {
 	const auto& notes = session_.chart.TMGNoteDatas;
 	const std::vector<NoteIndex::FlowRun>& flow = session_.index.Flow();
 	bmPlaces_.resize(notes.size());
+	// BPM が少しずつ変わる区間の中では、道のりは、区間の始めからの道のり (TempoRegion) の差。
+	// 過ぎたノーツの後は、今の時刻の道のりから測る (今の BPM は、過ぎたノーツの BPM と違うので)
+	const ChartData& cd = session_.chart;
+	const TempoRegion* region = nullptr; // 1 つ前のノーツのある区間
+	double travelNow = 0;                // 今の時刻の道のり
+	const auto enterRegion = [&](int note) {
+		const TempoRegion* found = cd.TempoRegions.empty() ? nullptr : cd.TempoRegionOf(note);
+		if (found != nullptr && !found->Flows) { found = nullptr; }
+		if (found != nullptr && found != region) { travelNow = found->At(drawTime_ - notes[(size_t)found->First].AbsTime).travel; }
+		region = found;
+	};
 	for (const NoteIndex::FlowRun& run : flow) {
 		BmPlace place;
 		double gap = run.gap;                  // 1 つ前のノーツからの時間
@@ -404,7 +456,12 @@ void NoteTimeline::RebuildTmgPositions() {
 			const TMGNoteData& item = notes[(size_t)i];
 			if (item.Overlay()) { continue; }
 			if (BmPassed(item) || previous == nullptr) { place = BmPlace{ item.AbsTime, 0 }; }
-			else { place.distance += gap * (previous->BPM * previous->HiSpeed); }
+			else {
+				enterRegion((int)(previous - notes.data()));
+				if (region == nullptr) { place.distance += gap * (previous->BPM * previous->HiSpeed); }
+				else if (BmPassed(*previous)) { place = BmPlace{ drawTime_, 240 * (region->TravelOf(i) - travelNow) * previous->HiSpeed }; }
+				else { place.distance += 240 * (region->TravelOf(i) - region->TravelOf(i - 1)) * previous->HiSpeed; }
+			}
 			bmPlaces_[(size_t)i] = place;
 			previous = &item;
 			gap = item.RelaTime + item.DelayTime;
@@ -416,6 +473,14 @@ void NoteTimeline::RebuildTmgPositions() {
 		const TMGNoteData& item = notes[(size_t)overlay.note];
 		const TMGNoteData& base = notes[(size_t)overlay.base];
 		const BmPlace& from = bmPlaces_[(size_t)overlay.base];
+		enterRegion(overlay.base);
+		if (region != nullptr) {
+			const TempoRegion::Point at = region->At(item.AbsTime - notes[(size_t)region->First].AbsTime);
+			bmPlaces_[(size_t)overlay.note] = BmPassed(item) ? BmPlace{ drawTime_, (item.AbsTime - drawTime_) * at.bpm * base.HiSpeed }
+				: BmPassed(base) ? BmPlace{ drawTime_, 240 * (at.travel - travelNow) * base.HiSpeed }
+				: BmPlace{ from.anchorTime, from.distance + 240 * (at.travel - region->TravelOf(overlay.base)) * base.HiSpeed };
+			continue;
+		}
 		const double speed = base.BPM * base.HiSpeed;
 		bmPlaces_[(size_t)overlay.note] = BmPassed(item)
 			? BmPlace{ drawTime_, (item.AbsTime - drawTime_) * speed } // 過ぎた: 元の流れの、その場所の速さで離れていく
@@ -688,7 +753,12 @@ void NoteTimeline::ApplyPassedEvents(const std::vector<Note>& notes) {
 	if (last >= 0) {
 		const Note& item = notes[last];
 		cd.NowBPM = item.BPM;
-		if constexpr (std::is_same_v<Note, TMGNoteData>) { cd.NowHiSpeed = item.HiSpeed; }
+		if constexpr (std::is_same_v<Note, TMGNoteData>) {
+			cd.NowHiSpeed = item.HiSpeed;
+			// (BPM が少しずつ変わる区間の中なら、今の時刻の BPM)
+			const TempoRegion* region = cd.TempoRegionOf(last);
+			if (region != nullptr && region->Flows) { cd.NowBPM = region->At(drawTime_ - notes[(size_t)region->First].AbsTime).bpm; }
+		}
 	}
 	if constexpr (std::is_same_v<Note, TJANoteData>) {
 		// (太鼓さん大次郎の再現のゴーゴーは、命令を書いた時刻ではなく、過ぎた音符・小節線で決まる: DaijiroEnvironment の「ゴーゴー」)
@@ -828,30 +898,10 @@ void NoteTimeline::ComputeGradation(int slotIndex) {
 	slot.done = finished;
 	if (!started) { return; } // (始まる前は、譜面に書いてあるまま)
 
+	const double rate = finished ? 1 : elapsed / g.MotionTime;
 	for (size_t k = 0; k < g.Tracks.size(); ++k) {
 		const GradationTrack& track = g.Tracks[k];
-		const int segments = (int)track.values.size() - 1;
-		if (segments < 1) { continue; }
-		const double progress = elapsed / g.SegmentSec(track); // 何区間目か (小数部が区間内の進み)
-		int phase = 0;   // 今の区間
-		double rate = 0; // 区間の中の進み (動き方を掛けたもの)
-		if (finished || !(progress < segments)) { // NaN もここ
-			phase = segments - 1;
-			rate = 1;
-		}
-		else if (g.KeyTimes.size() == (size_t)segments + 1) {
-			// キーの時刻が決めてある (#GRADATION(Set, …) の 6 つ目)
-			double local = 0;
-			phase = GradationData::KeySegment(g.KeyTimes, elapsed / g.MotionTime, local);
-			rate = g.EaseOf(phase).Rate(local);
-		}
-		else {
-			phase = std::clamp((int)std::floor(progress), 0, segments - 1);
-			rate = g.EaseOf(phase).Rate(progress - phase);
-		}
-		const double from = track.values[(size_t)phase];
-		const double to = track.values[(size_t)phase + 1];
-		gradationValues_[(size_t)slot.firstValue + k] = track.Output(from + (to - from) * rate);
+		if (track.values.size() > 1) { gradationValues_[(size_t)slot.firstValue + k] = track.Output(g.ValueAt(track.values, rate)); }
 	}
 }
 

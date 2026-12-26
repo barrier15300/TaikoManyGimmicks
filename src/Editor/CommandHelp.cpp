@@ -15,6 +15,9 @@ constexpr CommandHelp kCommands[] = {
 	{ "#END", TrKey("#END()"), TrKey("#END"), TrKey("譜面の終わり"), true },
 	// 時間・拍子
 	{ "#BPMCHANGE", TrKey("#BPMCHANGE(bpm)"), TrKey("#BPMCHANGE bpm"), TrKey("BPM を変える"), false },
+	{ "#TEMPOSTART", TrKey("#TEMPOSTART(進み方, 曲線, BPM の並び[, キーの時刻])"), nullptr,
+		TrKey("ここから #TEMPOEND まで、BPM を少しずつ変える (例 In, Linear, 120~60)。拍に沿って変わり、音符の時刻もそれに合わせて決まる。進み方・曲線・キーの時刻の書き方は #GRADATION と同じ (キーの時刻は、区間の拍の長さを 1 とした割合)"), false },
+	{ "#TEMPOEND", TrKey("#TEMPOEND()"), nullptr, TrKey("BPM が少しずつ変わる区間の終わり (次の音符から、BPM は並びの最後の値のまま)"), true },
 	{ "#MEASURE", TrKey("#MEASURE(拍子)"), TrKey("#MEASURE 分子/分母"), TrKey("拍子を変える (4/4 なら 1、3/4 なら 0.75。0/1 で長さ 0 の小節)"), false },
 	{ "#DELAY", TrKey("#DELAY(秒)"), TrKey("#DELAY 秒"), TrKey("譜面の時刻を秒だけ進める (負の値で戻す)"), false },
 	{ "#HISPEED", TrKey("#HISPEED(倍率)"), TrKey("#HISPEED 倍率"), TrKey("#BMSCROLL・#HBSCROLL のときの流れる速さの倍率 (0 で止まる。負なら逆へ流れる)"), false },
@@ -40,6 +43,9 @@ constexpr CommandHelp kCommands[] = {
 	// 判定枠を動かす
 	{ "#JPOSSCROLL", TrKey("#JPOSSCROLL(秒, x)  /  #JPOSSCROLL(秒, x, y)"), TrKey("#JPOSSCROLL 秒 距離 向き (0 左・1 右)"),
 		TrKey("判定枠を、秒かけて動かす (どちらかの軸に Default と書くと、両方の軸が元の位置へ戻る)"), false },
+	{ "#JPOSSTART", TrKey("#JPOSSTART(進み方, 曲線, x の並び[, y の並び[, キーの時刻]])"), nullptr,
+		TrKey("ここから #JPOSEND まで、判定枠を動かす (例 InOut, Sine, 0~200)。x・y は、区間の始めの位置からの px (y は下が正) で、Default は元の位置。0 とだけ書いた軸は動かない。進み方・曲線・キーの時刻の書き方は #GRADATION と同じ (キーの時刻は、区間の時間を 1 とした割合)"), false },
+	{ "#JPOSEND", TrKey("#JPOSEND()"), nullptr, TrKey("判定枠を動かす区間の終わり (判定枠は、並びの最後の位置のまま)"), true },
 	// 譜面分岐
 	{ "#BRANCHSTART", TrKey("#BRANCHSTART(条件, 玄人, 達人)"), TrKey("#BRANCHSTART 条件,玄人,達人"),
 		TrKey("分岐の始まり。条件は p 精度 (%)・r 連打の数・s スコア。値以上でその段になる"), false },
@@ -66,6 +72,8 @@ constexpr CommandHelp kCommands[] = {
 	// 時間で値を変える・変数・関数・取り込み (.tmg)
 	{ "#GRADATION", TrKey("#GRADATION(Set, 進み方, 曲線, 始める秒数, 掛ける秒数[, キーの時刻])  /  (Start)  /  (End)"), TrKey("#GRADATION (旧 TMG の書き方)"),
 		TrKey("Set〜Start の間に書いた a~b~c の値の並びへ、Start〜End の間の音符の値を時間とともに変える。進み方・曲線は、値と値の間ごとに In~Out~In のようにも書ける (値の並びより 1 つ少ない数)。キーの時刻は、掛ける秒数を 1 とした割合の並び (例 0~0.25~1。値の並びと同じ数。省くと等しい間隔)"), false },
+	{ "#CURVE", TrKey("#CURVE(Define, 名前, x1, y1, x2, y2[, x, y, x1, y1, x2, y2]…)  /  (Undef, 名前)"), nullptr,
+		TrKey("変化の曲線を作る・消す。(0, 0) から (1, 1) までをベジェで結ぶ曲線の、間の点を並べる (x は進み、y は値の割合)。作った名前は、#GRADATION・#TEMPOSTART・#JPOSSTART の曲線に書ける"), false },
 	{ "#VARIABLE", TrKey("#VARIABLE(Define, 名前 in 型, 初めの値)  /  (Write, 名前, 式)  /  (Undef, 名前)"), nullptr,
 		TrKey("変数を作る・値を入れる・消す (型は int・double・bool。省くと double)"), false },
 	{ "#FUNCTION", TrKey("#FUNCTION(Define, 名前(引数 in 型, …) -> 型, 式)  /  (Undef, 名前)"), nullptr,

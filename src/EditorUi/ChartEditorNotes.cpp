@@ -5,6 +5,7 @@
 
 #if TMG_EDITOR
 #include "EditorUi/ChartEditorDraw.h"
+#include "Chart/TempoCurve.h"
 #include "Editor/EditorKeys.h"
 #include "Gui/TextEditor.h"
 #include "Util/Text.h"
@@ -114,6 +115,19 @@ public:
 	}
 	bool Free(const LaneSpan& span) const { return std::none_of(spans.begin(), spans.end(), [&](const LaneSpan& used) { return used.Overlaps(span); }); }
 };
+
+// BPM が少しずつ変わる区間 region (曲の時刻 start から seconds 秒) を、短い区間ごとの平均の BPM にして changes に足す
+void AddTempoRegion(std::vector<std::pair<double, double>>& changes, const TempoRegion& region, double start, double seconds) {
+	constexpr double kStepsPerBar = 16;
+	const int steps = std::clamp((int)std::ceil(region.Curve->Length() * kStepsPerBar), 8, 4096);
+	if (!(seconds > 0)) { return; }
+	double travel = 0;
+	for (int k = 0; k < steps; ++k) {
+		const double next = region.At(seconds * (k + 1) / steps).travel;
+		changes.emplace_back(start + seconds * k / steps, (next - travel) / (seconds / steps) * 240);
+		travel = next;
+	}
+}
 
 } // namespace
 
@@ -520,6 +534,19 @@ bool ChartEditor::PlaceCommandAt(double songTime, bool remove) {
 	const int kind = std::clamp(noteCommand_, 1, (int)std::size(kCommandChoices) - 1);
 	const CommandChoice& choice = kCommandChoices[(size_t)kind];
 	if (kind == 2) { position = 0; } // (拍子は小節の頭で変える)
+	if (kind == 1 && !remove) {
+		// (BPM が少しずつ変わる区間の中には、#BPMCHANGE を書けない)
+		const double time = snapped + cd.BlankTime;
+		const bool inside = std::ranges::any_of(cd.TempoRegions, [&](const TempoRegion& region) {
+			const TMGNoteData& first = cd.TMGNoteDatas[(size_t)region.First];
+			return first.Layer == measure->layer && (first.IsBranch == BranchType::Null || first.IsBranch == measure->branch) &&
+				time >= first.AbsTime - 1e-6 && time < cd.TMGNoteDatas[(size_t)region.Last()].AbsTime - 1e-6;
+		});
+		if (inside) {
+			SetStatus(lang.Tr("BPM が少しずつ変わる区間 (#TEMPOSTART〜#TEMPOEND) の中には、BPM の命令を置けません"), true);
+			return false;
+		}
+	}
 	// その位置に文字が無ければ、小節の文字を増やして作る (どの時刻も変わらない)
 	NoteEditing::MeasureChange change;
 	change.measure = measure;
@@ -933,7 +960,7 @@ void ChartEditor::UpdateNotesSnapshot() {
 		marker.text = Text::Trim(lines[(size_t)i]);
 		marker.label = ChartLineLabel(source, i);
 		marker.branch = barline >= 0 && barline < (int)branchOf.size() ? branchOf[(size_t)barline] : BranchType::Null;
-		marker.color = name == "#BPMCHANGE" ? Rgba(255, 120, 120) : name == "#MEASURE" ? Rgba(200, 160, 255)
+		marker.color = name == "#BPMCHANGE" || name.starts_with("#TEMPO") ? Rgba(255, 120, 120) : name == "#MEASURE" ? Rgba(200, 160, 255)
 			: name == "#SCROLL" ? Rgba(120, 220, 120) : Rgba(197, 134, 192);
 		snap_.markers.push_back(std::move(marker));
 	}
@@ -958,14 +985,21 @@ void ChartEditor::UpdateSnapshotTempo() {
 		for (const auto& note : notes) {
 			// 今の分岐の、BPM の変わるところ (BPM で流すのに使う。#LAYERSTART で重ねたノーツの BPM は、元の流れの速さではないので除く)
 			if (note.IsBranch != BranchType::Null && note.IsBranch != snap_.branch) { continue; }
-			if (note.BPM != bpm && !note.Overlay()) {
+			const TempoRegion* region = nullptr; // (BPM が少しずつ変わる区間の中)
+			if constexpr (std::is_same_v<Note, TMGNoteData>) { region = cd.TempoRegionOf((int)(&note - notes.data())); }
+			if (region != nullptr && !note.Overlay()) {
+				// (区間の始めで、区間の間の分をまとめて)
+				if (&note == &notes[(size_t)region->First]) { AddTempoRegion(snap_.bpm, *region, note.AbsTime - cd.BlankTime, notes[(size_t)region->Last()].AbsTime - note.AbsTime); }
+				bpm = std::numeric_limits<double>::quiet_NaN();
+			}
+			else if (note.BPM != bpm && !note.Overlay()) {
 				snap_.bpm.emplace_back(note.AbsTime - cd.BlankTime, note.BPM);
 				bpm = note.BPM;
 			}
 			if (previous != nullptr) {
 				const double gap = note.AbsTime - previous->AbsTime - previous->DelayTime;
 				beat += gap * std::abs(previous->BPM) / 60;
-				if (note.BPM != previous->BPM || std::abs(previous->DelayTime) > 1e-3 || gap < -1e-3) { ++segment; }
+				if (note.BPM != previous->BPM || std::abs(previous->DelayTime) > 1e-3 || gap < -1e-3 || region != nullptr) { ++segment; } // (BPM が変わり続ける間は、1 つずつ)
 			}
 			previous = &note;
 			const bool hit = (note.Type >= '1' && note.Type <= '4') || note.Type == 'A' || note.Type == 'B';

@@ -1,5 +1,7 @@
 ﻿#pragma once
 #include "Platform.h"
+#include "Chart/KeyMotion.h"
+#include "Chart/TempoCurve.h"
 #include "Util/MathEx.h"
 #include <span>
 
@@ -125,15 +127,6 @@ public:
 	double Volume = 100; // 効果音の音量 (百分率。ヘッダーの SEVOL: と同じ)
 };
 
-// #GRADATION の値と値の間の動き方
-class GradationEase {
-public:
-	EaseMode mode = EaseMode::In;
-	EaseCurve curve = EaseCurve::Linear;
-	double Rate(double x) const { return Easing::Rate(x, mode, curve); }
-	bool operator==(const GradationEase&) const = default;
-};
-
 // #GRADATION で変える値 1 つ (GradationData::Tracks)
 class GradationTrack {
 public:
@@ -154,19 +147,12 @@ public:
 // #GRADATION 1 つ (ChartData::Gradations。命令のあった音符が TMGNoteData::GradationIndex で指す。同じ内容なら、同じ 1 つを指す)。
 // 音符の中には置かない (ほとんどの音符が持つ譜面もあるが、持たない音符まで大きくしないように)。
 // 値は変えるものの分だけ持つ (16 種類のうち、1 つの #GRADATION が変えるのはふつう 1〜3 種類なので、全種類の置き場は持たない。
-// 区間ごとの秒数 (SegmentSec) と、演奏中の今の区間は持たずに、そのつど求める)
-class GradationData {
+// 演奏中の今の区間は持たずに、そのつど求める)。値の並びの動き方 (KeyMotion) は、掛ける秒数 MotionTime を全体とする
+class GradationData : public KeyMotion {
 public:
 	GradationType Flag = GradationType::Null;
-	GradationEase Ease;
-	std::vector<GradationEase> Eases; // 区間 (値と値の間) ごとの動き方 (値の数 - 1 個。空なら、どの区間も Ease)
-	const GradationEase& EaseOf(int segment) const { return Eases.empty() ? Ease : Eases[(size_t)std::clamp(segment, 0, (int)Eases.size() - 1)]; }
-	// 値の並びの数が決まっていれば、その数 (決まっていなければ 0)
-	size_t KeyCount() const { return Eases.empty() ? KeyTimes.size() : Eases.size() + 1; }
 	double OffsetSec = 0;
 	double MotionTime = 0;
-	// 値 (キー) の時刻 (掛ける秒数を 1 とした割合。始めが 0、終わりが 1)。空なら等しい間隔。値の数が同じ命令にだけ効く
-	std::vector<double> KeyTimes;
 	// 変える値ごとの並び (GradationParamType の順。変えない値は持たない)
 	std::vector<GradationTrack> Tracks;
 
@@ -190,19 +176,78 @@ public:
 		track.param = param;
 		return *Tracks.insert(it, std::move(track));
 	}
-	// 値と値の間 1 区間に掛ける秒数 (値が n 個 (2 つ以上) なら、変化の時間 MotionTime の n - 1 等分)
-	double SegmentSec(const GradationTrack& track) const { return MotionTime / (double)(track.values.size() - 1); }
 	bool operator==(const GradationData&) const = default;
+};
 
-	// キーの時刻 times の、進み x (0〜1) がどの区間 (0 から) の中か。local: その区間の中の進み (0〜1)
-	static int KeySegment(const std::vector<double>& times, double x, double& local) {
-		const int segments = (int)times.size() - 1;
-		int k = 0;
-		while (k < segments - 1 && x >= times[(size_t)k + 1]) { ++k; }
-		const double span = times[(size_t)k + 1] - times[(size_t)k];
-		local = span > 0 ? std::clamp((x - times[(size_t)k]) / span, 0.0, 1.0) : 1.0;
-		return k;
+// #TEMPOSTART〜#TEMPOEND 1 つ (ChartData::TempoRegions): BPM が少しずつ変わる区間。
+// 音符の時刻と BPM (その音符の所の BPM) は、読み込みのときに決めてある。これは、#BMSCROLL・#HBSCROLL の流れと、今の BPM を求めるのに使う。
+// 道のりは、流れた長さ (秒 × BPM ÷ 240。4/4 の 1 小節を 1 とする)。止まっている間 (#DELAY) も、そこの BPM で流れる
+class TempoRegion {
+public:
+	int First = 0;                 // 区間の始めの音符 (TMGNoteDatas の添字)
+	std::vector<double> Travels;   // First から続く音符ごとの、区間の始めからの道のり。最後のものは、区間の後の最初の音符 (Last)
+	int Last() const { return First + (int)Travels.size() - 1; }
+	class Pause {
+	public:
+		double position = 0; // 区間の中の位置 (TempoCurve)
+		double seconds = 0;  // 時刻を進める秒数 (負なら戻す)
+	};
+	std::vector<Pause> Pauses;     // 区間の中の #DELAY (書かれた順)
+	std::shared_ptr<const TempoCurve> Curve; // (読み終えた譜面では、必ずある)
+	bool Flows = true;             // 流れる速さも変わるか (設定 ConstantBPM で速さを固定していれば false)
+
+	bool Contains(int note) const { return note >= First && note < Last(); }
+	double TravelOf(int note) const { return Travels[(size_t)(note - First)]; }
+	// 区間の始めから elapsed 秒の所の、道のりと BPM
+	class Point {
+	public:
+		double travel = 0;
+		double bpm = 0;
+	};
+	Point At(double elapsed) const {
+		double paused = 0; // 止まっている間の道のり
+		for (const Pause& pause : Pauses) {
+			const double begin = Curve->SecondsTo(pause.position);
+			if (elapsed < begin) { break; }
+			const double bpm = Curve->BpmAt(pause.position);
+			if (elapsed < begin + pause.seconds) { return { pause.position + paused + (elapsed - begin) * bpm / 240, bpm }; }
+			elapsed -= pause.seconds;
+			paused += pause.seconds * bpm / 240;
+		}
+		const double position = Curve->PositionAt(elapsed);
+		return { position + paused, Curve->BpmAt(position) };
 	}
+};
+
+// #JPOSSTART〜#JPOSEND 1 つ (ChartData::JposRegions): 判定枠の動き。始めの音符の時刻から終わりの音符の時刻まで、キーの並びをたどる。
+// 終わった後は、最後のキーの位置のまま
+class JposRegion {
+public:
+	// 判定枠の位置 1 つ: 区間が始まったときの位置からの px (譜面の値)。home なら、元の位置 (何も動かしていないときの位置)
+	class Key {
+	public:
+		double px = 0;
+		bool home = false;
+		bool operator==(const Key&) const = default;
+	};
+	int First = 0; // 始めと終わりの音符 (TMGNoteDatas の添字。同じなら、その時刻に跳ぶ)
+	int Last = 0;
+	KeyMotion Motion;
+	std::vector<Key> X;
+	std::vector<Key> Y;
+	// 進み rate (0〜1) での、区間が始まったときの位置からの移動量。from: 区間が始まったときの、元の位置からの移動量
+	double OffsetOf(const std::vector<Key>& keys, double from, double rate) const {
+		return Motion.ValueAt(keys.size(), rate, [&](size_t k) { return keys[k].home ? -from : keys[k].px; });
+	}
+};
+
+// 読んだ #JPOSSCROLL 1 つの場所 (.tmg。動きそのものは、音符の JPOSFlag などにある)
+class JposScrollSource {
+public:
+	int Note = -1;   // 付いた音符 (TMGNoteDatas の添字。同じ音符の前に、後でもう 1 つ書いてあって効かなければ -1)
+	int File = 0;    // 行のあるファイル (ChartContent::SourceFiles の番号)
+	int Include = 0; // その取り込んだ所 (ChartContent::Includes の番号)
+	int Line = 0;    // 行 (そのファイルの 0 から)
 };
 
 // 太鼓さん次郎の BM/HB スクロールで、正の #DELAY が作る表示上の停止。

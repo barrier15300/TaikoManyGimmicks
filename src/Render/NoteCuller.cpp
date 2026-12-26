@@ -46,7 +46,14 @@ void NoteCuller::BucketSet::Collect(double nowTime, double distance, std::vector
 // ------------------------------------------------------------
 
 // イージングの値の範囲 (Back・Elastic などは 0..1 からはみ出す)。細かく調べたうえで余裕を持たせる
-std::pair<double, double> NoteCuller::EaseRange(EaseMode mode, EaseCurve curve) {
+std::pair<double, double> NoteCuller::EaseRange(const GradationEase& ease) {
+	if (ease.custom) {
+		// (#CURVE の曲線: 曲げる点の範囲。Out の向きなら上下が逆になるので、両方を入れる。InOut・OutIn は、どちらも半分に縮めたもの)
+		const auto [lo, hi] = ease.custom->Range();
+		return { (std::min)(lo, 1 - hi) - 0.01, (std::max)(hi, 1 - lo) + 0.01 };
+	}
+	const EaseMode mode = ease.mode;
+	const EaseCurve curve = ease.curve;
 	const int m = (int)mode;
 	const int c = (int)curve;
 	if (m < 0 || m >= 4 || c < 0 || c >= 16) { return ComputeEaseRange(mode, curve); }
@@ -148,9 +155,9 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 		for (int start : index.GradationNotes()) {
 			gradationRangeFirst.push_back((int)gradationRanges.size());
 			const GradationData& g = *chart.GradationOf(notes[start]); // (GradationNotes は #GRADATION(Start) の音符だけ)
-			auto [rateLo, rateHi] = EaseRange(g.EaseOf(0).mode, g.EaseOf(0).curve);
+			auto [rateLo, rateHi] = EaseRange(g.EaseOf(0));
 			for (const GradationEase& ease : g.Eases) {
-				const auto [lo, hi] = EaseRange(ease.mode, ease.curve);
+				const auto [lo, hi] = EaseRange(ease);
 				rateLo = (std::min)(rateLo, lo);
 				rateHi = (std::max)(rateHi, hi);
 			}

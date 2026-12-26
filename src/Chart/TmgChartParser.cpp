@@ -10,7 +10,7 @@
 namespace tmg {
 
 TmgChartParser::TmgChartParser(const ChartReadOptions& options, ChartData& chart, unsigned int seed, const Localization& lang)
-	: lang_(lang), options_(options), chart_(chart), random_(seed) {
+	: lang_(lang), options_(options), chart_(chart), seed_(seed), random_(seed) {
 	// 時間・スクロール
 	commands_.Add("#BMSCROLL", &TmgChartParser::BmScroll);
 	commands_.Add("#HBSCROLL", &TmgChartParser::HbScroll);
@@ -21,6 +21,9 @@ TmgChartParser::TmgChartParser(const ChartReadOptions& options, ChartData& chart
 	commands_.Add("#MEASURE", &TmgChartParser::Measure);
 	commands_.Add("#DELAY", &TmgChartParser::Delay);
 	commands_.Add("#HISPEED", &TmgChartParser::HiSpeed);
+	commands_.Add("#CURVE", &TmgChartParser::Curve);
+	commands_.Add("#TEMPOSTART", &TmgChartParser::TempoStart);
+	commands_.Add("#TEMPOEND", &TmgChartParser::TempoEnd);
 	// 譜面分岐
 	commands_.Add("#SECTION", &TmgChartParser::Section);
 	commands_.Add("#LEVELHOLD", &TmgChartParser::LevelHold);
@@ -36,6 +39,8 @@ TmgChartParser::TmgChartParser(const ChartReadOptions& options, ChartData& chart
 	commands_.Add("#GOGOEND", &TmgChartParser::GogoEnd);
 	commands_.Add("#SUDDEN", &TmgChartParser::Sudden);
 	commands_.Add("#JPOSSCROLL", &TmgChartParser::JposScroll);
+	commands_.Add("#JPOSSTART", &TmgChartParser::JposStart);
+	commands_.Add("#JPOSEND", &TmgChartParser::JposEnd);
 	commands_.Add("#LYRIC", &TmgChartParser::Lyric);
 	commands_.Add("#DUMMYSTART", &TmgChartParser::DummyStart);
 	commands_.Add("#DUMMYEND", &TmgChartParser::DummyEnd);
@@ -123,6 +128,7 @@ bool IsHeaderLine(std::string_view line, std::string_view& name) {
 constexpr size_t kMaxIncludeDepth = 16;             // #INCLUDE の入れ子の深さ
 constexpr long long kMaxIncludes = 1'000'000;       // #INCLUDE で取り込む回数 (全部で。#LOOP でくり返した分も)
 constexpr size_t kMaxLayerDepth = 64;               // #LAYERSTART の入れ子の深さ
+constexpr int kMaxTempoReads = 5;                   // #TEMPOSTART の区間の長さが決まるまで、読み直す回数
 
 // 命令を書ける場所が違うときの例外 (引数の書き方ではないので、FormulaError と分けて知らせる)
 class PlacementError : public std::logic_error {
@@ -132,6 +138,28 @@ public:
 } // namespace
 
 ChartResult<void> TmgChartParser::Parse(ChartSource& source, const ChartInfo& info, const CourseInfo& course) {
+	const ChartContent before = chart_;
+	std::vector<double> lengths;
+	for (int read = 1;; ++read) {
+		TmgChartParser reader(options_, chart_, seed_, lang_);
+		reader.progress_ = progress_;
+		reader.notices_ = notices_;
+		reader.tempoLengths_ = lengths;
+		const ChartResult<void> result = reader.ReadCourse(source, info, course);
+		if (!result || reader.TempoSettled()) { return result; }
+		if (read == kMaxTempoReads) { // (#IF・#LOOP の数が、区間の中の NowValue.BPM で変わるなど)
+			size_t k = 0;
+			while (k + 1 < reader.tempoMeasured_.size() && k < lengths.size() && reader.tempoMeasured_[k].length == lengths[k]) { ++k; }
+			const Position at = reader.tempoMeasured_.empty() ? Position() : reader.tempoMeasured_[k].start;
+			return source.DiagnoseAt(ChartError::ParseError, at.file, at.line).Message(TrKey("#TEMPOSTART の区間の長さが決まりません (読み直すたびに変わります。区間の中の #IF・#LOOP に、NowValue.BPM を使っていませんか)"));
+		}
+		lengths.clear();
+		for (const TempoLength& measured : reader.tempoMeasured_) { lengths.push_back(measured.length); }
+		static_cast<ChartContent&>(chart_) = before;
+	}
+}
+
+ChartResult<void> TmgChartParser::ReadCourse(ChartSource& source, const ChartInfo& info, const CourseInfo& course) {
 	current_ = NewNote();
 	pending_ = PendingEvents();
 	chart_.TMGNoteDatas.push_back(NewNote()); // 先頭の番兵 (曲頭までの時間を持つ)
@@ -238,6 +266,10 @@ ChartResult<void> TmgChartParser::Parse(ChartSource& source, const ChartInfo& in
 		const Position& open = layers_.back().open;
 		return source.DiagnoseAt(ChartError::ParseError, open.file, open.line).Message(TrKey("#LAYERSTART に対応する #LAYEREND がありません"));
 	}
+	// 閉じていない #TEMPOSTART・#JPOSSTART
+	if (tempo_) { return source.DiagnoseAt(ChartError::ParseError, tempo_->start.file, tempo_->start.line).Message(TrKey("#TEMPOSTART に対応する #TEMPOEND がありません")); }
+	if (jpos_) { return source.DiagnoseAt(ChartError::ParseError, jpos_->start.file, jpos_->start.line).Message(TrKey("#JPOSSTART に対応する #JPOSEND がありません")); }
+	if (!TempoSettled()) { return {}; } // (区間の長さを測っただけ。Parse が読み直す)
 	// 読んだファイル (IncludeSite::File の番号。譜面エディターが、ファイルの行と対応させる: Editor/ChartSourceMap)
 	chart_.SourceFiles.clear();
 	for (int f = 0; f < source.FileCount(); ++f) { chart_.SourceFiles.push_back(source.FilePath(f)); }
@@ -245,7 +277,7 @@ ChartResult<void> TmgChartParser::Parse(ChartSource& source, const ChartInfo& in
 		progress_->ReportParse(totalLines, totalLines, (long long)chart_.TMGNoteDatas.size());
 		progress_->Begin(LoadProgress::Stage::Finishing);
 	}
-	Finish();
+	if (std::optional<ChartDiagnosis> error = Finish()) { return *error; }
 	chart_.ResetStates();
 	source_ = nullptr;
 	return {};
@@ -584,12 +616,78 @@ void TmgChartParser::SetGradationParam(GradationParamType param, const std::stri
 	CheckKeyCount(gradation, values.size());
 }
 
-void TmgChartParser::CheckKeyCount(const GradationData& gradation, size_t count) const {
+void TmgChartParser::CheckKeyCount(const KeyMotion& motion, size_t count, std::string_view command) const {
 	// (値が 1 つなら変わらないので、数えない)
-	const size_t wanted = gradation.KeyCount();
+	const size_t wanted = motion.KeyCount();
 	if (wanted == 0 || count < 2 || count == wanted) { return; }
-	if (!gradation.Eases.empty()) { throw FormulaError(lang_.Format("値の数 ({0}) が、#GRADATION(Set, …) の進み方・曲線の数 ({1}) より 1 つ多くありません ({2} 個にしてください)", (int)count, (int)gradation.Eases.size(), (int)wanted)); }
-	throw FormulaError(lang_.Format("値の数 ({0}) が、#GRADATION(Set, …) のキーの時刻の数 ({1}) と違います", (int)count, (int)gradation.KeyTimes.size()));
+	if (!motion.Eases.empty()) { throw FormulaError(lang_.Format("値の数 ({0}) が、{1} の進み方・曲線の数 ({2}) より 1 つ多くありません ({3} 個にしてください)", (int)count, command, (int)motion.Eases.size(), (int)wanted)); }
+	throw FormulaError(lang_.Format("値の数 ({0}) が、{1} のキーの時刻の数 ({2}) と違います", (int)count, command, (int)motion.KeyTimes.size()));
+}
+
+std::shared_ptr<const BezierCurve> TmgChartParser::FindCurve(std::string_view name) const {
+	const auto found = std::ranges::find(chart_.Curves, name, [](const auto& curve) -> std::string_view { return curve->Name(); });
+	return found != chart_.Curves.end() ? *found : nullptr;
+}
+
+KeyMotion TmgChartParser::ReadKeyMotion(std::string_view command, const std::string& modeText, const std::string& curveText, const std::string* times) {
+	// names の名前か番号 (無ければ -1)
+	const auto indexIn = [](std::span<const char* const> names, const std::string& name) {
+		for (int i = 0; i < (int)names.size(); ++i) {
+			if (name == names[(size_t)i] || name == std::to_string(i)) { return i; }
+		}
+		return -1;
+	};
+	const auto unknown = [&](const std::string& name, const char* used, bool list) {
+		if (command != kGradationSet || list) { throw FormulaError(lang_.Format("{0} の進み方・曲線に「{1}」はありません", command, name)); }
+		// (今までも黙ってこう読んでいた。遊ぶときは止めず、譜面エディターにだけ出す)
+		if (notices_ == nullptr || source_ == nullptr) { return; }
+		notices_->Add(source_->DiagnoseAt(ChartError::ParseError, position_.file, position_.line).Message(TrKey("{0} の進み方・曲線に「{1}」はないので、{2} にしました"), { std::string(command), name, used }));
+	};
+	std::vector<EaseMode> modes;
+	const std::vector<std::string> modeParts = Text::Split(modeText, '~');
+	for (const std::string& part : modeParts) {
+		const std::string name = Text::Trim(part);
+		const int index = indexIn(Easing::ModeNames, name);
+		if (index < 0) { unknown(name, Easing::ModeNames[0], modeParts.size() > 1); }
+		modes.push_back((EaseMode)(std::max)(index, 0));
+	}
+	std::vector<GradationEase> curves; // (曲線だけ)
+	const std::vector<std::string> curveParts = Text::Split(curveText, '~');
+	for (const std::string& part : curveParts) {
+		const std::string name = Text::Trim(part);
+		const int index = indexIn(Easing::CurveNames, name);
+		GradationEase ease;
+		ease.curve = (EaseCurve)(std::max)(index, 0);
+		if (index < 0) {
+			ease.custom = FindCurve(name);
+			if (!ease.custom) { unknown(name, Easing::CurveNames[0], curveParts.size() > 1); }
+		}
+		curves.push_back(std::move(ease));
+	}
+	// 1 つずつなら、どの区間も同じ。並び (In~Out~In) なら、値と値の間の区間ごと (片方だけ並びなら、もう片方はどの区間も同じ)
+	if (modes.size() > 1 && curves.size() > 1 && modes.size() != curves.size()) {
+		throw FormulaError(lang_.Format("{0} の進み方の数 ({1}) と曲線の数 ({2}) が違います", command, (int)modes.size(), (int)curves.size()));
+	}
+	const size_t segments = (std::max)(modes.size(), curves.size());
+	const auto easeAt = [&](size_t k) {
+		GradationEase ease = k < curves.size() ? curves[k] : curves.empty() ? GradationEase() : curves.back();
+		ease.mode = k < modes.size() ? modes[k] : modes.empty() ? EaseMode::In : modes.back();
+		return ease;
+	};
+	KeyMotion motion;
+	motion.Ease = easeAt(0);
+	for (size_t k = 0; segments > 1 && k < segments; ++k) { motion.Eases.push_back(easeAt(k)); }
+	// キーの時刻 (省くと等しい間隔): 全体を 1 とした割合の並び a~b~c (0 から 1 まで、大きくなる順)
+	if (times != nullptr) {
+		motion.KeyTimes = GradationValues(*times);
+		if (motion.KeyTimes.size() < 2 || motion.KeyTimes.front() != 0 || motion.KeyTimes.back() != 1 || !std::ranges::is_sorted(motion.KeyTimes)) {
+			throw FormulaError(lang_.Format("{0} のキーの時刻は、0 から 1 までを大きくなる順に並べてください (例 0~0.25~1)", command));
+		}
+		if (segments > 1 && motion.KeyTimes.size() != segments + 1) {
+			throw FormulaError(lang_.Format("{0} のキーの時刻の数 ({1}) が、進み方・曲線の数 ({2}) より 1 つ多くありません ({3} 個にしてください)", command, (int)motion.KeyTimes.size(), (int)segments, (int)segments + 1));
+		}
+	}
+	return motion;
 }
 
 void TmgChartParser::Assign(GradationParamType param, const std::string& text, double scale) {
@@ -665,9 +763,13 @@ void TmgChartParser::ApplyScrollSettings() {
 	}
 }
 
-void TmgChartParser::Finish() {
-	// 最後の音符の後 (#END() の前) に書いた #CHANGESEVOL・#FORCEEND は、譜面の終わり (最後の小節の後) に置く空白の音符に付ける
-	if (pending_.seVolume || pending_.forceEnd) { PlaceBlank('0'); }
+std::optional<ChartDiagnosis> TmgChartParser::Finish() {
+	// 最後の音符の後 (#END() の前) に書いた #CHANGESEVOL・#FORCEEND・区間の終わりは、譜面の終わり (最後の小節の後) に置く空白の音符に付ける
+	if (pending_.seVolume || pending_.forceEnd || RegionsWaiting()) { PlaceBlank('0'); }
+	if (std::optional<ChartDiagnosis> error = CheckJposOverlap()) { return error; }
+	if (options_.ConstantBPM != 0) {
+		for (TempoRegion& region : chart_.TempoRegions) { region.Flows = false; }
+	}
 	ApplyScrollSettings();
 	// (音量は「過ぎたもののうち、並びでいちばん後ろのもの」が効くので、重ねた譜面では時刻の順に並べる。ChartData::SeVolumeAt)
 	if (layered_) {
@@ -680,6 +782,7 @@ void TmgChartParser::Finish() {
 
 	chart_.SetFirstTempo();
 	ChartParseCommon::ApplyScoring(chart_, noteCount_, branchstartfindflag_);
+	return std::nullopt;
 }
 
 namespace {
@@ -955,6 +1058,7 @@ void TmgChartParser::Function(const std::string& line) {
 }
 
 void TmgChartParser::BpmChange(const std::string& line) {
+	CheckOutsideTempo();
 	const auto args = ChartSyntax::Arguments(line);
 	if (args.size() == 1) {
 		current_.BPM = Evaluate(args[0]);
@@ -966,15 +1070,24 @@ void TmgChartParser::Measure(const std::string& line) {
 	const auto args = ChartSyntax::Arguments(line);
 	if (args.size() == 1) {
 		current_.Beat = Evaluate(args[0]);
+		if (tempo_) { CheckTempoBeat(); }
 	}
 }
 
 void TmgChartParser::Delay(const std::string& line) {
 	const auto args = ChartSyntax::Arguments(line);
-	if (args.size() == 1) {
-		current_.AbsTime += Evaluate(args[0]);
-		LastNote().DelayTime += Evaluate(args[0]);
-	}
+	if (args.size() != 1) { return; }
+	const double seconds = Evaluate(args[0]);
+	current_.AbsTime += seconds;
+	LastNote().DelayTime += seconds;
+	// BPM が少しずつ変わる区間の中 (区間の終わりの音符の前まで) なら、そこで止まる
+	// (区間の最初の音符の前なら、前の音符の BPM で流れる: #BPMCHANGE の後の #DELAY と同じ)
+	OpenTempo* tempo = tempoEnding_ ? &*tempoEnding_ : tempo_ ? &*tempo_ : nullptr;
+	if (tempo == nullptr || seconds == 0) { return; }
+	TempoRegion& region = chart_.TempoRegions[(size_t)tempo->region];
+	if (region.Travels.empty()) { return; }
+	region.Pauses.push_back({ tempo->position, seconds });
+	tempo->paused += seconds * tempo->Bpm() / 240;
 }
 
 void TmgChartParser::HiSpeed(const std::string& line) {
@@ -983,6 +1096,98 @@ void TmgChartParser::HiSpeed(const std::string& line) {
 	if (args.size() == 1) {
 		current_.HiSpeed = Evaluate(args[0]); // (0 なら止まる。位置は速さで割らずに求めるので、0 でもそのまま使える。PlayField::NoteOffsets)
 	}
+}
+
+void TmgChartParser::CheckCurveName(const std::string& name, const Localization& lang) {
+	FormulaScope::CheckName(name, lang);
+	if (std::ranges::any_of(Easing::CurveNames, [&](const char* known) { return Text::EqualsIgnoreCase(name, known); })) {
+		throw FormulaError(lang.Format("名前「{0}」は、初めからある曲線の名前なので使えません", name));
+	}
+}
+
+void TmgChartParser::Curve(const std::string& line) {
+	const auto args = ChartSyntax::Arguments(line);
+	const int operation = args.size() < 2 ? -1 : Operation(args[0], { { "Undef", 0 }, { "Define", 1 } });
+	if (operation < 0) { throw FormulaError(lang_.Tr("#CURVE は (Define, 名前, x1, y1, x2, y2, …) か (Undef, 名前) と書いてください")); }
+	const std::string name = Text::Trim(args[1]);
+	if (operation == 0) {
+		if (std::erase_if(chart_.Curves, [&](const auto& curve) { return curve->Name() == name; }) == 0) { throw FormulaError(lang_.Format("曲線「{0}」は作られていません", name)); }
+		return;
+	}
+	CheckCurveName(name, lang_);
+	std::vector<double> values;
+	for (size_t i = 2; i < args.size(); ++i) { values.push_back(Evaluate(Text::Trim(args[i]))); }
+	std::vector<BezierCurve::Point> points;
+	for (size_t i = 0; i + 1 < values.size(); i += 2) { points.push_back({ values[i], values[i + 1] }); }
+	switch (values.size() % 2 != 0 ? BezierCurve::Problem::Count : BezierCurve::Check(points)) {
+	case BezierCurve::Problem::None: break;
+	case BezierCurve::Problem::Count:
+		throw FormulaError(lang_.Format("#CURVE の点の数が合いません (数は {0} 個。4 個か、区間を足すごとに 6 個ずつ増やしてください: x1, y1, x2, y2[, x, y, x1, y1, x2, y2]…)", (int)values.size()));
+	case BezierCurve::Problem::NotFinite: throw FormulaError(lang_.Tr("#CURVE の点に、数にならない値があります"));
+	case BezierCurve::Problem::Order: throw FormulaError(lang_.Tr("#CURVE の x は 0〜1 で、通る点は左から順に、曲げる点は両側の通る点の間に置いてください"));
+	}
+	auto curve = std::make_shared<const BezierCurve>(name, points);
+	if (const auto known = FindCurve(name)) {
+		// (同じ形なら、何もしない: 曲線をまとめたファイルを、何度取り込んでもよいように)
+		if (std::ranges::equal(known->Points(), curve->Points())) { return; }
+		throw FormulaError(lang_.Format("「{0}」という名前の曲線がもうあります (作り直すには、先に #CURVE(Undef, {0}))", name));
+	}
+	chart_.Curves.push_back(std::move(curve));
+}
+
+// ------------------------------------------------------------
+// 命令: BPM が少しずつ変わる区間
+// ------------------------------------------------------------
+
+void TmgChartParser::CheckOutsideTempo() const {
+	if (tempo_) { throw PlacementError(lang_.Tr("#TEMPOSTART〜#TEMPOEND の間には書けません")); }
+}
+
+void TmgChartParser::CheckTempoBeat() const {
+	if (current_.Beat < 0) { throw PlacementError(lang_.Tr("#TEMPOSTART〜#TEMPOEND の間では、拍子を負にできません")); }
+}
+
+void TmgChartParser::TempoStart(const std::string& line) {
+	constexpr std::string_view command = "#TEMPOSTART";
+	if (tempo_) { throw PlacementError(lang_.Tr("前の #TEMPOSTART が、#TEMPOEND で閉じていません")); }
+	const auto args = ChartSyntax::Arguments(line);
+	if (args.size() < 3 || args.size() > 4) { throw FormulaError(lang_.Tr("#TEMPOSTART は (進み方, 曲線, BPM の並び[, キーの時刻]) と書いてください (例 In, Linear, 120~60)")); }
+	KeyMotion motion = ReadKeyMotion(command, args[0], args[1], args.size() > 3 ? &args[3] : nullptr);
+	std::vector<double> values = GradationValues(args[2]);
+	if (values.size() < 2) { throw FormulaError(lang_.Tr("#TEMPOSTART の BPM は、120~60 のように 2 つ以上並べてください")); }
+	CheckKeyCount(motion, values.size(), command);
+	const auto unusable = [this] { return FormulaError(lang_.Tr("#TEMPOSTART の BPM は、区間の間ずっと 0 より大きくなるようにしてください (曲線の行き過ぎにも気を付けてください)")); };
+	if (!std::ranges::all_of(values, [](double bpm) { return bpm > 0 && std::isfinite(bpm); })) { throw unusable(); }
+	CheckTempoBeat();
+
+	OpenTempo open;
+	open.region = (int)chart_.TempoRegions.size();
+	open.start = position_;
+	if (const size_t index = tempoMeasured_.size(); index < tempoLengths_.size()) {
+		// (#LOOP などで同じ区間がくり返すときは、前に作ったものを使う)
+		constexpr size_t kRecent = 16;
+		for (size_t back = 1; back <= (std::min)(kRecent, chart_.TempoRegions.size()) && !open.curve; ++back) {
+			const auto& recent = chart_.TempoRegions[chart_.TempoRegions.size() - back].Curve;
+			if (recent && recent->Same(motion, values, tempoLengths_[index])) { open.curve = recent; }
+		}
+		if (!open.curve) { open.curve = std::make_shared<const TempoCurve>(std::move(motion), values, tempoLengths_[index]); }
+		if (!open.curve->Usable()) { throw unusable(); }
+	}
+	open.values = std::move(values);
+	TempoRegion& region = chart_.TempoRegions.emplace_back();
+	region.Curve = open.curve;
+	tempo_ = std::move(open);
+	current_.BPM = tempo_->Bpm();
+	current_.BpmChangeFlag = true; // (次の音符が、区間の始め)
+}
+
+void TmgChartParser::TempoEnd(const std::string&) {
+	if (!tempo_) { throw PlacementError(lang_.Tr("前に、対応する #TEMPOSTART がありません")); }
+	if (!(tempo_->position > 0)) { throw PlacementError(lang_.Tr("#TEMPOSTART との間に、長さのある小節がありません")); }
+	tempoMeasured_.push_back({ tempo_->start, tempo_->position });
+	current_.BPM = tempo_->values.back();
+	current_.BpmChangeFlag = true; // (次の音符が、区間の終わり)
+	tempoEnding_ = std::exchange(tempo_, std::nullopt);
 }
 
 // ------------------------------------------------------------
@@ -998,6 +1203,7 @@ void TmgChartParser::LevelHold(const std::string&) {
 }
 
 void TmgChartParser::BranchStart(const std::string& line) {
+	CheckOutsideTempo();
 	CheckBranchLayer();
 	if (nowbranchstartflag_ && branchcount_ > 0) { LeaveBranch(); } // (#BRANCHEND() を書かずに、次の分岐を始めた)
 	const auto args = ChartSyntax::Arguments(line);
@@ -1035,6 +1241,7 @@ void TmgChartParser::BranchMaster(const std::string&) {
 
 void TmgChartParser::BranchEnd(const std::string&) {
 	if (!nowbranchstartflag_) { return; }
+	CheckOutsideTempo();
 	CheckBranchLayer();
 	if (branchcount_ == 0) { current_.BranchStart = true; }
 	else { LeaveBranch(); }
@@ -1045,12 +1252,13 @@ void TmgChartParser::BranchEnd(const std::string&) {
 
 // #N() / #E() / #M() : 分岐開始時点の状態に戻してから、その分岐のノーツを読み始める
 void TmgChartParser::EnterBranch(BranchType branch) {
+	CheckOutsideTempo();
 	CheckBranchLayer();
 	const bool first = branchcount_ == 0;
 	if (first) {
-		// (次の音符を待っている #GRADATION・#NOTESPAWN は、どの段の音符にも付けられるように、分岐の外に置いておく)
+		// (次の音符を待っている #GRADATION・#NOTESPAWN・区間の始めと終わりは、どの段の音符にも付けられるように、分岐の外に置いておく)
 		const GradationType waiting = pending_.gradation.Flag;
-		if (!pending_.spawns.empty() || waiting == GradationType::Start || waiting == GradationType::End) { PlaceWaitingEvents(); }
+		if (!pending_.spawns.empty() || waiting == GradationType::Start || waiting == GradationType::End || RegionsWaiting()) { PlaceWaitingEvents(); }
 		branchBase_.note = current_;
 		branchBase_.pending = pending_;
 		branchBase_.barlineOff = nowbarlineoffflag_;
@@ -1141,6 +1349,8 @@ void TmgChartParser::Sudden(const std::string& line) {
 
 void TmgChartParser::JposScroll(const std::string& line) {
 	current_.JPOSFlag = 2;
+	pending_.jposScroll = (int)chart_.JposScrolls.size();
+	chart_.JposScrolls.push_back({ -1, position_.file, position_.include, position_.line });
 	const auto args = ChartSyntax::Arguments(line);
 	if (args.size() == 2 || args.size() == 3) {
 		current_.JPOSDefaultPosFlag = false; // (同じ音符に 2 つ書けば、後のもの)
@@ -1153,6 +1363,121 @@ void TmgChartParser::JposScroll(const std::string& line) {
 		if (args[2] == "Default") { current_.JPOSDefaultPosFlag = true; }
 		else { current_.JPOSMotionPx_y = Evaluate(args[2]); }
 	}
+}
+
+// 判定枠の位置の並び "a~b~c" (1 つだけなら 0~a)。Default は元の位置。動かさない (0 だけ) なら空
+std::vector<JposRegion::Key> TmgChartParser::JposKeys(const std::string& text) {
+	std::vector<JposRegion::Key> keys;
+	for (const std::string& part : Text::Split(text, '~')) {
+		const std::string value = Text::Trim(part);
+		if (value == "Default") { keys.push_back({ 0, true }); }
+		else { keys.push_back({ Evaluate(value), false }); }
+	}
+	if (keys.size() == 1) {
+		if (keys.front() == JposRegion::Key()) { return {}; }
+		keys.insert(keys.begin(), JposRegion::Key());
+	}
+	return keys;
+}
+
+void TmgChartParser::JposStart(const std::string& line) {
+	constexpr std::string_view command = "#JPOSSTART";
+	if (jpos_) { throw PlacementError(lang_.Tr("前の #JPOSSTART が、#JPOSEND で閉じていません")); }
+	const auto args = ChartSyntax::Arguments(line);
+	if (args.size() < 3 || args.size() > 5) { throw FormulaError(lang_.Tr("#JPOSSTART は (進み方, 曲線, x の並び[, y の並び[, キーの時刻]]) と書いてください (例 InOut, Sine, 0~200)")); }
+	JposRegion region;
+	region.Motion = ReadKeyMotion(command, args[0], args[1], args.size() > 4 ? &args[4] : nullptr);
+	region.X = JposKeys(args[2]);
+	if (args.size() > 3) { region.Y = JposKeys(args[3]); }
+	CheckKeyCount(region.Motion, region.X.size(), command);
+	CheckKeyCount(region.Motion, region.Y.size(), command);
+	OpenJpos open;
+	open.region = (int)chart_.JposRegions.size();
+	open.branchBlock = current_.BranchBlock;
+	open.layerRange = LayerRangeNow();
+	open.start = position_;
+	jpos_ = open;
+	jposStartLines_.push_back(position_);
+	chart_.JposRegions.push_back(std::move(region));
+	pending_.jposStarts.push_back(open.region);
+}
+
+void TmgChartParser::JposEnd(const std::string&) {
+	if (!jpos_) { throw PlacementError(lang_.Tr("前に、対応する #JPOSSTART がありません")); }
+	if (jpos_->branchBlock != current_.BranchBlock || jpos_->layerRange != LayerRangeNow()) {
+		throw PlacementError(lang_.Tr("#JPOSSTART と #JPOSEND は、同じ段・同じ重ねる範囲の中に書いてください"));
+	}
+	pending_.jposEnds.push_back(jpos_->region);
+	jpos_.reset();
+}
+
+bool TmgChartParser::RegionsWaiting() const { return tempoEnding_ || !pending_.jposStarts.empty() || !pending_.jposEnds.empty(); }
+
+void TmgChartParser::AttachRegions(int note) {
+	if (tempoEnding_) {
+		chart_.TempoRegions[(size_t)tempoEnding_->region].Travels.push_back(tempoEnding_->position + tempoEnding_->paused);
+		tempoEnding_.reset();
+	}
+	if (tempo_) {
+		TempoRegion& region = chart_.TempoRegions[(size_t)tempo_->region];
+		if (region.Travels.empty()) { region.First = note; }
+		region.Travels.push_back(tempo_->position + tempo_->paused);
+	}
+	for (const int region : pending_.jposStarts) { chart_.JposRegions[(size_t)region].First = note; }
+	for (const int region : pending_.jposEnds) { chart_.JposRegions[(size_t)region].Last = note; }
+	pending_.jposStarts.clear();
+	pending_.jposEnds.clear();
+	if (current_.JPOSFlag != 0) {
+		JposScrollSource source = chart_.JposScrolls[(size_t)pending_.jposScroll];
+		if (source.Note >= 0) { // (#BRANCHSTART と最初の段の間に書いたもの: どの段の音符にも付く)
+			source.Note = note;
+			chart_.JposScrolls.push_back(source);
+		}
+		else { chart_.JposScrolls[(size_t)pending_.jposScroll].Note = note; } // (同じ音符に 2 つ書けば、後のもの)
+	}
+}
+
+std::optional<ChartDiagnosis> TmgChartParser::CheckJposOverlap() {
+	if (chart_.JposRegions.empty() && notices_ == nullptr) { return std::nullopt; }
+	constexpr double kSame = 1e-6; // (丸めの差)
+	class Move {
+	public:
+		double start = 0, end = 0;
+		int note = 0;
+		bool region = false;
+		Position line;
+	};
+	std::vector<Move> moves;
+	const auto& notes = chart_.TMGNoteDatas;
+	const auto diagnose = [&](const Move& at, std::string message) { return source_->DiagnoseAt(ChartError::ParseError, at.line.file, at.line.line).Message(std::move(message)); };
+	for (const JposScrollSource& scroll : chart_.JposScrolls) {
+		if (scroll.Note < 0) { continue; }
+		const TMGNoteData& note = notes[(size_t)scroll.Note];
+		moves.push_back({ note.AbsTime, note.AbsTime + note.JPOSMotionSec, scroll.Note, false, Position{ scroll.File, scroll.Line, scroll.Include } });
+	}
+	for (size_t k = 0; k < chart_.JposRegions.size(); ++k) {
+		const JposRegion& region = chart_.JposRegions[k];
+		moves.push_back({ notes[(size_t)region.First].AbsTime, notes[(size_t)region.Last].AbsTime, region.First, true, jposStartLines_[k] });
+		if (moves.back().end < moves.back().start - kSame) { return diagnose(moves.back(), TrKey("#JPOSEND の時刻が、#JPOSSTART より前です (間の #DELAY で、時刻が戻っています)")); }
+	}
+	std::ranges::stable_sort(moves, {}, &Move::start);
+	// 同じ #BRANCHSTART の別の段なら、同時には流れない
+	const auto together = [&](const Move& a, const Move& b) {
+		const int blockA = notes[(size_t)a.note].BranchBlock, blockB = notes[(size_t)b.note].BranchBlock;
+		return blockA < 0 || blockB < 0 || blockA == blockB || chart_.BranchBlocks[(size_t)blockA].group != chart_.BranchBlocks[(size_t)blockB].group;
+	};
+	std::vector<Move> open; // まだ終わっていない動き
+	for (const Move& move : moves) {
+		std::erase_if(open, [&](const Move& before) { return before.end <= move.start + kSame; });
+		for (const Move& before : open) {
+			if (!together(before, move) || (move.start - before.start <= kSame && move.end - move.start <= kSame)) { continue; } // (動き始めと同時に跳ぶのは、重ならない)
+			const Move& at = before.region && !move.region ? before : move;
+			if (at.region) { return diagnose(at, TrKey("#JPOSSTART〜#JPOSEND の間に、ほかの判定枠の動き (#JPOSSTART・#JPOSSCROLL) が重なっています")); }
+			if (notices_ != nullptr) { notices_->Add(diagnose(at, TrKey("前の #JPOSSCROLL が終わる前に始まるので、2 つの動きが足されます (#JPOSSTART・#JPOSEND なら、重なりません)"))); }
+		}
+		open.push_back(move);
+	}
+	return std::nullopt;
 }
 
 void TmgChartParser::Lyric(const std::string& line) {
@@ -1312,7 +1637,7 @@ void TmgChartParser::ResetCommand(const std::string&) {
 	const TMGNoteData before = current_;
 	current_ = NewNote();
 	current_.AbsTime = before.AbsTime;
-	current_.BPM = headerBpm_;
+	current_.BPM = tempo_ ? before.BPM : headerBpm_; // (BPM が少しずつ変わる区間の中では、区間が決める)
 	current_.IsBranch = before.IsBranch;
 	current_.BranchBlock = before.BranchBlock;
 	current_.BranchStart = before.BranchStart;
@@ -1324,6 +1649,7 @@ void TmgChartParser::ResetCommand(const std::string&) {
 	current_.JPOSMotionSec = before.JPOSMotionSec;
 	current_.JPOSMotionPx_x = before.JPOSMotionPx_x;
 	current_.JPOSMotionPx_y = before.JPOSMotionPx_y;
+	current_.BpmChangeFlag = before.BpmChangeFlag;
 	current_.LyricChangeFlag = true; // (歌詞も消す)
 	pending_.spawns.assign(1, NoteSpawnData{ 0, NoteSpawnType::Init });
 	pending_.gradation = GradationData();
@@ -1342,23 +1668,6 @@ void TmgChartParser::SetOrGradate(GradationParamType param, const std::string& t
 	}
 }
 
-std::vector<int> TmgChartParser::EaseList(std::span<const char* const> names, const std::string& text) const {
-	std::vector<int> result;
-	const std::vector<std::string> parts = Text::Split(text, '~');
-	for (const std::string& part : parts) {
-		const std::string name = Text::Trim(part);
-		int index = -1;
-		for (int i = 0; i < (int)names.size(); ++i) {
-			if (name == names[(size_t)i] || name == std::to_string(i)) { index = i; }
-		}
-		// (並びでなければ、知らない名前は今までどおり始めのもの (In・Linear))
-		if (index < 0 && parts.size() > 1) { throw FormulaError(lang_.Format("#GRADATION(Set, …) の進み方・曲線に「{0}」はありません", name)); }
-		result.push_back((std::max)(index, 0));
-	}
-	if (result.empty()) { result.push_back(0); }
-	return result;
-}
-
 // #GRADATION(Set, ...) → 変化させたい命令を "a~b~c" 形式で並べる → #GRADATION(Start) → ... → #GRADATION(End)
 void TmgChartParser::Gradation(const std::string& line) {
 	const auto args = ChartSyntax::Arguments(line);
@@ -1366,37 +1675,13 @@ void TmgChartParser::Gradation(const std::string& line) {
 
 	if (args.at(0) == "Set") {
 		gradation.Flag = GradationType::Set;
-		// 進み方と曲線: 1 つずつなら、どの区間も同じ。並び (In~Out~In) なら、値と値の間の区間ごと (片方だけ並びなら、もう片方はどの区間も同じ)
-		const std::vector<int> modes = EaseList(Easing::ModeNames, args.at(1));
-		const std::vector<int> curves = EaseList(Easing::CurveNames, args.at(2));
-		if (modes.size() > 1 && curves.size() > 1 && modes.size() != curves.size()) {
-			throw FormulaError(lang_.Format("#GRADATION(Set, …) の進み方の数 ({0}) と曲線の数 ({1}) が違います", (int)modes.size(), (int)curves.size()));
-		}
-		const size_t segments = (std::max)(modes.size(), curves.size());
-		auto easeAt = [&](size_t k) { return GradationEase{ (EaseMode)modes[(std::min)(k, modes.size() - 1)], (EaseCurve)curves[(std::min)(k, curves.size() - 1)] }; };
-		gradation.Ease = easeAt(0);
-		gradation.Eases.clear();
-		for (size_t k = 0; segments > 1 && k < segments; ++k) { gradation.Eases.push_back(easeAt(k)); }
+		static_cast<KeyMotion&>(gradation) = ReadKeyMotion(kGradationSet, args.at(1), args.at(2), args.size() > 5 ? &args[5] : nullptr);
 		gradation.OffsetSec = Evaluate(args.at(3));
-		const double time = Evaluate(args.at(4));
-		gradation.MotionTime = time;
-		// キーの時刻 (省くと等しい間隔): 掛ける秒数を 1 とした割合の並び a~b~c (0 から 1 まで、大きくなる順)
-		gradation.KeyTimes.clear();
-		if (args.size() > 5) {
-			std::vector<double> times = GradationValues(args[5]);
-			const bool ascending = std::is_sorted(times.begin(), times.end());
-			if (times.size() < 2 || times.front() != 0 || times.back() != 1 || !ascending) {
-				throw FormulaError(lang_.Tr("#GRADATION(Set, …) のキーの時刻は、0 から 1 までを大きくなる順に並べてください (例 0~0.25~1)"));
-			}
-			if (segments > 1 && times.size() != segments + 1) {
-				throw FormulaError(lang_.Format("#GRADATION(Set, …) のキーの時刻の数 ({0}) が、進み方・曲線の数 ({1}) より 1 つ多くありません ({2} 個にしてください)", (int)times.size(), (int)segments, (int)segments + 1));
-			}
-			gradation.KeyTimes = std::move(times);
-		}
+		gradation.MotionTime = Evaluate(args.at(4));
 	}
 	if (args.at(0) == "Start" && gradation.Flag == GradationType::Set) {
 		gradation.Flag = GradationType::Start;
-		// (値が n 個なら n-1 区間に等分する: GradationData::SegmentSec)
+		// (値が n 個なら n-1 区間に等分する: KeyMotion)
 		for (const GradationTrack& track : gradation.Tracks) {
 			CheckKeyCount(gradation, track.values.size()); // (Set を書き直す前に書いた値も)
 		}
@@ -1447,6 +1732,7 @@ void TmgChartParser::CheckBranchLayer() const {
 
 // #LAYERSTART(そろえる側): ここから #LAYEREND() までの範囲 (#LAYERAND() で区切る) を重ねる
 void TmgChartParser::LayerStart(const std::string& line) {
+	CheckOutsideTempo();
 	CheckBetweenMeasures();
 	if (layers_.size() >= kMaxLayerDepth) { throw PlacementError(lang_.Tr("#LAYERSTART の入れ子が深すぎます")); }
 	const auto args = ChartSyntax::Arguments(line);
@@ -1468,6 +1754,7 @@ void TmgChartParser::LayerStart(const std::string& line) {
 // #LAYERAND(): 次の範囲を、#LAYERSTART の所の時刻と状態から始める
 void TmgChartParser::LayerAnd(const std::string&) {
 	CheckInLayer();
+	CheckOutsideTempo();
 	CheckBetweenMeasures();
 	EndLayerRange();
 	RestoreFlow(layers_.back().start);
@@ -1477,6 +1764,7 @@ void TmgChartParser::LayerAnd(const std::string&) {
 // #LAYEREND(): 重ねるのをやめて、元の範囲の終わりから続ける
 void TmgChartParser::LayerEnd(const std::string&) {
 	CheckInLayer();
+	CheckOutsideTempo();
 	CheckBetweenMeasures();
 	EndLayerRange();
 	const LayerGroup group = std::move(layers_.back());
@@ -1710,7 +1998,9 @@ void TmgChartParser::ReadNoteLine(const std::string& line) {
 void TmgChartParser::CommitNote(char type, bool emptyBar) {
 	const double barTime = 240. / current_.BPM * current_.Beat;
 	const double noteTime = barTime / (barlinenote_ == 0 ? 1 : barlinenote_);
-	const double step = !emptyBar ? noteTime : barTime;
+	// (BPM が少しずつ変わる区間の中では、この文字の始めと終わりの位置から)
+	const double tempoLength = current_.Beat / (emptyBar || barlinenote_ == 0 ? 1 : barlinenote_);
+	const double step = tempo_ ? tempo_->Seconds(tempoLength) : !emptyBar ? noteTime : barTime;
 	current_.RelaTime = step;
 
 	// 新しい小節の 1 個目なら小節線を置く
@@ -1740,6 +2030,10 @@ void TmgChartParser::CommitNote(char type, bool emptyBar) {
 
 	const double start = current_.AbsTime;
 	current_.AbsTime += step;
+	if (tempo_) {
+		tempo_->position += tempoLength;
+		current_.BPM = tempo_->Bpm();
+	}
 	if (!barClosed_) {
 		// (今の小節の文字ごとの時刻と長さ。譜面エディター用)
 		slotSpans_.Add(start, start + step);
@@ -1777,7 +2071,10 @@ int TmgChartParser::GradationPool::Put(GradationData gradation) {
 size_t TmgChartParser::GradationPool::HashOf(const GradationData& gradation) {
 	size_t hash = 0;
 	const auto add = [&hash](const auto& value) { hash = (hash ^ std::hash<std::decay_t<decltype(value)>>()(value)) * 1099511628211ull; };
-	const auto addEase = [&](const GradationEase& ease) { add((int)ease.mode * 64 + (int)ease.curve); };
+	const auto addEase = [&](const GradationEase& ease) {
+		add((int)ease.mode * 64 + (int)ease.curve);
+		add(ease.custom.get());
+	};
 	add((int)gradation.Flag);
 	addEase(gradation.Ease);
 	for (const GradationEase& ease : gradation.Eases) { addEase(ease); }
@@ -1822,6 +2119,7 @@ void TmgChartParser::PlaceNote() {
 		lastSpawnNote_ = index;
 	}
 	AttachSoundEvents(index);
+	AttachRegions(index);
 
 	// (スクロールの倍率・固定は、最後にまとめて。ApplyScrollSettings)
 	if (options_.ConstantBPM != 0) { placed.BPM = options_.ConstantBPM; }
@@ -1838,7 +2136,7 @@ void TmgChartParser::PlaceBlank(char type) {
 bool TmgChartParser::HasWaitingEvents() const {
 	return current_.BpmChangeFlag || current_.HiSpeedChangeFlag || current_.GOGOFlag != GOGOTime::Null || current_.JPOSFlag != 0 ||
 		current_.LyricChangeFlag || current_.DelayTime != 0 || current_.BranchStart || current_.Section || current_.LevelHold ||
-		!pending_.spawns.empty() || pending_.gradation.Flag != GradationType::Null || pending_.seVolume || pending_.forceEnd;
+		!pending_.spawns.empty() || pending_.gradation.Flag != GradationType::Null || pending_.seVolume || pending_.forceEnd || RegionsWaiting();
 }
 
 void TmgChartParser::ClearWaitingEvents() {

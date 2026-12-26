@@ -25,6 +25,10 @@ protected:
 		std::vector<NoteSpawnData> spawns;
 		std::optional<double> seVolume;
 		bool forceEnd = false;
+		// 次の音符から始まる・次の音符で終わる判定枠の動き (ChartData::JposRegions の番号)
+		std::vector<int> jposStarts;
+		std::vector<int> jposEnds;
+		int jposScroll = -1; // 付ける #JPOSSCROLL (ChartData::JposScrolls の番号)
 	};
 	PendingEvents pending_;            // current_ に付ける分
 
@@ -89,7 +93,8 @@ public:
 	// options: 読み方 (パーサーより長く持っておく)
 	TmgChartParser(const ChartReadOptions& options, ChartData& chart, unsigned int seed, const Localization& lang);
 
-	// (source は、取り込むファイルをその行に来たときに読むので、書き換える)
+	// (source は、取り込むファイルをその行に来たときに読むので、書き換える。
+	//  chart は、読む前の (音符などの無い) もの。BPM が少しずつ変わる区間のある譜面は、区間の長さを測ってから読み直すので、2 回読む)
 	ChartResult<void> Parse(ChartSource& source, const ChartInfo& info, const CourseInfo& course);
 	// 進み具合を書く先 (読み込み画面の表示用。なくてよい)
 	void SetProgress(LoadProgress* progress) { progress_ = progress; }
@@ -101,8 +106,13 @@ public:
 
 	// 行の中で数に置き換える名前 ("Math.pi"・"NowValue.Scroll" など。譜面エディターの入力の候補)
 	static std::vector<std::string_view> SubstitutedNames();
+	// 曲線 (#CURVE) の名前に使えるか (使えなければ FormulaError)
+	static void CheckCurveName(const std::string& name, const Localization& lang);
 
 private:
+	// コースの範囲を 1 回読む (Parse が、新しいパーサーで呼ぶ)
+	ChartResult<void> ReadCourse(ChartSource& source, const ChartInfo& info, const CourseInfo& course);
+
 	// "Math.pi" などの定数を数値に置き換える
 	void SubstituteConstants(std::string& line) const;
 
@@ -179,10 +189,15 @@ private:
 	bool Condition(std::string_view text);
 	// "1~2~3" を Evaluate で読む (ChartSyntax::GradationValues と同じ区切り方)
 	std::vector<double> GradationValues(const std::string& text);
-	// #GRADATION(Set, …) でキーの時刻を決めたとき、値の並びの数が合っているか (合わなければ FormulaError)
-	void CheckKeyCount(const GradationData& gradation, size_t count) const;
-	// #GRADATION(Set, …) の進み方・曲線 (names の名前か番号): 1 つか、区間ごとの並び (In~Out~In)
-	std::vector<int> EaseList(std::span<const char* const> names, const std::string& text) const;
+	// キーの時刻・区間ごとの動き方を決めたとき、値の並びの数が合っているか (合わなければ FormulaError)。command: エラーの文に出す命令
+	void CheckKeyCount(const KeyMotion& motion, size_t count, std::string_view command = kGradationSet) const;
+	// 進み方・曲線・キーの時刻の書き方 (#GRADATION(Set, …)・#TEMPOSTART・#JPOSSTART で同じ)。
+	// 進み方・曲線は 1 つか、区間ごとの並び (In~Out~In)。times: 値 (キー) の時刻 (書いていなければ nullptr)。
+	// #GRADATION だけは、並びでない知らない名前を、今までどおり始めのもの (In・Linear) にして知らせる。ほかはエラー
+	KeyMotion ReadKeyMotion(std::string_view command, const std::string& modes, const std::string& curves, const std::string* times);
+	static inline constexpr std::string_view kGradationSet = "#GRADATION(Set, …)";
+	// 作ってある曲線 (#CURVE。無ければ nullptr)
+	std::shared_ptr<const BezierCurve> FindCurve(std::string_view name) const;
 	// GRADATION の param の値の並びを text から読む (scale 倍)。#VARIABLE(Write, v, a~b) の v を使った式なら、式も付ける
 	void SetGradationParam(GradationParamType param, const std::string& text, double scale = 1);
 	void AddWarning(const std::string& text);
@@ -200,6 +215,11 @@ private:
 	void Measure(const std::string& line);
 	void Delay(const std::string& line);
 	void HiSpeed(const std::string& line);
+	// 変化の曲線を作る (#CURVE(Define|Undef, 名前, …))
+	void Curve(const std::string& line);
+	// BPM が少しずつ変わる区間 (#TEMPOSTART(進み方, 曲線, BPM の並び[, キーの時刻])・#TEMPOEND())
+	void TempoStart(const std::string& line);
+	void TempoEnd(const std::string& line);
 	// 譜面分岐
 	void Section(const std::string& line);
 	void LevelHold(const std::string& line);
@@ -218,6 +238,9 @@ private:
 	void GogoEnd(const std::string& line);
 	void Sudden(const std::string& line);
 	void JposScroll(const std::string& line);
+	// 判定枠の動く区間 (#JPOSSTART(進み方, 曲線, x の並び[, y の並び[, キーの時刻]])・#JPOSEND())
+	void JposStart(const std::string& line);
+	void JposEnd(const std::string& line);
 	void Lyric(const std::string& line);
 	void DummyStart(const std::string& line);
 	void DummyEnd(const std::string& line);
@@ -252,7 +275,8 @@ private:
 	// 次に置く音符に付ける命令 (ゴーゴー・歌詞・#NOTESPAWN など、1 回きりのもの) があるか・下ろす
 	bool HasWaitingEvents() const;
 	void ClearWaitingEvents();
-	void Finish();
+	// 読み終わりの後始末 (判定枠の動きが重なっていれば、そのエラー)
+	std::optional<ChartDiagnosis> Finish();
 	void ApplyScrollSettings();
 
 	// ---- 重ねる (#LAYERSTART〜#LAYEREND) ----
@@ -335,6 +359,54 @@ private:
 		std::unordered_map<size_t, int> latest_; // 内容のハッシュ → 最後に足した番号
 	};
 
+	// ---- BPM が少しずつ変わる区間 (#TEMPOSTART〜#TEMPOEND) ----
+	// 区間の中の音符の BPM と時刻は、区間の始めからの位置と、区間の長さで決まる。長さは #TEMPOEND まで読まないと分からないので、
+	// Parse が、まず長さを測り (その間は、始めの BPM のまま)、測った長さ (tempoLengths_) で読み直す。
+	// (重ねる範囲・分岐の段の境目はまたげないので、TmgChartFlow には置かない)
+	class OpenTempo {
+	public:
+		int region = 0;      // ChartData::TempoRegions の番号
+		double position = 0; // 区間の始めからの位置 (TempoCurve)
+		double paused = 0;   // 止まっている間 (#DELAY) の道のり (TempoRegion)
+		std::vector<double> values; // BPM の並び
+		std::shared_ptr<const TempoCurve> curve; // (長さを測っている間は nullptr)
+		Position start;      // #TEMPOSTART の行
+		double Bpm() const { return curve ? curve->BpmAt(position) : values.front(); }
+		// 位置を length だけ進めるのに掛かる秒数
+		double Seconds(double length) const { return curve ? curve->SecondsTo(position + length) - curve->SecondsTo(position) : 240 / values.front() * length; }
+	};
+	std::optional<OpenTempo> tempo_;       // 今読んでいる区間
+	std::optional<OpenTempo> tempoEnding_; // #TEMPOEND を読んで、その後の音符 (区間の終わり) をまだ置いていない区間
+	class TempoLength {
+	public:
+		Position start;
+		double length = 0;
+	};
+	std::vector<TempoLength> tempoMeasured_; // 読んだ区間の長さ (#TEMPOEND の順)
+	std::vector<double> tempoLengths_;       // 前に読んだときの長さ
+	// 測った長さが、前に読んだときと同じか (違えば、もう一度読む)
+	bool TempoSettled() const { return std::ranges::equal(tempoMeasured_, tempoLengths_, {}, &TempoLength::length); }
+	void CheckOutsideTempo() const; // 区間の中なら PlacementError
+	void CheckTempoBeat() const;    // 今の拍子が負なら PlacementError
+
+	// ---- 判定枠の動く区間 (#JPOSSTART〜#JPOSEND) ----
+	class OpenJpos {
+	public:
+		int region = 0;       // ChartData::JposRegions の番号
+		int branchBlock = -1; // #JPOSSTART を書いた段・重ねる範囲 (#JPOSEND も同じ所に書く)
+		std::pair<size_t, size_t> layerRange;
+		Position start;
+	};
+	std::optional<OpenJpos> jpos_;
+	std::vector<Position> jposStartLines_;                  // 区間ごとの #JPOSSTART の行
+	std::pair<size_t, size_t> LayerRangeNow() const { return { layers_.size(), layers_.empty() ? 0 : layers_.back().ranges.size() }; }
+	std::vector<JposRegion::Key> JposKeys(const std::string& text);
+	// 判定枠の動きが、同時に 2 つ以上働くところがあれば、そのエラー (#JPOSSCROLL どうしなら、知らせだけ)
+	std::optional<ChartDiagnosis> CheckJposOverlap();
+	// 区間の始め・終わりで、次の音符を待っているものがあるか・それを、置いた音符 note に付ける
+	bool RegionsWaiting() const;
+	void AttachRegions(int note);
+
 	TMGNoteData& LastNote() { return chart_.TMGNoteDatas.back(); }
 	std::string line_; // 読んでいる行 (定数を置き換えた後)
 	ChartSource* source_ = nullptr;       // 読んでいる譜面 (Parse の間だけ)
@@ -371,6 +443,7 @@ private:
 	bool branchstartfindflag_ = false;
 	int noteCount_ = 0;
 
+	unsigned int seed_ = 0;
 	mutable std::mt19937 random_; // (定数の置き換え Math.random は const 関数から使う)
 	// 0..max の整数 (sys::Random(max)・DxLib の GetRand(max) と同じ範囲)
 	int Random(int max) const { return std::uniform_int_distribution<int>(0, max)(random_); }

@@ -201,7 +201,7 @@ void ChartEditor::DrawTransformBands(const TimeAxisView& view, float top, float 
 		// (区間ごとに進み方・曲線を決めていれば、区間の間に名前を出す。入らなければ出さない)
 		for (size_t k = 0; k + 1 < grad->keys.size() && !grad->setting.each.empty(); ++k) {
 			const GradationEase ease = grad->setting.EaseOf(k);
-			const std::string name = std::string(GradationSetting::ModeNames[(size_t)ease.mode]) + " " + GradationSetting::CurveNames[(size_t)ease.curve];
+			const std::string name = std::string(GradationSetting::ModeNames[(size_t)ease.mode]) + " " + ease.CurveName();
 			const float left = view.X(grad->KeyTime(k)), right = view.X(grad->KeyTime(k + 1)), width = ui_->TextSize(name).x;
 			if (right - left > width + 16) { draw->Text(Vec2((left + right - width) / 2, gradBottom - ui_->LineHeight() - 1), Faded(kGradColor, 200), name); }
 		}
@@ -275,13 +275,14 @@ void ChartEditor::DrawTransformBands(const TimeAxisView& view, float top, float 
 		const std::string range = lang.Format("キー {0}〜{1} の", (int)segment + 1, (int)segment + 2);
 		if (ui_->BeginMenu(EditorUi::Label(range + lang.Tr("進み方"), "segmentMode"))) {
 			for (int m = 0; m < (int)std::size(GradationSetting::ModeNames); ++m) {
-				if (ui_->MenuItem(GradationSetting::ModeNames[m], "", (int)current.mode == m)) { setEase(GradationEase{ (EaseMode)m, current.curve }); }
+				if (ui_->MenuItem(GradationSetting::ModeNames[m], "", (int)current.mode == m)) { setEase(GradationEase{ (EaseMode)m, current.curve, current.custom }); }
 			}
 			ui_->EndMenu();
 		}
 		if (ui_->BeginMenu(EditorUi::Label(range + lang.Tr("曲線"), "segmentCurve"))) {
-			for (int c = 0; c < (int)std::size(GradationSetting::CurveNames); ++c) {
-				if (ui_->MenuItem(GradationSetting::CurveNames[c], "", (int)current.curve == c)) { setEase(GradationEase{ current.mode, (EaseCurve)c }); }
+			for (int c = 0; c < (int)(std::size(GradationSetting::CurveNames) + ctx_.session.chart.Curves.size()); ++c) {
+				const GradationEase choice = EaseAt((int)current.mode, c);
+				if (ui_->MenuItem(choice.CurveName(), "", choice.CurveName() == current.CurveName())) { setEase(choice); }
 			}
 			ui_->EndMenu();
 		}

@@ -93,8 +93,11 @@ private:
 	void BuildReturning();
 	void CollectStoppedSudden();
 	void ApplyNoteSpawn(int index, int which, double now);
-	// time (秒) までに、which 番目 (NoteIndex::JposNotes の順) より前の JPOSSCROLL (TMG) が動かす量の合計を打ち消す移動量 (x, y)
+	// time (秒) までに、which 番目 (jposSteps_ の順) より前の判定枠の動き (TMG) が動かす量の合計を打ち消す移動量 (x, y)
 	std::pair<double, double> JposTakenBack(size_t which, double time) const;
+	// 区間 region (ChartData::JposRegions の番号) が、time (秒) までに動かした量 (x, y)。始まっていない・流れない段のものなら 0
+	std::pair<double, double> JposRegionOffset(size_t region, double time) const;
+	void BuildJposSteps();
 	// 譜面制作モードの停止中で、時刻・譜面・段が、前に進めたときのままか (そのままなら、進め直しても同じになる)
 	bool SameStop(double drawTime);
 	void EnsureGradationState();
@@ -116,6 +119,14 @@ private:
 	std::vector<std::uint8_t> sudden_;   // NoteMotion::sudden (全ノーツ)
 	std::vector<std::uint8_t> displayed_; // #NOTESPAWN で出ているか (全ノーツ。.tmg に #NOTESPAWN があるときだけ。無ければ空)
 	std::vector<JposState> jpos_;        // NoteIndex::JposNotes の順
+	// 判定枠の動き (.tmg) を、効く順に並べたもの: #JPOSSCROLL (NoteIndex::JposNotes の添字) か、#JPOSSTART の区間 (ChartData::JposRegions の添字)
+	class JposStep {
+	public:
+		int scroll = -1;
+		int region = -1;
+	};
+	std::vector<JposStep> jposSteps_;
+	std::vector<std::pair<double, double>> jposFrom_; // 区間ごとの、始まったときの移動量 (それまでの動きの合計)
 	std::vector<char> gogoDone_;         // ゴーゴーを切り替え終えたか (NoteIndex::EventNotes の順)
 	std::vector<char> spawnDone_;        // #NOTESPAWN が効き終えたか (ChartData::NoteSpawns の順)
 	std::vector<int> stoppedSudden_;     // SUDDEN で止まっているノーツ

@@ -123,7 +123,7 @@ void CommandLerp::ReadTja(std::string_view line, std::vector<Piece>& pieces) {
 	}
 }
 
-std::string CommandLerp::At(double rate, EaseMode mode, EaseCurve curve) const {
+std::string CommandLerp::At(double rate, const GradationEase& ease) const {
 	std::string text;
 	for (const Piece& piece : pieces_) {
 		if (piece.values.empty()) {
@@ -135,7 +135,7 @@ std::string CommandLerp::At(double rate, EaseMode mode, EaseCurve curve) const {
 		const auto k = (std::min)((size_t)position, piece.values.size() - 2);
 		const double local = position - (double)k;
 		// (端の値は、曲線の計算の誤差を入れずにそのまま)
-		const double eased = local <= 0 ? 0 : local >= 1 ? 1 : Easing::Rate(local, mode, curve);
+		const double eased = local <= 0 ? 0 : local >= 1 ? 1 : ease.Rate(local);
 		const double value = piece.values[k] + (piece.values[k + 1] - piece.values[k]) * eased;
 		const std::string number = TransformWriter::Number(value);
 		text += (piece.plus && !number.starts_with('-') ? "+" : "") + number;

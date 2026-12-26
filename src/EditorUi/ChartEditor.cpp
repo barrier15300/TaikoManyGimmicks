@@ -195,6 +195,7 @@ ChartEditor::~ChartEditor() {
 	JoinDraft();
 	JoinTransformPreview();
 	JoinTempo();
+	JoinJposConvert();
 	CloseWindow();
 }
 
@@ -265,6 +266,7 @@ void ChartEditor::Close() {
 	JoinDraft();
 	JoinTransformPreview();
 	JoinTempo();
+	JoinJposConvert();
 	ClearScrub();
 	ResetDraft();
 	lint_.doc = nullptr;
@@ -873,7 +875,7 @@ void CountChartLine(std::string_view line, bool inside, int& notes, int& measure
 
 // テキストを畳める範囲 (行 [始まり, 終わり])。行を順に Add して、最後に Finish で受け取る。
 //   #START〜#END・COURSE: から次の COURSE: の前まで・#BRANCHSTART〜#BRANCHEND・#N / #E / #M から次の段の前まで・#GRADATION(Set)〜(End)・
-//   #LAYERSTART〜#LAYEREND・#LAYERAND から次の範囲の前まで (入れ子も)
+//   #TEMPOSTART〜#TEMPOEND・#JPOSSTART〜#JPOSEND・#LAYERSTART〜#LAYEREND・#LAYERAND から次の範囲の前まで (入れ子も)
 //   (「前まで」は、間の空の行を除いた最後の行まで)
 class FoldRegionBuilder {
 public:
@@ -899,6 +901,13 @@ public:
 			Close(section_, lastFilled_);
 			Close(branch_, index);
 			section_ = branch_ = -1;
+		}
+		else if (name == "#TEMPOSTART") { tempo_ = index; }
+		else if (name == "#JPOSSTART") { jpos_ = index; }
+		else if (name == "#TEMPOEND" || name == "#JPOSEND") {
+			int& open = name == "#TEMPOEND" ? tempo_ : jpos_;
+			Close(open, index);
+			open = -1;
 		}
 		else if (name == "#LAYERSTART") { layers_.push_back({ index, -1 }); }
 		else if ((name == "#LAYERAND" || name == "#LAYEREND") && !layers_.empty()) {
@@ -937,7 +946,7 @@ private:
 		if (from >= 0 && to > from) { regions_.emplace_back(from, to); }
 	}
 	std::vector<std::pair<int, int>> regions_;
-	int start_ = -1, branch_ = -1, section_ = -1, gradation_ = -1, course_ = -1;
+	int start_ = -1, branch_ = -1, section_ = -1, gradation_ = -1, course_ = -1, tempo_ = -1, jpos_ = -1;
 	std::vector<std::pair<int, int>> layers_; // 開いている #LAYERSTART の行と、その中の今の #LAYERAND の行 (無ければ -1)
 	int lastFilled_ = -1; // 空でない最後の行
 };
@@ -1638,9 +1647,11 @@ void ChartEditor::DrawUi() {
 	if (axisWidth_ <= 0) { axisWidth_ = 600; }
 
 	DrawPreferences();
+	DrawCurveWindow();
 	DrawTransformConfirm();
 	DrawConfirmPopup();
 	DrawConvertPopup();
+	DrawJposConvertPopup();
 	RunTests();
 	Timed(13, "saveLayout", [&] { SaveLayout(false); });
 }
@@ -1768,6 +1779,64 @@ void ChartEditor::DrawFontSettings() {
 }
 
 // プリファレンス: エディターの設定をまとめた窓 (パネルの欄・メニューと同じ値を変える。並べ方の editor_layout.ini と config.json に残る)
+// ------------------------------------------------------------
+// 変化の曲線 (#CURVE) を描く窓
+// ------------------------------------------------------------
+
+const std::vector<CurveCommand>& ChartEditor::CurvesOf(const Document& doc) {
+	if (writtenCurves_.doc != &doc || writtenCurves_.version != doc.editVersion) { writtenCurves_ = { &doc, doc.editVersion, CurveCommand::ReadAll(CurrentLines(doc), ctx_.lang) }; }
+	return writtenCurves_.items;
+}
+
+std::string ChartEditor::CurveAtCursor(const Document& doc) {
+	if (ChartFormatOf(Encoding::ToPath(doc.path)) != ChartFormat::Tmg) { return ""; }
+	const int line = doc.text->GetCursorPosition().line;
+	if (NoteEditing::CommandNameOf(doc.text->GetLineText(line)) != "#CURVE") { return ""; }
+	const auto& curves = CurvesOf(doc);
+	const auto found = std::ranges::find_if(curves, [line](const CurveCommand& curve) { return curve.readable && line >= curve.line && line <= curve.endLine; });
+	return found != curves.end() ? found->name : std::string();
+}
+
+void ChartEditor::OpenCurveWindow(const std::string& name) {
+	const Document* doc = ActiveDocument();
+	const CurveCommand* curve = nullptr;
+	if (doc != nullptr && !name.empty()) {
+		const auto& curves = CurvesOf(*doc);
+		const auto found = std::ranges::find(curves, name, &CurveCommand::name);
+		if (found != curves.end()) { curve = &*found; }
+	}
+	curveWindow_.Open(curve);
+	ui_->FocusWindow("###curveWindow");
+}
+
+void ChartEditor::DrawCurveWindow() {
+	if (!curveWindow_.open) { return; }
+	const Localization& lang = ctx_.lang;
+	Document* doc = ActiveDocument();
+	const bool usable = doc != nullptr && ChartFormatOf(Encoding::ToPath(doc->path)) == ChartFormat::Tmg;
+	switch (curveWindow_.Draw(*ui_, lang, usable ? CurvesOf(*doc) : std::vector<CurveCommand>(), usable ? EditorUi::FileNameOf(doc->path) : std::string(),
+		usable ? std::string() : lang.Tr("書く先がありません (.tmg の譜面のタブを選んでください)"))) {
+	case CurveWindow::Action::Write: if (usable) { WriteCurve(*doc); } break;
+	case CurveWindow::Action::Copy:
+		ui_->SetClipboardText(CurveCommand::TextOf(curveWindow_.Name(), curveWindow_.Between()));
+		SetStatus(lang.Tr("命令をコピーしました"));
+		break;
+	case CurveWindow::Action::None: break;
+	}
+}
+
+void ChartEditor::WriteCurve(Document& doc) {
+	const std::vector<std::string> before = CurrentLines(doc);
+	int line = 0;
+	const std::vector<std::string> after = CurveCommand::Written(before, doc.text->GetCursorPosition().line, curveWindow_.Name(), curveWindow_.Between(), ctx_.lang, line);
+	if (after == before) {
+		SetStatus(ctx_.lang.Tr("もう同じ曲線が書いてあります"));
+		return;
+	}
+	ReplaceDocumentLines(doc, before, after);
+	SetStatus(ctx_.lang.Format("曲線「{0}」を {1} 行目に書きました", curveWindow_.Name(), line + 1) + "  " + ctx_.lang.Tr("保存すると、ゲームに反映") + KeyHint(EditorKey::Save, "{0}"));
+}
+
 void ChartEditor::DrawPreferences() {
 	if (!prefsOpen_) { return; }
 	const Localization& lang = ctx_.lang;
@@ -2082,6 +2151,7 @@ void ChartEditor::DrawTextPanel() {
 					if (ui_->MenuItem(EditorUi::Label(lang.Tr("検索"), "find"), keys_->Name(EditorKey::Find))) { OpenFind(false); }
 					if (ui_->MenuItem(EditorUi::Label(lang.Tr("置換"), "replace"), keys_->Name(EditorKey::Replace))) { OpenFind(true); }
 					if (ui_->MenuItem(EditorUi::Label(lang.Tr("定義へ移る"), "definition"), keys_->Name(EditorKey::GoToDefinition))) { GoToDefinition(doc); }
+					if (const std::string curve = CurveAtCursor(doc); !curve.empty() && ui_->MenuItem(EditorUi::Label(lang.Format("曲線「{0}」を描く画面で開く", curve), "openCurve"))) { OpenCurveWindow(curve); }
 					if (ui_->MenuItem(EditorUi::Label(lang.Tr("カーソルの小節から再生"), "playHere"), keys_->Name(EditorKey::Play), false, &doc == chart)) { PlayFromCursor(); }
 					if (ui_->MenuItem(EditorUi::Label(lang.Tr("タイムラインをカーソルの位置へ"), "seekHere"), keys_->Name(EditorKey::SeekToCursor), false, &doc == chart)) { SeekToTextCursor(); }
 					if (const ChartLint::Course* here = &doc == CourseDocument() ? CourseOfLine(doc, doc.text->GetCursorPosition().line) : nullptr; here != nullptr && here->course != LoadedCourse()) {
@@ -2239,6 +2309,9 @@ void ChartEditor::DrawEditMenu() {
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("前を検索"), "findPrevious"), keys_->Name(EditorKey::FindPrevious), false, any && !findText_.empty())) { FindNext(*doc, true); }
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("定義へ移る"), "definition"), keys_->Name(EditorKey::GoToDefinition), false, any)) { GoToDefinition(*doc); }
 	ui_->Separator();
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("変化の曲線を描く (#CURVE)..."), "drawCurve"), "", false, any && ChartFormatOf(Encoding::ToPath(doc->path)) == ChartFormat::Tmg)) { OpenCurveWindow(CurveAtCursor(*doc)); }
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("#JPOSSCROLL を #JPOSSTART に書き直す..."), "convertJpos"), "", false, any && ChartFormatOf(Encoding::ToPath(doc->path)) == ChartFormat::Tmg)) { BeginJposConvert(*doc); }
+	ui_->Separator();
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("タブを閉じる"), "closeTab"), keys_->Name(EditorKey::CloseTab), false, any)) { RequestClose(*doc); }
 	ui_->EndMenu();
 }
@@ -2352,13 +2425,13 @@ void ChartEditor::GoToDefinition(Document& doc) {
 	while (last < line.size() && isName(line[last])) { ++last; }
 	const std::string name = line.substr(first, last - first);
 	if (name.empty()) {
-		SetStatus(lang.Tr("変数・関数の名前の上か、#INCLUDE の行で使ってください"), true);
+		SetStatus(lang.Tr("変数・関数・曲線の名前の上か、#INCLUDE の行で使ってください"), true);
 		return;
 	}
-	// 定義の行か: #VARIABLE(Define, 名前 in 型, …)・#FUNCTION(Define, 名前(…) -> 型, …)
+	// 定義の行か: #VARIABLE(Define, 名前 in 型, …)・#FUNCTION(Define, 名前(…) -> 型, …)・#CURVE(Define, 名前, …)
 	auto defines = [&name](const std::string& text) {
 		const std::string_view command = NoteEditing::CommandNameOf(text);
-		if (command != "#VARIABLE" && command != "#FUNCTION") { return false; }
+		if (command != "#VARIABLE" && command != "#FUNCTION" && command != "#CURVE") { return false; }
 		const std::vector<std::string> args = ChartSyntax::Arguments(text);
 		if (args.size() < 2 || (args[0] != "Define" && args[0] != "1")) { return false; }
 		const std::string& head = args[1];
@@ -2612,6 +2685,8 @@ bool ChartEditor::FindNext(Document& doc, bool backward) {
 //   TMG_EDITOR_TEST_REPLACE: "探す文|置き換える文|all か next"。開いた後に 1 回だけ置き換えて、保存する
 //   TMG_EDITOR_TEST_TEMPOGUIDE: "chart" なら譜面の BPM を、数ならその BPM を、BPM 推定の目安にする
 //   TMG_EDITOR_TEST_NOTESBRANCH: ノーツエディターで書き換える分岐 (0: 演奏中の分岐・1: 普通・2: 玄人・3: 達人)
+//   TMG_EDITOR_TEST_CURVE: "名前,x,y,x,y,…"。曲線を描く窓を開いて、その曲線を譜面の文に書く (名前だけなら、開くだけ)
+//   TMG_EDITOR_TEST_JPOS: "open" / "keep" / "snap"。#JPOSSCROLL を書き直す窓を開く / 時刻を保って・音符にそろえて書き直す
 //   TMG_EDITOR_TEST_COURSE: コースの番号 (0〜4。"," で並べる)。120 フレームごとに、難易度を選び直す (メニューの「難易度」と同じ)
 //   TMG_EDITOR_TEST_SEEK: "行,列" (0 から)。テキストのカーソルをそこに置いて、タイムラインをその位置へ動かす (Shift+F5 と同じ)
 //   TMG_EDITOR_TEST_BAR: その小節へ移る (エディターのウィンドウで小節送りのキーを押したときと同じく、PlayingScene に頼む)
@@ -2783,6 +2858,21 @@ void ChartEditor::RunTests() {
 		if (const char* path = std::getenv("TMG_EDITOR_TEST_SELECT")) {
 			std::string error;
 			if (OpenDocument(path, true, error) == nullptr) { SetStatus(error, true); }
+		}
+		if (const char* spec = std::getenv("TMG_EDITOR_TEST_CURVE"); spec != nullptr && ActiveDocument() != nullptr) {
+			const std::vector<std::string> parts = Text::Split(spec, ',');
+			std::vector<BezierCurve::Point> between;
+			for (size_t i = 1; i + 1 < parts.size(); i += 2) { between.push_back({ NumberParse::Leading<double>(parts[i]), NumberParse::Leading<double>(parts[i + 1]) }); }
+			OpenCurveWindow();
+			if (!between.empty()) {
+				curveWindow_.Set(parts[0], std::move(between));
+				WriteCurve(*ActiveDocument());
+			}
+		}
+		if (const char* mode = std::getenv("TMG_EDITOR_TEST_JPOS"); mode != nullptr && ActiveDocument() != nullptr) {
+			BeginJposConvert(*ActiveDocument());
+			jposConvert_.snap = std::string_view(mode) == "snap";
+			if (std::string_view(mode) != "open") { StartJposConvert(); }
 		}
 		if (const char* text = std::getenv("TMG_EDITOR_TEST_FIND"); text != nullptr && ActiveDocument() != nullptr) {
 			findOpen_ = true;
@@ -3063,7 +3153,7 @@ void ChartEditor::RunTransformTest(const std::string& script) {
 			ApplyLerpText();
 			if (!t.lerpError.empty()) { std::fprintf(stderr, "[TMG] lerptext: %s\n", t.lerpError.c_str()); }
 		}
-		else if (name == "ease") { t.settings.lerpMode = (int)value(0); t.settings.lerpCurve = (int)value(1); }
+		else if (name == "ease") { t.settings.lerpEase = EaseAt((int)value(0), (int)value(1)); }
 		else if (name == "pos") {
 			// (この時刻の位置。scrub の後のフレームで効くように、先に時刻を送っておく)
 			ApplyTransformField(PositionField(false), value(0), t.settings.combine, start);
@@ -3094,8 +3184,7 @@ void ChartEditor::RunTransformTest(const std::string& script) {
 		else if (name == "grad") {
 			SetTransformGradation(true);
 			if (GradationEdit* grad = ActiveGradation()) {
-				grad->setting.mode = (int)value(0);
-				grad->setting.curve = (int)value(1);
+				grad->setting.ease = EaseAt((int)value(0), (int)value(1));
 				grad->setting.offsetSec = value(2);
 				grad->setting.motionSec = value(3);
 				grad->setting.polarTurns = (int)value(4);
@@ -3109,7 +3198,7 @@ void ChartEditor::RunTransformTest(const std::string& script) {
 				const size_t segments = grad->keys.size() - 1;
 				const auto segment = (size_t)std::clamp((int)value(0), 0, (int)segments - 1);
 				if (value(0) < 0 || grad->setting.each.empty()) { grad->setting.SetEach(value(0) >= 0, segments, 0); }
-				if (value(0) >= 0) { grad->setting.SetEase(segment, GradationEase{ (EaseMode)(int)value(1), (EaseCurve)(int)value(2) }); }
+				if (value(0) >= 0) { grad->setting.SetEase(segment, EaseAt((int)value(1), (int)value(2))); }
 				TouchTransform();
 			}
 		}

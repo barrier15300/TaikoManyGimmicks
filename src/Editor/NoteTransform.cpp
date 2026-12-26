@@ -347,20 +347,13 @@ void GradationSetting::SpreadTimes(size_t count) {
 	for (size_t k = 0; k < count; ++k) { times[k] = count > 1 ? (double)k / (double)(count - 1) : 0; }
 }
 
-void GradationSetting::SetEase(size_t segment, const GradationEase& ease) {
-	if (segment < each.size()) {
-		each[segment] = ease;
-		return;
-	}
-	mode = (int)ease.mode;
-	curve = (int)ease.curve;
-}
+void GradationSetting::SetEase(size_t segment, const GradationEase& value) { (segment < each.size() ? each[segment] : ease) = value; }
 
 void GradationSetting::SetEach(bool on, size_t segments, size_t segment) {
-	const GradationEase ease = EaseOf(segment);
+	const GradationEase chosen = EaseOf(segment);
 	each.clear();
-	if (on) { each.assign(segments, ease); }
-	else { SetEase(segment, ease); }
+	if (on) { each.assign(segments, chosen); }
+	else { ease = chosen; }
 }
 
 bool GradationSetting::EvenTimes() const {
@@ -388,8 +381,7 @@ GradationRead GradationRead::Of(const ChartData& chart, size_t index, const Note
 	}
 	if (count < 2) { return read; }
 	read.ok = true;
-	read.setting.mode = std::clamp((int)g.EaseOf(0).mode, 0, (int)std::size(GradationSetting::ModeNames) - 1);
-	read.setting.curve = std::clamp((int)g.EaseOf(0).curve, 0, (int)std::size(GradationSetting::CurveNames) - 1);
+	read.setting.ease = g.EaseOf(0);
 	if (g.Eases.size() + 1 == count) { read.setting.each = g.Eases; }
 	read.setting.offsetSec = g.OffsetSec;
 	read.setting.motionSec = g.MotionTime;
@@ -839,14 +831,14 @@ std::vector<std::string> TransformWriter::GradationBlock(std::span<const NoteTra
 	std::vector<GradationEase> eases;
 	for (size_t k = 0; k + 1 < keys.size() && setting.each.size() + 1 == keys.size(); ++k) { eases.push_back(setting.EaseOf(k)); }
 	if (eases.empty()) { eases.push_back(setting.EaseOf(0)); }
-	const auto series = [&eases](auto&& index, const auto& names) {
-		const bool same = std::all_of(eases.begin(), eases.end(), [&](const GradationEase& ease) { return index(ease) == index(eases.front()); });
+	const auto series = [&eases](auto&& nameOf) {
+		const bool same = std::all_of(eases.begin(), eases.end(), [&](const GradationEase& ease) { return nameOf(ease) == nameOf(eases.front()); });
 		std::string text;
-		for (size_t k = 0; k < (same ? 1 : eases.size()); ++k) { text += (k > 0 ? "~" : "") + std::string(names[(size_t)std::clamp(index(eases[k]), 0, (int)std::size(names) - 1)]); }
+		for (size_t k = 0; k < (same ? 1 : eases.size()); ++k) { text += (k > 0 ? "~" : "") + nameOf(eases[k]); }
 		return text;
 	};
-	const std::string modes = series([](const GradationEase& ease) { return (int)ease.mode; }, GradationSetting::ModeNames);
-	const std::string curves = series([](const GradationEase& ease) { return (int)ease.curve; }, GradationSetting::CurveNames);
+	const std::string modes = series([](const GradationEase& ease) { return std::string(GradationSetting::ModeNames[(size_t)ease.mode]); });
+	const std::string curves = series([](const GradationEase& ease) { return ease.CurveName(); });
 	// (キーの時刻: 等しい間隔なら省く)
 	std::string times;
 	if (setting.times.size() == keys.size() && !setting.EvenTimes()) {

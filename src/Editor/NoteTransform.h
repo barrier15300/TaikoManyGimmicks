@@ -91,9 +91,8 @@ public:
 	static inline constexpr auto& ModeNames = Easing::ModeNames;
 	static inline constexpr auto& CurveNames = Easing::CurveNames;
 
-	int mode = 0;         // ModeNames の番号
-	int curve = 0;        // CurveNames の番号
-	std::vector<GradationEase> each; // 区間 (キーとキーの間) ごとの進み方と曲線 (キーの数 - 1 個。空なら、どの区間も mode・curve)
+	GradationEase ease;   // 進み方と曲線
+	std::vector<GradationEase> each; // 区間 (キーとキーの間) ごとの進み方と曲線 (キーの数 - 1 個。空なら、どの区間も ease)
 	double offsetSec = 0; // 始めの音符の判定の何秒前から変わり始めるか
 	double motionSec = 1; // 何秒かけて変わるか
 	int polarTurns = 0;   // 極座標で書くとき、終わりの角度に足す回転の数 (反時計回りが正)
@@ -102,10 +101,10 @@ public:
 	// 等しい間隔の時刻にする (count 個)
 	void SpreadTimes(size_t count);
 	bool EvenTimes() const;
-	void SetEase(size_t segment, const GradationEase& ease);
+	void SetEase(size_t segment, const GradationEase& value);
 	// 進み方・曲線を区間ごとに決めるか (segments: 区間の数。やめるなら、どの区間も segment のものに)
 	void SetEach(bool on, size_t segments, size_t segment);
-	GradationEase EaseOf(size_t segment) const { return segment < each.size() ? each[segment] : GradationEase{ (EaseMode)mode, (EaseCurve)curve }; }
+	const GradationEase& EaseOf(size_t segment) const { return segment < each.size() ? each[segment] : ease; }
 	bool operator==(const GradationSetting&) const = default;
 };
 

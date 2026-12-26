@@ -3,21 +3,7 @@
 namespace tmg {
 
 double Easing::Rate(double x, EaseMode mode, EaseCurve curve) {
-	switch (mode) {
-	case EaseMode::In:
-		return In(x, curve);
-	case EaseMode::Out:
-		return Out(x, curve);
-	case EaseMode::InOut: // 前半 In / 後半 Out
-		return x < 0.5 ?
-			In(x / 0.5, curve) / 2 :
-			0.5 + (Out((x - 0.5) / 0.5, curve) / 2);
-	case EaseMode::OutIn: // 前半 Out / 後半 In
-		return x < 0.5 ?
-			Out(x / 0.5, curve) / 2 :
-			0.5 + (In((x - 0.5) / 0.5, curve) / 2);
-	}
-	return x;
+	return Combine(x, mode, [curve](double t) { return In(t, curve); }, [curve](double t) { return Out(t, curve); });
 }
 
 double Easing::In(double x, EaseCurve curve) {
