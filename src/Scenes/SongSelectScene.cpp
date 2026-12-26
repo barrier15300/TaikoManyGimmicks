@@ -223,7 +223,7 @@ bool SongSelectScene::LoadForEditor() {
 	if (course < 0) { return false; }
 	sel.songIndex = songIndex;
 	sel.course = course;
-	ctx_.config.ChartCreateMode = true;
+	ctx_.EnterCreateModeForEditor();
 	ctx_.editor.OpenWhenLoaded();
 	StopPreview(); // 読み込み画面へ移る時点で試聴を止める
 	ctx_.scene.ChangeTo(SceneId::ChartLoad);

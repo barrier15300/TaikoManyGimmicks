@@ -35,19 +35,19 @@ private:
 };
 
 // ノーツ・小節線を置く数の目安 (ReserveNoteCapacity)。
-// ノーツは「0 でないノーツ文字の数 + 小節の数 (空の小節も 1 つ置く) + 命令の行の数 (命令を持たせるために 0 を置くことがある)」。
+// ノーツは「0 でないノーツ文字の数 + 小節の数 (空の小節も 1 つ置く) + 命令の行の続きの数 (命令を持たせるために 0 を置くことがある)」。
 // 0 の文字まで数えると、分割の細かい譜面 (ほとんどが 0) で、使わない置き場を何 GB も取ってしまう
 class NoteEstimate {
 public:
 	size_t noteChars = 0;
 	size_t bars = 0;
-	size_t commands = 0;
+	size_t commands = 0; // (続けて書いた命令は、合わせて 1 つ)
 	// 行 (コメントを除いたもの) 1 つを数える
 	void Count(std::string_view line) {
-		if (line.find('#') != std::string_view::npos) {
-			++commands;
-			return;
-		}
+		const bool command = line.find('#') != std::string_view::npos;
+		if (command && !inCommands_) { ++commands; }
+		if (command || !line.empty()) { inCommands_ = command; }
+		if (command) { return; }
 		for (char c : line) {
 			if (c >= '1' && c <= '9') { ++noteChars; }
 			if (c == ',') { ++bars; }
@@ -58,6 +58,9 @@ public:
 		bars += other.bars;
 		commands += other.commands;
 	}
+
+private:
+	bool inCommands_ = false;
 };
 
 // ノーツ・小節線の配列を先に確保しておく (読みながら何度も確保し直すと、メモリが断片化し、写す時間もかかるため)。
@@ -171,6 +174,14 @@ void MarkWrittenEvents(std::vector<Note>& notes) {
 		if (note.JPOSFlag == 2) { events |= WrittenEvent::Jpos; }
 		note.WrittenEvents = events;
 	}
+}
+
+// 初めの BPM と HiSpeed: 最初の音符を過ぎるまで (時刻 0 ちょうどのコマなど) は、その音符のもの (0 だと、#BMSCROLL・#HBSCROLL の音符の位置が決まらない)
+template<class Note>
+void SetFirstTempo(ChartData& chart, const std::vector<Note>& notes) {
+	if (notes.empty()) { return; }
+	chart.NowBPM = notes.front().BPM;
+	if constexpr (requires { notes.front().HiSpeed; }) { chart.NowHiSpeed = notes.front().HiSpeed; }
 }
 
 // 良 1 回の点

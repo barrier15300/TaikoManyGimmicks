@@ -73,7 +73,8 @@ public:
 
 	// スキンの elems を読み直す (Skin::LoadConfig の後に呼ぶ)。おかしな所はまとめて知らせる (落とさない)
 	// quiet: ダイアログで知らせない (コマンドラインから録画するとき。Skin.log には書く)
-	void Load(bool quiet = false);
+	// rereadAll: 前と同じスキンで、ファイルの大きさと更新時刻が変わっていない画像と音も読み直す
+	void Load(bool quiet = false, bool rereadAll = false);
 	// 画面を描く
 	void Draw(SkinScreen screen, const ScreenView& view = {});
 	// 最後に描いた画面 screen の、(x, y) にあるクリックできる範囲 (重なっていれば、後に描いたもの)
@@ -145,6 +146,7 @@ private:
 	void ReportError(const std::string& where, const std::string& error);
 	// 画面の時刻を進めて、start・hit・update を呼ぶ
 	void BeginFrame(SkinScreen screen);
+	void FollowOverlayClosing();
 	// 要素の関数を「読んだもの」と pushMore が積んだ引数 (個数を返す) で呼ぶ。エラーになったら、その関数を外して知らせる
 	// via: 関数を直接呼ばずに、これに (関数, 読んだもの, pushMore の引数) を渡して呼ぶ (引数に Lua の表などを作るとき)
 	template<class PushMore>
@@ -153,6 +155,7 @@ private:
 	void CallHits(Screen& screen);
 
 	GameContext& ctx_;
+	std::string loadedFolder_;                   // 前に読んだスキン (Skin::FolderName)
 	std::unique_ptr<ScriptResources> resources_; // (Lua より後に捨てる)
 	std::unique_ptr<ScriptState> state_;         // Lua の要素が 1 つも無ければ nullptr
 	std::unique_ptr<WasmRuntime> wasm_;          // WebAssembly を動かす仕組み (初めて .wasm を読むときに作る。要素より後に捨てる)

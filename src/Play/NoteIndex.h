@@ -107,7 +107,18 @@ public:
 		return a < b;
 	}
 
-	// 種類ごとのノーツ番号 (配列の順。JposNotes・EventNotes は、重ねた譜面では時刻の順)
+	// 命令 1 つ: time (秒) を過ぎると、ノーツ note の index 番目の命令が効く
+	class Step {
+	public:
+		double time = 0;
+		int note = 0;
+		int index = 0;
+	};
+	// 効く順に並べる (steps は書かれた順に渡す): 時刻の順。ただし、時刻 0 より前のもの (演奏を始めるとまとめて効く) と、
+	// 時刻が丸めの差しか違わないものは、それぞれまとめて、書かれた順のままにする
+	static void SortSteps(std::vector<Step>& steps);
+
+	// 種類ごとのノーツ番号 (配列の順。EventNotes は効く順、JposNotes も、重ねた譜面では時刻の順)
 	const std::vector<int>& RollNotes() const { return rollNotes_; }        // 連打・風船 (5, 6, 7, 9)
 	const std::vector<int>& SuddenNotes() const { return suddenNotes_; }    // SUDDEN が付いたもの (とその連打の終点)
 	const std::vector<int>& JposNotes() const { return jposNotes_; }        // JPOSSCROLL
@@ -140,7 +151,8 @@ private:
 	int buildRevision_ = 0;
 
 	TimeList all_;
-	std::array<TimeList, 5> byBranch_;  // BranchType ごと (Null, Normal, Expert, Master, NotDisplay)
+	bool plain_ = false;                // 分岐も重ねたノーツも無い (今叩ける分岐の一覧は、all_ と同じになるので作らない)
+	std::array<TimeList, 2> branchLists_; // 分岐の外・今の段のノーツの時刻順
 	std::array<const TimeList*, 2> onBranch_{};
 	int onBranchCount_ = 0;
 

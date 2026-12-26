@@ -135,8 +135,11 @@ bool Application::Initialize() {
 		std::error_code ignored;
 		std::filesystem::create_directories(Encoding::ToPath(config.SongFolders), ignored);
 	}
-	ctx_->songs.Scan(config.SongFolderPaths(), args.Records());
-	sys::Log("songs: " + std::to_string(ctx_->songs.Songs().size()));
+	if (args.Records()) { ctx_->songsReloadRequested = true; } // (録画する譜面だけを読む。曲の一覧は、録画を終えて選曲画面などへ移るときに)
+	else {
+		ctx_->songs.Scan(config.SongFolderPaths());
+		sys::Log("songs: " + std::to_string(ctx_->songs.Songs().size()));
+	}
 	ctx_->field.Initialize(skin, config);
 
 	config.NormalizeJudgeWindows();
@@ -151,8 +154,7 @@ bool Application::Initialize() {
 		if (args.Records()) { ctx_->record.Reserve(args.record); }
 		if (args.editor) {
 			// 譜面制作モードにして読み込み (止めた演奏画面)、読み終えたら譜面エディターを開く
-			// (設定を変えるのはこのプロセスの中だけ。ただし後でほかの設定を変えて config.json を書くと、一緒に書かれる)
-			ctx_->config.ChartCreateMode = true;
+			ctx_->EnterCreateModeForEditor();
 			ctx_->editor.OpenWhenLoaded();
 		}
 		director_->OpenOnStart(args.chartPath);

@@ -16,8 +16,9 @@ public:
 
 	// スキン folder (Skins の中のフォルダ名か、フォルダのパス。Skin::FolderPathOf) を読み込む。読み込み中は画面が止まるので、先にメッセージだけ出す。
 	// 画面の大きさ (skinconfig.json の rx・ry) が変わったら、ゲームの画面を作り直す (ウィンドウの大きさはそのまま。縦横比を保って映す)。
-	// keepScreenSize なら画面の大きさは変えない (動画を書き出している間。書き出す動画の大きさが変わらないように)
-	static void Load(GameContext& ctx, const std::string& folder, bool keepScreenSize);
+	// keepScreenSize なら画面の大きさは変えない (動画を書き出している間。書き出す動画の大きさが変わらないように)。
+	// rereadAll: 変わっていないように見える画像と音も読み直す (SkinElements::Load)
+	static void Load(GameContext& ctx, const std::string& folder, bool keepScreenSize, bool rereadAll = false);
 	// 今読むスキン (演奏している譜面が決めたものがあればそれ、無ければ設定 SkinFolderName)
 	static const std::string& Wanted(const GameContext& ctx);
 	// 譜面 chartPath が決めたスキン (SKIN:)。譜面のフォルダからのパスで、skinconfig.json のあるフォルダがあればそのパス (絶対パス)、

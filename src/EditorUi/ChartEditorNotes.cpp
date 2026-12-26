@@ -195,8 +195,8 @@ bool ChartEditor::CommitChartEdit(NoteEditing::Error error, const NoteEditing::E
 	}
 	const std::string notice = includeNotice_.empty() ? std::string() : "  " + includeNotice_;
 	if (!save) {
-		// (保存しない: 文は裏で読み直す。ゲームへは Ctrl+S・F5 で)
-		SetStatus(done.empty() ? done : done + "  " + ctx_.lang.Tr("(Ctrl+S で保存して、ゲームに反映)") + notice);
+		// (保存しない: 文は裏で読み直す。ゲームへは、保存・再生のときに)
+		SetStatus(done.empty() ? done : done + "  " + ctx_.lang.Tr("保存すると、ゲームに反映") + KeyHint(EditorKey::Save, "{0}") + notice);
 		return true;
 	}
 	if (!Save(*doc)) { return false; }
@@ -285,7 +285,7 @@ bool ChartEditor::SnapToGrid(double songTime, const ChartSourceMap::Measure*& me
 
 const ChartSourceMap::Measure* ChartEditor::MeasureForEdit(double chartTime) const {
 	const BranchType branch = NotesBranch();
-	const NoteLanes& lanes = snapLanes_[(size_t)branch];
+	const NoteLanes& lanes = snap_.lanes[(size_t)branch];
 	if (notesLane_ < 0 || lanes.count <= 1) { return NotesMap().MeasureAt(chartTime, branch); }
 	for (const ChartSourceMap::Measure& m : NotesMap().Measures()) {
 		if (m.branch != BranchType::Null && m.branch != branch) { continue; }
@@ -575,7 +575,7 @@ bool ChartEditor::PlaceCommandAt(double songTime, bool remove) {
 			SetStatus(lang.Tr("命令の値を入れてください"), true);
 			return false;
 		}
-		item.before = { cd.TMGChartFlag ? std::string(choice.name) + "(" + value + ")" : std::string(choice.name) + " " + value };
+		item.before = { cd.IsTmg() ? std::string(choice.name) + "(" + value + ")" : std::string(choice.name) + " " + value };
 	}
 	NoteEditing::Edit inserted;
 	NoteEditing::Error error = NoteEditing::InsertCommands(lines, std::span<const NoteEditing::CommandInsert>(&item, 1), kCommandKinds, inserted);
@@ -603,7 +603,7 @@ void ChartEditor::ClickNote(double songTime) {
 		int count = 0, after = 0;
 		double start = 0, length = 0;
 		if (PositionAfterEnd(songTime, count, after, start, length)) {
-			rollPending_ = false;
+			rollStart_.reset();
 			AppendMeasures(count, after, EditorDraw::IsRollStart(noteType_) ? '0' : noteType_);
 			return;
 		}
@@ -611,32 +611,29 @@ void ChartEditor::ClickNote(double songTime) {
 		return;
 	}
 	if (!EditorDraw::IsRollStart(noteType_)) {
-		rollPending_ = false;
+		rollStart_.reset();
 		PlaceNote(*measure, TicksOf(*measure), position, noteType_);
 		return;
 	}
 	// 連打・風船: 1 回目で始まり、2 回目で終わり (2 回続けて置いた間が連打になる)
-	if (!rollPending_) {
-		rollPending_ = true;
-		rollBarline_ = measure->barline;
-		rollGrid_ = TicksOf(*measure);
-		rollPosition_ = position;
+	if (!rollStart_) {
+		rollStart_ = RollStart{ measure->barline, TicksOf(*measure), position };
 		SetStatus(lang.Tr("連打の片方の端を決めました。もう片方の端をクリックしてください (右クリック・Esc でやめる)"));
 		return;
 	}
-	rollPending_ = false;
-	const ChartSourceMap::Measure* first = NotesMap().MeasureOfBarline(rollBarline_);
+	const RollStart start = *std::exchange(rollStart_, std::nullopt);
+	const ChartSourceMap::Measure* first = NotesMap().MeasureOfBarline(start.barline);
 	if (first == nullptr) {
 		SetStatus(lang.Tr("その時刻の小節が見つかりません"), true);
 		return;
 	}
-	PlaceRoll(*first, rollGrid_, rollPosition_, *measure, TicksOf(*measure), position, noteType_);
+	PlaceRoll(*first, start.grid, start.position, *measure, TicksOf(*measure), position, noteType_);
 }
 
 void ChartEditor::EraseNote(double songTime) {
 	const Localization& lang = ctx_.lang;
-	if (rollPending_) {
-		rollPending_ = false;
+	if (rollStart_) {
+		rollStart_.reset();
 		SetStatus(lang.Tr("連打を置くのをやめました"));
 		return;
 	}
@@ -686,7 +683,7 @@ void ChartEditor::DrawNotesBranchChoice() {
 		for (int i = 0; i < 4; ++i) {
 			if (ui_->Selectable(names[(size_t)i] + "###notesBranch" + std::to_string(i), index == i)) {
 				notesBranch_ = (BranchType)i;
-				rollPending_ = false;
+				rollStart_.reset();
 			}
 		}
 		ui_->EndCombo();
@@ -755,7 +752,7 @@ void ChartEditor::DrawNotesToolbar() {
 		if (colored) { ui_->PushTextColor(choice.color); }
 		if (ui_->ToggleButton(lang.Tr(choice.label) + "###mode" + std::to_string(i), selected, true)) {
 			noteCommand_ = i;
-			rollPending_ = false;
+			rollStart_.reset();
 		}
 		if (colored) { ui_->PopTextColor(); }
 		if (i > 0 && ui_->IsItemHovered(gui::HoverDelay)) {
@@ -796,7 +793,7 @@ void ChartEditor::DrawNotesToolbar() {
 		ui_->PushTextColor(selected ? Rgba(255, 255, 255) : color);
 		if (ui_->ToggleButton(lang.Tr(choice.label) + "###type" + choice.type, selected, true)) {
 			noteType_ = choice.type;
-			rollPending_ = false;
+			rollStart_.reset();
 		}
 		ui_->PopTextColor();
 		if (const std::string key = keys_->Name(NoteKeyOf(choice.type)); !key.empty() && ui_->IsItemHovered(gui::HoverDelay)) { ui_->SetTooltip(lang.Format("{0} キー", key)); }
@@ -826,26 +823,20 @@ void ChartEditor::UpdateNotesSnapshot() {
 		if (reloadRequested_ || mapStale_ || !ctx_.scene.Is(SceneId::Playing) || game.BarlineDatas.empty()) { return; }
 		key = mapGeneration_;
 	}
-	if (snapGeneration_ == key) { return; }
-	snapGeneration_ = key;
-	rollPending_ = false; // (小節が変わったかもしれないので、置きかけの連打はやめる)
+	if (snap_.generation == key) {
+		if (snap_.branch != ctx_.session.chart.NowBranchFlag) { UpdateSnapshotTempo(); } // (演奏中に分岐が変わった)
+		return;
+	}
+	snap_.generation = key;
+	rollStart_.reset(); // (小節が変わったかもしれないので、置きかけの連打はやめる)
 	const ChartData& cd = NotesChart();
-	const ChartData& game = ctx_.session.chart; // (演奏中の分岐は、ゲームのもの)
-	snapMeasures_ = NotesMap().Measures();
-	snapNotes_.clear();
-	snapMarkers_.clear();
+	const ChartSourceMap& map = NotesMap();
+	const ChartLines& source = NotesSource();
+	snap_.measures = map.Measures();
+	snap_.notes.clear();
+	snap_.markers.clear();
 	cd.ForEachNoteList([&](const auto& notes) {
-		snapNotes_.reserve(notes.size());
-		double bpm = std::numeric_limits<double>::quiet_NaN();
-		snapBpm_.clear();
-		snapTempoNotes_.clear();
-		// (拍の位置: 前のノーツからの時刻の差 (#DELAY の分を除く。戻るときは引く) × 前のノーツの BPM ÷ 60 を足していく。
-		//  BPM の変わるところ・#DELAY は空白でもノーツとして残っているので、区間ごとの BPM で数えられる。
-		//  区間: BPM が変わる・1ms より長い #DELAY・時刻が戻るところで分ける)
-		using Note = std::decay_t<decltype(notes.front())>;
-		const Note* previous = nullptr;
-		double beat = 0;
-		int segment = 0;
+		snap_.notes.reserve(notes.size());
 		for (const auto& note : notes) {
 			SnapNote item;
 			item.AbsTime = note.AbsTime;
@@ -854,38 +845,19 @@ void ChartEditor::UpdateNotesSnapshot() {
 			item.DummyFlag = note.DummyFlag;
 			item.RollFlag = note.RollFlag;
 			item.RollEndIndex = note.RollEndIndex;
-			snapNotes_.push_back(item);
-			// 今の分岐の、BPM の変わるところ (BPM で流すのに使う。#LAYERSTART で重ねたノーツの BPM は、元の流れの速さではないので除く)
-			if (!game.OnPlayableBranch(note)) { continue; }
-			if (note.BPM != bpm && !note.Overlay()) {
-				snapBpm_.emplace_back(note.AbsTime - cd.BlankTime, note.BPM);
-				bpm = note.BPM;
-			}
-			if (previous != nullptr) {
-				const double gap = note.AbsTime - previous->AbsTime - previous->DelayTime;
-				beat += gap * std::abs(previous->BPM) / 60;
-				if (note.BPM != previous->BPM || std::abs(previous->DelayTime) > 1e-3 || gap < -1e-3) { ++segment; }
-			}
-			previous = &note;
-			const bool hit = (note.Type >= '1' && note.Type <= '4') || note.Type == 'A' || note.Type == 'B';
-			if (hit && !note.DummyFlag) { snapTempoNotes_.push_back({ note.AbsTime - cd.BlankTime, beat, segment }); }
+			snap_.notes.push_back(item);
 		}
 	});
-	// (時刻の順に。同じ区間の同時のノーツは 1 つに)
-	std::stable_sort(snapTempoNotes_.begin(), snapTempoNotes_.end(), [](const TempoEstimate::NoteAnchor& x, const TempoEstimate::NoteAnchor& y) { return x.time < y.time; });
-	snapTempoNotes_.erase(std::unique(snapTempoNotes_.begin(), snapTempoNotes_.end(), [](const TempoEstimate::NoteAnchor& x, const TempoEstimate::NoteAnchor& y) {
-		return x.segment == y.segment && std::abs(x.time - y.time) <= 1e-3;
-	}), snapTempoNotes_.end());
-	notesWarp_.Build(snapBpm_);
+	UpdateSnapshotTempo();
 	// 時間の範囲が重なった小節を並べる段 (分岐ごと)
-	for (size_t b = 0; b < snapLanes_.size(); ++b) {
-		NoteLanes& lanes = snapLanes_[b];
+	for (size_t b = 0; b < snap_.lanes.size(); ++b) {
+		NoteLanes& lanes = snap_.lanes[b];
 		lanes = NoteLanes();
-		lanes.ofNote.assign(snapNotes_.size(), 0);
+		lanes.ofNote.assign(snap_.notes.size(), 0);
 		// (元の流れの小節を先に、文の順に。その後ろに、#LAYERSTART で重ねた範囲を 1 つずつ)
 		std::vector<const ChartSourceMap::Measure*> order;
 		std::map<int, LaneSpan> layers; // (重ねた範囲ごとの、時間の範囲)
-		for (const ChartSourceMap::Measure& m : snapMeasures_) {
+		for (const ChartSourceMap::Measure& m : snap_.measures) {
 			if (m.branch != BranchType::Null && (size_t)m.branch != b) { continue; }
 			order.push_back(&m);
 			if (m.layer != 0) { layers.try_emplace(m.layer, m.Low(), m.High()).first->second.Add(m.Low(), m.High()); }
@@ -928,34 +900,83 @@ void ChartEditor::UpdateNotesSnapshot() {
 			// 音符: この小節線の FirstNote から、次の小節線の FirstNote の前まで
 			if (lane == 0 || !known) { continue; }
 			const int first = cd.BarlineDatas[(size_t)m->barline].FirstNote;
-			const int last = m->barline + 1 < (int)cd.BarlineDatas.size() ? cd.BarlineDatas[(size_t)m->barline + 1].FirstNote : (int)snapNotes_.size();
-			for (int i = (std::max)(first, 0); i < (std::min)(last, (int)snapNotes_.size()); ++i) { lanes.ofNote[(size_t)i] = (unsigned char)lane; }
+			const int last = m->barline + 1 < (int)cd.BarlineDatas.size() ? cd.BarlineDatas[(size_t)m->barline + 1].FirstNote : (int)snap_.notes.size();
+			for (int i = (std::max)(first, 0); i < (std::min)(last, (int)snap_.notes.size()); ++i) { lanes.ofNote[(size_t)i] = (unsigned char)lane; }
 		}
 		lanes.count = (std::max)(1, (int)uses.size());
 	}
 	// 命令の印: 譜面の文に書いてある命令 (#START・#END と分岐の段の印を除く) と、それが効く時刻
 	std::vector<BranchType> branchOf; // (小節線の番号 → 分岐)
-	for (const ChartSourceMap::Measure& m : snapMeasures_) {
+	for (const ChartSourceMap::Measure& m : snap_.measures) {
 		if (m.barline >= (int)branchOf.size()) { branchOf.resize((size_t)m.barline + 1, BranchType::Null); }
 		branchOf[(size_t)m.barline] = m.branch;
 	}
-	for (int i = 0; i < (int)NotesLines().size(); ++i) {
-		const std::string_view name = NoteEditing::CommandNameOf(NotesLines()[(size_t)i]);
+	// (文には、ほかの難易度も書いてある: 読み込んだ難易度の所 (前の #END の後ろから、その #END まで) だけを見る)
+	const std::vector<std::string>& lines = source.lines;
+	auto isEnd = [&lines](int i) { return NoteEditing::CommandNameOf(lines[(size_t)i]) == "#END"; };
+	int first = (int)lines.size(), last = -1;
+	for (const ChartSourceMap::Measure& m : snap_.measures) {
+		first = (std::min)(first, m.firstLine);
+		last = (std::max)(last, m.endLine);
+	}
+	while (first > 0 && !isEnd(first - 1)) { --first; }
+	while (last >= 0 && last + 1 < (int)lines.size() && !isEnd(last)) { ++last; }
+	for (int i = first; i <= last; ++i) {
+		const std::string_view name = NoteEditing::CommandNameOf(lines[(size_t)i]);
 		if (name.empty() || name == "#START" || name == "#END" || name == "#N" || name == "#E" || name == "#M" || name == "#BRANCHEND") { continue; }
 		int barline = 0;
 		double time = 0;
-		if (!NotesMap().PositionOfLine(NotesLines(), i, barline, time)) { continue; }
+		if (!map.PositionOfLine(lines, i, barline, time)) { continue; }
 		SnapMarker marker;
 		marker.time = time;
-		marker.text = Text::Trim(NotesLines()[(size_t)i]);
-		marker.line = i;
-		marker.label = ChartLineLabel(NotesSource(), i);
+		marker.text = Text::Trim(lines[(size_t)i]);
+		marker.label = ChartLineLabel(source, i);
 		marker.branch = barline >= 0 && barline < (int)branchOf.size() ? branchOf[(size_t)barline] : BranchType::Null;
 		marker.color = name == "#BPMCHANGE" ? Rgba(255, 120, 120) : name == "#MEASURE" ? Rgba(200, 160, 255)
 			: name == "#SCROLL" ? Rgba(120, 220, 120) : Rgba(197, 134, 192);
-		snapMarkers_.push_back(std::move(marker));
+		snap_.markers.push_back(std::move(marker));
 	}
-	std::stable_sort(snapMarkers_.begin(), snapMarkers_.end(), [](const SnapMarker& a, const SnapMarker& b) { return a.time < b.time; });
+	std::stable_sort(snap_.markers.begin(), snap_.markers.end(), [](const SnapMarker& a, const SnapMarker& b) { return a.time < b.time; });
+}
+
+void ChartEditor::UpdateSnapshotTempo() {
+	const ChartData& cd = NotesChart();
+	const ChartData& game = ctx_.session.chart; // (演奏中の分岐は、ゲームのもの)
+	snap_.branch = game.NowBranchFlag;
+	snap_.bpm.clear();
+	snap_.tempoNotes.clear();
+	cd.ForEachNoteList([&](const auto& notes) {
+		double bpm = std::numeric_limits<double>::quiet_NaN();
+		// (拍の位置: 前のノーツからの時刻の差 (#DELAY の分を除く。戻るときは引く) × 前のノーツの BPM ÷ 60 を足していく。
+		//  BPM の変わるところ・#DELAY は空白でもノーツとして残っているので、区間ごとの BPM で数えられる。
+		//  区間: BPM が変わる・1ms より長い #DELAY・時刻が戻るところで分ける)
+		using Note = std::decay_t<decltype(notes.front())>;
+		const Note* previous = nullptr;
+		double beat = 0;
+		int segment = 0;
+		for (const auto& note : notes) {
+			// 今の分岐の、BPM の変わるところ (BPM で流すのに使う。#LAYERSTART で重ねたノーツの BPM は、元の流れの速さではないので除く)
+			if (!game.OnPlayableBranch(note)) { continue; }
+			if (note.BPM != bpm && !note.Overlay()) {
+				snap_.bpm.emplace_back(note.AbsTime - cd.BlankTime, note.BPM);
+				bpm = note.BPM;
+			}
+			if (previous != nullptr) {
+				const double gap = note.AbsTime - previous->AbsTime - previous->DelayTime;
+				beat += gap * std::abs(previous->BPM) / 60;
+				if (note.BPM != previous->BPM || std::abs(previous->DelayTime) > 1e-3 || gap < -1e-3) { ++segment; }
+			}
+			previous = &note;
+			const bool hit = (note.Type >= '1' && note.Type <= '4') || note.Type == 'A' || note.Type == 'B';
+			if (hit && !note.DummyFlag) { snap_.tempoNotes.push_back({ note.AbsTime - cd.BlankTime, beat, segment }); }
+		}
+	});
+	// (時刻の順に。同じ区間の同時のノーツは 1 つに)
+	std::stable_sort(snap_.tempoNotes.begin(), snap_.tempoNotes.end(), [](const TempoEstimate::NoteAnchor& x, const TempoEstimate::NoteAnchor& y) { return x.time < y.time; });
+	snap_.tempoNotes.erase(std::unique(snap_.tempoNotes.begin(), snap_.tempoNotes.end(), [](const TempoEstimate::NoteAnchor& x, const TempoEstimate::NoteAnchor& y) {
+		return x.segment == y.segment && std::abs(x.time - y.time) <= 1e-3;
+	}), snap_.tempoNotes.end());
+	snap_.warp.Build(snap_.bpm);
 }
 
 void ChartEditor::DrawNotesPanel() {
@@ -985,7 +1006,7 @@ void ChartEditor::DrawNotesPanel() {
 		ChartEditor& e;
 		WarpScope(ChartEditor& editor, const TimeWarp* warp) : e(editor) { e.axisWarp_ = warp; }
 		~WarpScope() { e.axisWarp_ = nullptr; }
-	} warpScope(*this, notesBpmFlow_ && !notesWarp_.knots.empty() ? &notesWarp_ : nullptr);
+	} warpScope(*this, notesBpmFlow_ && !snap_.warp.knots.empty() ? &snap_.warp : nullptr);
 	FollowPlayhead();
 	const Localization& lang = ctx_.lang;
 	DrawNotesToolbar();
@@ -1018,13 +1039,13 @@ void ChartEditor::DrawNotesPanel() {
 	if (parallel) { rows = { BranchType::Normal, BranchType::Expert, BranchType::Master }; }
 	else { rows = { editing }; }
 	bool splitLanes = false; // (重なった小節を上下に分けている段がある)
-	for (BranchType b : rows) { splitLanes = splitLanes || snapLanes_[(size_t)b].count > 1; }
+	for (BranchType b : rows) { splitLanes = splitLanes || snap_.lanes[(size_t)b].count > 1; }
 	const float bandTop = p0.y + lineHeight;
 	const float bandBottom = parallel || splitLanes ? p1.y - lineHeight - 4 : p1.y; // (並べる・分けるときは、下の端の使い方の行と重ねない)
 	const float rowHeight = (std::max)((bandBottom - bandTop) / (float)rows.size(), 8.0f);
 	// (時間の重なった小節があれば、段の中をさらに上下に分ける: 小節の段 l の音符の高さ。
 	// VisibleNoteLanes 段より多ければ、その段の数の高さで出し、laneScroll_ の分だけ縦に送る)
-	auto lanesOf = [&](size_t row) -> const NoteLanes& { return snapLanes_[(size_t)rows[row]]; };
+	auto lanesOf = [&](size_t row) -> const NoteLanes& { return snap_.lanes[(size_t)rows[row]]; };
 	auto scrollable = [&](size_t row) { return lanesOf(row).count > VisibleNoteLanes; };
 	auto subHeight = [&](size_t row) { return rowHeight / (float)(std::min)(lanesOf(row).count, VisibleNoteLanes); };
 	auto maxScroll = [&](size_t row) { return (float)(std::max)(lanesOf(row).count - VisibleNoteLanes, 0); };
@@ -1100,7 +1121,7 @@ void ChartEditor::DrawNotesPanel() {
 			if (r > 0) { draw->Line(Vec2(p0.x, top), Vec2(p1.x, top), Rgba(255, 255, 255, 30)); }
 		}
 	}
-	if (!snapMeasures_.empty()) {
+	if (!snap_.measures.empty()) {
 		// 小節 (分岐の外と、段の分岐) と、その分割の線 (詰まりすぎるなら拍だけ・小節線だけ)。
 		// 譜面を読み直している間も、前に読んだものを出しておく (置いたときに点滅しない)
 		for (size_t r = 0; r < rows.size(); ++r) {
@@ -1117,7 +1138,7 @@ void ChartEditor::DrawNotesPanel() {
 			}
 			BranchType previous = BranchType::Null;
 			std::vector<LabelSpots> laneSpots((size_t)lanes.count);
-			for (const ChartSourceMap::Measure& m : snapMeasures_) {
+			for (const ChartSourceMap::Measure& m : snap_.measures) {
 				if (m.branch != BranchType::Null && m.branch != rows[r]) { continue; }
 				const bool branchStart = m.branch != previous;
 				previous = m.branch;
@@ -1169,7 +1190,7 @@ void ChartEditor::DrawNotesPanel() {
 		// 重なるなら書かない。先に場所を取るのは、カーソルの小節・いちばん上の段の小節・下の段の小節の順
 		const size_t editRow = (size_t)std::distance(rows.begin(), std::find(rows.begin(), rows.end(), editing));
 		std::array<std::vector<const ChartSourceMap::Measure*>, 3> labelled;
-		for (const ChartSourceMap::Measure& m : snapMeasures_) {
+		for (const ChartSourceMap::Measure& m : snap_.measures) {
 			if (m.branch != BranchType::Null && m.branch != editing) { continue; }
 			const float x0 = view.X(m.start), x1 = view.X(m.end);
 			if ((std::max)(x0, x1) < p0.x || (std::min)(x0, x1) > p1.x) { continue; }
@@ -1204,8 +1225,8 @@ void ChartEditor::DrawNotesPanel() {
 		const float labelTop = p0.y + lineHeight + 2;
 		float rowEnd[2] = { -FLT_MAX, -FLT_MAX };
 		size_t i = 0;
-		while (i < snapMarkers_.size()) {
-			const SnapMarker& first = snapMarkers_[i];
+		while (i < snap_.markers.size()) {
+			const SnapMarker& first = snap_.markers[i];
 			if (first.branch != BranchType::Null && first.branch != editing) {
 				++i;
 				continue;
@@ -1214,8 +1235,8 @@ void ChartEditor::DrawNotesPanel() {
 			// (まとめるもの: 同じ分岐の印で、6px の中)
 			size_t end = i + 1, count = 1;
 			std::string label = first.text;
-			while (end < snapMarkers_.size() && view.X(snapMarkers_[end].time) - x < 6) {
-				const SnapMarker& next = snapMarkers_[end];
+			while (end < snap_.markers.size() && view.X(snap_.markers[end].time) - x < 6) {
+				const SnapMarker& next = snap_.markers[end];
 				if (next.branch == BranchType::Null || next.branch == editing) {
 					if (++count == 2) { label += " / " + next.text; }
 				}
@@ -1250,12 +1271,12 @@ void ChartEditor::DrawNotesPanel() {
 		view.laneY = laneOf(r);
 		view.branch = rows[r];
 		const bool clipped = pushRowClip(r);
-		if (!snapNotes_.empty()) {
+		if (!snap_.notes.empty()) {
 			// (重なった小節を分けているときは、音符をその小節の段に)
 			const NoteLanes& lanes = lanesOf(r);
 			view.noteLanes = lanes.count > 1 ? &lanes.ofNote : nullptr;
 			view.laneStep = subHeight(r);
-			EditorDraw::Notes(snapNotes_, view);
+			EditorDraw::Notes(snap_.notes, view);
 			view.noteLanes = nullptr;
 		}
 		else { cd.ForEachNoteList([&view](const auto& notes) { EditorDraw::Notes(notes, view); }); }
@@ -1279,13 +1300,13 @@ void ChartEditor::DrawNotesPanel() {
 	}
 	view.laneY = laneAt(activeRow, (std::max)(notesLane_, 0)); // (置く印・置きかけの連打は、マウスのある段に)
 	view.branch = rows[activeRow];
-	if (cd.BarlineDatas.empty() && snapMeasures_.empty()) { draw->Text(Vec2(p0.x + 8, view.laneY - 8), EditorDraw::DimTextColor, lang.Tr("譜面を読み込んでいません")); }
+	if (cd.BarlineDatas.empty() && snap_.measures.empty()) { draw->Text(Vec2(p0.x + 8, view.laneY - 8), EditorDraw::DimTextColor, lang.Tr("譜面を読み込んでいません")); }
 	// 下の端: 置けない理由・置きかけの連打・使い方 (読み直している間は、使い方のまま)
 	{
 		const Vec2 at(p0.x + 6, p1.y - lineHeight - 3);
 		if (noteCommand_ > 0 && (canEdit || reloading)) { draw->Text(at, EditorDraw::DimTextColor, lang.Format("左クリックで {0} の命令を置く・右クリックで消す (拍子は小節の頭)", kCommandChoices[(size_t)noteCommand_].name)); }
 		else if (!canEdit && !reloading) { draw->Text(at, Rgba(255, 153, 102), reason); }
-		else if (rollPending_) { draw->Text(at, Rgba(255, 217, 77), lang.Tr("連打のもう片方の端をクリック (右クリック・Esc でやめる)")); }
+		else if (rollStart_) { draw->Text(at, Rgba(255, 217, 77), lang.Tr("連打のもう片方の端をクリック (右クリック・Esc でやめる)")); }
 		else if (scrollable(activeRow)) { draw->Text(at, EditorDraw::DimTextColor, lang.Tr("左クリックで置く・右クリックで消す (連打・風船は 2 回クリックした間)。Alt + ホイール・右の端の棒で重なった小節の段を送る")); }
 		else { draw->Text(at, EditorDraw::DimTextColor, lang.Tr("左クリックで置く・右クリックで消す (連打・風船は 2 回クリックした間)")); }
 	}
@@ -1301,9 +1322,9 @@ void ChartEditor::DrawNotesPanel() {
 	radius *= view.noteScale;
 	const ColorA ghost = (color & 0x00FFFFFF) | 0x90000000;
 	// 連打の 1 つ目の端 (と、マウスまでの帯)
-	if (rollPending_ && canEdit) {
-		if (const ChartSourceMap::Measure* first = NotesMap().MeasureOfBarline(rollBarline_)) {
-			const float x = view.X(first->TimeAt((double)rollPosition_ / rollGrid_));
+	if (rollStart_ && canEdit) {
+		if (const ChartSourceMap::Measure* first = NotesMap().MeasureOfBarline(rollStart_->barline)) {
+			const float x = view.X(first->TimeAt((double)rollStart_->position / rollStart_->grid));
 			if (snappedOk) {
 				const float xMouse = view.X(snapped + cd.BlankTime);
 				draw->Fill(Vec2((std::min)(x, xMouse), view.laneY - radius * 0.6f), Vec2((std::max)(x, xMouse), view.laneY + radius * 0.6f), (color & 0x00FFFFFF) | 0x60000000);
@@ -1311,7 +1332,7 @@ void ChartEditor::DrawNotesPanel() {
 			draw->Disc(Vec2(x, view.laneY), radius, color);
 			draw->Circle(Vec2(x, view.laneY), radius + 3, Rgba(255, 255, 255, 220), 2);
 		}
-		else { rollPending_ = false; }
+		else { rollStart_.reset(); }
 	}
 	if (snappedOk && noteCommand_ > 0) {
 		// 命令を置く位置 (拍子は小節の頭)
@@ -1355,28 +1376,28 @@ void ChartEditor::DrawNotesPanel() {
 			if (keys_->Pressed(*ui_, NoteKeyOf(choice.type))) {
 				noteType_ = choice.type;
 				noteCommand_ = 0;
-				rollPending_ = false;
+				rollStart_.reset();
 			}
 		}
 		for (int i = 1; i < (int)std::size(kCommandChoices); ++i) {
 			if (keys_->Pressed(*ui_, CommandKeyOf(i))) {
 				commandValueFocus_ = noteCommand_ == i;
 				noteCommand_ = i;
-				rollPending_ = false;
+				rollStart_.reset();
 			}
 		}
 		if (keys_->Pressed(*ui_, EditorKey::NotesBranch) && ChartHasBranches()) {
 			notesBranch_ = (BranchType)(((int)notesBranch_ + 1) % 4); // (演奏中 → 普通 → 玄人 → 達人 → 演奏中)
-			rollPending_ = false;
+			rollStart_.reset();
 		}
 	}
-	if (rollPending_ && ui_->IsWindowFocused() && keys_->Pressed(*ui_, EditorKey::NotesCancel)) {
-		rollPending_ = false;
+	if (rollStart_ && ui_->IsWindowFocused() && keys_->Pressed(*ui_, EditorKey::NotesCancel)) {
+		rollStart_.reset();
 		SetStatus(lang.Tr("連打を置くのをやめました"));
 	}
 	if (hoveredFirst != nullptr) {
 		// 命令の印にマウスを乗せている: まとめた命令の一覧
-		const size_t first = (size_t)(hoveredFirst - snapMarkers_.data());
+		const size_t first = (size_t)(hoveredFirst - snap_.markers.data());
 		ShowCommandList(first, hoveredCount, editing, view.X(hoveredFirst->time) - 4, p0.y + lineHeight + 2, markerY);
 	}
 	else if (snappedOk) { ui_->SetTooltip(lang.Format("小節 {0} の {1}/{2}", measure->barline, position, TicksOf(*measure))); }
@@ -1388,10 +1409,10 @@ void ChartEditor::DrawNotesPanel() {
 
 void ChartEditor::ShowCommandList(size_t first, size_t count, BranchType branch, float x, float above, float below) {
 	CommandListState& list = commandList_;
-	const double time = snapMarkers_[first].time - ctx_.session.chart.BlankTime;
+	const double time = snap_.markers[first].time - ctx_.session.chart.BlankTime;
 	std::vector<SnapMarker> items;
-	for (size_t k = first; k < first + count && k < snapMarkers_.size(); ++k) {
-		if (snapMarkers_[k].branch == BranchType::Null || snapMarkers_[k].branch == branch) { items.push_back(snapMarkers_[k]); }
+	for (size_t k = first; k < first + count && k < snap_.markers.size(); ++k) {
+		if (snap_.markers[k].branch == BranchType::Null || snap_.markers[k].branch == branch) { items.push_back(snap_.markers[k]); }
 	}
 	list.fresh = list.fresh || time != list.time || items.size() != list.items.size();
 	list.items = std::move(items);

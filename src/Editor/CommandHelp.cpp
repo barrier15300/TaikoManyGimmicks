@@ -39,7 +39,7 @@ constexpr CommandHelp kCommands[] = {
 	{ "#SUDDEN", TrKey("#SUDDEN(出る秒, 動く秒)"), TrKey("#SUDDEN 出る秒 動く秒"), TrKey("判定の「出る秒」前に出て、「動く秒」前まで止まってから動く (両方 0 以下でやめる)"), false },
 	// 判定枠を動かす
 	{ "#JPOSSCROLL", TrKey("#JPOSSCROLL(秒, x)  /  #JPOSSCROLL(秒, x, y)"), TrKey("#JPOSSCROLL 秒 距離 向き (0 左・1 右)"),
-		TrKey("判定枠を、秒かけて動かす (Default と書いた軸は元の位置へ)"), false },
+		TrKey("判定枠を、秒かけて動かす (どちらかの軸に Default と書くと、両方の軸が元の位置へ戻る)"), false },
 	// 譜面分岐
 	{ "#BRANCHSTART", TrKey("#BRANCHSTART(条件, 玄人, 達人)"), TrKey("#BRANCHSTART 条件,玄人,達人"),
 		TrKey("分岐の始まり。条件は p 精度 (%)・r 連打の数・s スコア。値以上でその段になる"), false },
@@ -74,10 +74,10 @@ constexpr CommandHelp kCommands[] = {
 	// 読み込みのときに、読む行を決める (.tmg)
 	{ "#IF", TrKey("#IF(条件)"), nullptr, TrKey("条件が真なら、#ELSEIF・#ELSE・#IFEND までを読む (条件: 数式と == != < <= > >= && || !。0 でなければ真)"), false },
 	{ "#ELSEIF", TrKey("#ELSEIF(条件)"), nullptr, TrKey("前の #IF・#ELSEIF が偽で、この条件が真なら、次の #ELSEIF・#ELSE・#IFEND までを読む"), false },
-	{ "#ELSE", TrKey("#ELSE()"), nullptr, TrKey("前の #IF・#ELSEIF がどれも偽なら、#IFEND までを読む"), false },
-	{ "#IFEND", TrKey("#IFEND()"), nullptr, TrKey("#IF のまとまりの終わり"), false },
+	{ "#ELSE", TrKey("#ELSE()"), nullptr, TrKey("前の #IF・#ELSEIF がどれも偽なら、#IFEND までを読む"), true },
+	{ "#IFEND", TrKey("#IFEND()"), nullptr, TrKey("#IF のまとまりの終わり"), true },
 	{ "#LOOP", TrKey("#LOOP(回数[, 名前])"), nullptr, TrKey("#LOOPEND までを、回数だけくり返して読む。名前を書くと、その中で何回目か (0 から) を表す整数として使える"), false },
-	{ "#LOOPEND", TrKey("#LOOPEND()"), nullptr, TrKey("#LOOP のまとまりの終わり"), false },
+	{ "#LOOPEND", TrKey("#LOOPEND()"), nullptr, TrKey("#LOOP のまとまりの終わり"), true },
 };
 
 } // namespace

@@ -63,6 +63,7 @@ private:
 		long long frames = 0;
 		std::vector<std::vector<float>> lows, highs; // 段ごとの最小・最大 ([0] が BinFrames サンプルずつ。段が上がるごとに 4 倍)
 		std::vector<float> rms;
+		double rmsHopSec = 0, rmsCenterSec = 0; // rms の間隔 (サンプルの数に丸めたもの) と、窓の始めから真ん中まで (秒)
 		float maxRms = 0;
 		std::vector<double> onsets;
 		std::shared_ptr<const Spectrogram> spectrum;

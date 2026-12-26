@@ -27,7 +27,6 @@ public:
 	// 要素のファイル 1 つを読むのに使うもの (Load に渡す)
 	class LoadJob {
 	public:
-		SkinElements* elements = nullptr;
 		std::string name;   // elems に書いた名前 ("background.lua")
 		std::string source; // ファイルの中身 (UTF-8)
 		Functions functions;                // 結果

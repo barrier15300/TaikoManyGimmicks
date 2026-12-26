@@ -96,10 +96,10 @@ public:
 	Handles<ScriptVertexShader>& VertexShaders() { return vertexShaders_; }
 	Handles<ScriptModel>& Models() { return models_; }
 	Handles<ScriptSound>& Sounds() { return sounds_; }
-	// 音符を順に読む (tmg_notes_begin・tmg_notes_next)
+	// 音符を順に読む (前の形の tmg_notes_begin・tmg_notes_next だけが使う)
 	class NoteCursor {
 	public:
-		size_t next = 0;
+		std::int32_t next = 0; // 続きを探す番号 (もう無ければ -1)
 		double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
 	};
 	NoteCursor& Notes() { return notes_; }

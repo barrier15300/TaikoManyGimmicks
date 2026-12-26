@@ -35,14 +35,14 @@ void SkinSound::Play(SkinElements& elements, const ScriptSound& sound, double vo
 
 void SkinSound::Stop(SkinElements& elements, const ScriptSound& sound) {
 	if (SeLog* log = ExportLog(elements)) {
-		log->StopSkinSound(sound.path);
+		log->StopSkinSound(sound.path, sound.voices);
 		return;
 	}
 	sound.sound.Stop();
 }
 
 bool SkinSound::Playing(SkinElements& elements, const ScriptSound& sound) {
-	if (const SeLog* log = ExportLog(elements)) { return log->SkinSoundPlaying(sound.path); }
+	if (const SeLog* log = ExportLog(elements)) { return log->SkinSoundPlaying(sound.path, sound.voices); }
 	return sound.sound.IsPlaying();
 }
 

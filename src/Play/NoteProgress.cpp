@@ -4,10 +4,8 @@
 
 namespace tmg {
 
-void NoteProgress::Restart() {
-	needFullPass_ = true;
-	now_ = session_.chart.NowTime;
-	lastNow_ = now_;
+NoteProgress::NoteProgress(PlaySession& session, const GameConfig& config)
+	: session_(session), config_(config), now_(session.chart.NowTime), lastNow_(now_) {
 	autoSince_ = now_; // (初めからオートなら、最初のゲーム処理が遅れても、始めた時刻からの音符はオートが叩く。手で叩くなら SetAutoPlay が消す)
 }
 
@@ -30,12 +28,12 @@ void NoteProgress::Update(bool editMode, double cursorTime) {
 	if (editMode) {
 		needFullPass_ = true; // 再生を始めた最初のティックは全ノーツを処理する (旧実装どおり)
 		cd.ForEachNoteList([&](auto& notes) { ApplyEditBoundary(notes, cursorTime, cd.NowTime); });
-		if (cd.TJAChartFlag && cd.ScrollType != SCROLLType::Normal) { RebuildBpmSpawnForEdit(cd.NowTime); }
+		if (cd.IsTja() && cd.ScrollType != SCROLLType::Normal) { RebuildBpmSpawnForEdit(cd.NowTime); }
 	}
 	else {
 		cd.ForEachNoteList([&](auto& notes) { UpdatePlay(notes, activeRolls, activeBalloons); });
 	}
-	if (cd.TJAChartFlag || cd.TMGChartFlag) {
+	if (cd.IsTja() || cd.IsTmg()) {
 		cd.NowActiveRollNum = activeRolls;
 		cd.NowActiveBalloonNum = activeBalloons;
 	}
@@ -111,10 +109,10 @@ void NoteProgress::UpdateRates() {
 	ChartData& cd = session_.chart;
 	// 全体の精度は、判定したノーツがあればいつも計算する (前は分岐用の数が 0 の間 (#SECTION の直後など) は止まっていて、
 	// 結果画面・デバッグ表示の精度が古いままになることがあった)
-	if (cd.HitNote != 0) { cd.Rate = (cd.Good + (cd.Ok / 2.)) / (double)cd.HitNote * 100; }
+	if (cd.HitNote() != 0) { cd.Rate = (cd.Good + (cd.Ok / 2.)) / (double)cd.HitNote() * 100; }
 	// 分岐用の精度は今までどおり (分岐の決め方に効くので変えない)
-	if (cd.HitNote != 0 && cd.BranchHitNote != 0) {
-		cd.BranchRate = (cd.BranchGood + (cd.BranchOk / 2.)) / (double)cd.BranchHitNote * 100;
+	if (cd.BranchHitNote() != 0) {
+		cd.BranchRate = (cd.BranchGood + (cd.BranchOk / 2.)) / (double)cd.BranchHitNote() * 100;
 	}
 }
 

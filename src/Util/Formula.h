@@ -53,6 +53,8 @@ public:
 
     // 定義した名前が 1 つでもあるか (無ければ Formula::Evaluate と同じなので、そちらを使えばよい)
     bool HasDefinitions() const;
+    // 定義した変数・関数が、今あるか (無ければ、読み込み中の値 (DefineLiveValue) を使わない式の値は、文だけで決まる)
+    bool HasNames() const;
     // Formula::Evaluate と同じ。定義した変数・関数も使える
     double Evaluate(const std::string& expression) const;
 

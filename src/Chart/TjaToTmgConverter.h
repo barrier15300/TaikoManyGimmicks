@@ -52,9 +52,7 @@ private:
 	struct Assignment {
 		Group group = GroupScroll;
 		Values values;                                      // 設定後の値
-		bool sets[(int)GradationParamType::Count]{};        // 普通に設定するときに変わる値
 		bool flags[(int)GradationParamType::Count]{};       // 変化後の値として使う値 (旧 nowgradation*flag)
-		std::string normalCommand;                          // 普通に設定するときの .tmg の命令 (複数行は '\n' 区切り)
 	};
 	struct GradationState {
 		int state = 0;                  // 0: なし 4: start 後 2: end 後 3: init 後 (旧 nowgradationflag)

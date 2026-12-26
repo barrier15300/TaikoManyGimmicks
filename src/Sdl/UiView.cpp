@@ -222,6 +222,7 @@ bool RmlTextField::HandleEvent(const SDL_Event& event) {
 		if (Composing()) { return true; } // (IME の変換中のキーは IME が使う)
 		const bool enter = event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER;
 		if (enter && !multiline) { end = ui::UiView::TextEnd::Accept; }
+		else if (enter) { context->ProcessTextInput('\n'); } // (RmlUi は、改行も文字の入力として受ける)
 		else if (event.key.key == SDLK_ESCAPE) { end = ui::UiView::TextEnd::Cancel; }
 		else if (const auto key = ToRmlKey(event.key.key); key != Rml::Input::KI_UNKNOWN) { context->ProcessKeyDown(key, KeyModifiers()); }
 		return true;
@@ -326,6 +327,10 @@ void RegisterRmlElement(const std::string& tag, std::unique_ptr<Rml::ElementInst
 }
 
 RmlFontEngine& RmlFonts() { return S().runtime->fonts; }
+
+void ReloadUiFonts() {
+	if (S().views > 0) { Rml::ReleaseFontResources(); } // (次に使うときに作り直す)
+}
 
 bool UiTextActive() { return S().field != nullptr; }
 

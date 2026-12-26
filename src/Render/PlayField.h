@@ -23,7 +23,6 @@ public:
 	bool InRange(double x, double y) const {
 		return rangeL_ < x && rangeR_ > x && rangeU_ < y && rangeD_ > y;
 	}
-	bool InVerticalRange(double y) const { return rangeU_ < y && rangeD_ > y; }
 	// (x1, y1) から (x2, y2) への線分が描画範囲を通るか (連打の胴体。端が両方とも範囲の外でも、間が通れば true)
 	bool SegmentInRange(double x1, double y1, double x2, double y2) const {
 		// 線分を範囲の 4 辺で順に切り詰め、残りがあれば通る (Liang–Barsky)

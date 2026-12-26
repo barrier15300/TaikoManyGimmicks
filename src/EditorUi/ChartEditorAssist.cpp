@@ -3,6 +3,7 @@
 #include "EditorUi/ChartEditorUi.h"
 #include "App/GameContext.h"
 #include "Chart/ChartSource.h"
+#include "Chart/ChartSyntax.h"
 #include "Chart/TmgChartParser.h"
 #include "Util/Formula.h"
 #include "Util/Text.h"
@@ -106,9 +107,14 @@ const std::vector<ChartEditor::CompletionItem>& ChartEditor::DefinedNamesOf(cons
 	const Localization& lang = ctx_.lang;
 	const int count = doc.text->GetTotalLines();
 	for (int i = 0; i < count; ++i) {
-		const std::string trimmed = Text::Trim(doc.text->GetLineText(i));
+		std::string trimmed = Text::Trim(doc.text->GetLineText(i));
 		const bool variable = trimmed.starts_with("#VARIABLE(");
 		if (!variable && !trimmed.starts_with("#FUNCTION(")) { continue; }
+		// (行をまたいで書いたものは、つないで読む)
+		if (const int end = ChartSourceMap::CommandEndLine(count, i, [&doc](int at) -> const std::string& { return doc.text->GetLineText(at); }); end > i) {
+			trimmed = Text::RemoveComment(trimmed);
+			for (int next = i + 1; next <= end; ++next) { trimmed += Text::Trim(Text::RemoveComment(doc.text->GetLineText(next))); }
+		}
 		const size_t open = trimmed.find('(');
 		const size_t close = trimmed.rfind(')');
 		if (close == std::string::npos || close <= open) { continue; }
@@ -334,11 +340,9 @@ void ChartEditor::DrawCommandHelp(Document& doc) {
 	// 行の頭の命令の名前の上か
 	const std::string line = doc.text->GetLineText(at.line);
 	const size_t index = EditorUi::IndexOfColumn(line, at.column, doc.text->GetTabSize());
-	size_t first = 0;
-	while (first < line.size() && (line[first] == ' ' || line[first] == '\t')) { ++first; }
-	size_t end = first + 1;
-	while (end < line.size() && IsNameChar(line[end])) { ++end; }
-	const CommandHelp* help = first < line.size() && line[first] == '#' && index >= first && index <= end ? CommandHelp::Find(std::string_view(line).substr(first, end - first)) : nullptr;
+	const std::string_view name = ChartSyntax::LineCommand(line);
+	const size_t first = name.empty() ? 0 : (size_t)(name.data() - line.data());
+	const CommandHelp* help = !name.empty() && index >= first && index <= first + name.size() ? CommandHelp::Find(name) : nullptr;
 	if (help == nullptr) {
 		hoverHelp_.key.clear();
 		return;

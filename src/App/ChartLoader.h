@@ -17,7 +17,7 @@ class Skin;
 // 選曲 (またはドラッグ&ドロップ) された譜面を読み込み、演奏画面へ進める (旧 ChartLoadProcess)
 //
 //   1. (メイン) 演奏状態をリセットし、読む譜面を決める
-//   2. (ワーカースレッド) ChartSource で譜面ファイルを読み (.tmg は #INCLUDE を展開)、ChartInfoReader でヘッダと
+//   2. (ワーカースレッド) ChartSource で譜面ファイルを読み (.tmg の #INCLUDE は、パーサーがその行に来たときに読む)、ChartInfoReader でヘッダと
 //      コースの範囲を求め、TjaChartParser / TmgChartParser で選んだコースを読む。
 //      ワーカーは専用の ChartData (work_) と設定のコピーだけを触り、ゲームの状態には触れない
 //   3. (メイン) .tja に .tmg 専用命令があれば変換を確認 → TjaToTmgConverter で .tmg に書き換えてから 2 へ

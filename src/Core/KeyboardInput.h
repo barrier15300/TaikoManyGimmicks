@@ -23,7 +23,10 @@ public:
 		const bool blocking = Clock::NowNs() < blockUntilNs_;
 		muted_ = false;
 		for (int key = 0; key < 256; ++key) {
-			keys_[key].Update(raw[key] == 1);
+			const bool held = keys_[key].Press();
+			keys_[key].Update(raw[key] != 0);
+			// (前のティックで押していたキーを、このティックまでの間に離して、もう一度押した: 新しく押したことにする)
+			if (held && raw[key] == input::KeyTapped) { keys_[key].state = InputFlag::State::Down; }
 			// 受け付け停止中に押されたキーは、離すまで「押しっぱなし」扱い
 			if (blocking && keys_[key].Down()) { keys_[key].state = InputFlag::State::Press; }
 		}

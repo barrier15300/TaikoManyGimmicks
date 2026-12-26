@@ -59,7 +59,6 @@ public:
 		manual_ = true;
 		manualTime_ = time;
 	}
-	bool IsManual() const { return manual_; }
 
 	double Now(bool frameCounter = false, double fastDrawRate = 0) const {
 		if (manual_) { return manualTime_; }
@@ -95,6 +94,13 @@ private:
 // 経過時間計測 (旧 TimeData)
 class Stopwatch {
 public:
+	Stopwatch() = default;
+	Stopwatch(const Stopwatch& other) : running_(other.running_.load()), startNs_(other.startNs_.load()) {}
+	Stopwatch& operator=(const Stopwatch& other) {
+		running_ = other.running_.load();
+		startNs_ = other.startNs_.load();
+		return *this;
+	}
 	void Start() {
 		startNs_ = Clock::NowNs();
 		running_ = true;

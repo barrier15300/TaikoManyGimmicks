@@ -125,7 +125,6 @@ Blend GetBlend(int* alpha = nullptr);
 
 // 明るさ (各 0..255。画像・図形・文字の色に掛ける)
 void SetBright(int r, int g, int b);
-void GetBright(int& r, int& g, int& b);
 
 // 加える色 (各 -255..255。画像・図形・文字の色に足す)
 void SetAddColor(int r, int g, int b);
@@ -133,12 +132,10 @@ void SetAddColor(int r, int g, int b);
 // 拡大・縮小・回転のときの補間
 enum class Filter { Nearest, Bilinear };
 void SetFilter(Filter filter);
-Filter GetFilter();
 
 // 透明な画素を描くかどうか (Default: 完全に透明な画素は描かない / Always: 描く)
 enum class AlphaTest { Default, Always };
 void SetAlphaTest(AlphaTest test);
-AlphaTest GetAlphaTest();
 
 // 描く範囲を (x1, y1)-(x2, y2) に限る / 限らない
 void SetClip(int x1, int y1, int x2, int y2);
@@ -346,9 +343,11 @@ void DrawCircle(float x, float y, float radius, Color color, bool fill = true, f
 void DrawString(float x, float y, const std::string& text, Color color);
 // 既定のフォントでの文字の幅
 int StringWidth(const std::string& text);
-// コンソール風の等幅のフォント (16px。Cascadia Mono・Consolas など、日本語は既定のフォント) の文字と、その幅
+// コンソール風の等幅のフォント (Cascadia Mono・Consolas など、日本語は既定のフォント) の文字と、その幅・高さ
 // (デバッグ表示・コマンドコンソール。等幅のフォントが無ければ既定のフォント。環境変数 TMG_CONSOLE_FONT でファイルを指定できる)
 void DrawConsoleString(float x, float y, const std::string& text, Color color);
+// 1 行の高さ = 文字の大きさ (px)。画面の高さ 720 で 16。スキンの画面が大きければ、その割合で大きくする (1080 なら 24)。16 より小さくはしない
+int ConsoleLineHeight();
 // コンソール風の文字のフォントを変える。spec: 空なら自動 (等幅のフォント)、フォントの名前 (ファミリー名・フルネーム。どの言語の名前でも)、
 // かフォントファイルのパス (.ttf・.otf・.ttc)。見つからない・開けなければ自動のフォントにして false。
 // result: 使うことにしたファイル ("パス|番号" は .ttc の何番目か。既定のフォントのままなら空)
@@ -372,7 +371,6 @@ public:
 	AsyncCapture& operator=(const AsyncCapture&) = delete;
 
 	bool Begin(int width, int height);
-	bool Pending() const { return fence_ != nullptr; }
 	// 読み取りが終わるまで待ち、読み取った画を返す (失敗したら空)。中身は次の Begin か Release まで有効
 	PixelView Wait();
 	void Release();

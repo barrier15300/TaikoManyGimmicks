@@ -266,7 +266,7 @@ void CommandConsole::BuildCommands() {
 			const ChartFormat format = extension == "tja" ? ChartFormat::Tja : ChartFormat::Tmg;
 			if (!FileIo::WriteFileAtomic(file, ChartTemplate::Text(format, name), temp)) { return lang.Format("{0} を作れませんでした", Encoding::FromPath(file)); }
 			// 譜面制作モードで読み込み、読み終えたら譜面エディターを開く (起動時の --editor と同じ)。曲の一覧にも入れる
-			ctx_.config.ChartCreateMode = true;
+			ctx_.EnterCreateModeForEditor();
 			ctx_.editor.OpenWhenLoaded();
 			ctx_.editor.RequestLoad(Encoding::FromPath(std::filesystem::absolute(file, error)));
 			ctx_.songsReloadRequested = true;
@@ -799,17 +799,13 @@ std::vector<std::string> CommandConsole::DetailLines(const Command& command) con
 // 描画
 // ------------------------------------------------------------
 
-bool CommandConsole::IsShowingSomething() const {
-	return input_.IsValid() || (messageTimer_.IsRunning() && messageTimer_.Elapsed() < MessageDuration);
-}
-
 void CommandConsole::Draw() const {
 	const unsigned int white = Rgb(255, 255, 255);
 	const unsigned int gray = Rgb(192, 192, 192);
 	const unsigned int dim = Rgb(150, 200, 255);
 	const unsigned int back = Rgb(128, 128, 128);
-	constexpr int kRowHeight = 16;
-	const int maxRows = (std::max)(4, ctx_.skin.ScreenY / kRowHeight - 2);
+	const int rowHeight = gfx::ConsoleLineHeight();
+	const int maxRows = (std::max)(4, ctx_.skin.ScreenY / rowHeight - 2);
 
 	if (input_.IsValid()) {
 		const std::string typed = TypedText();
@@ -819,7 +815,7 @@ void CommandConsole::Draw() const {
 			// 引数を入力中: そのコマンドの型・範囲・今の値・既定値・説明
 			if (const Command* command = FindCommand(typed.substr(0, space))) {
 				for (const std::string& line : DetailLines(*command)) {
-					LabelText::Console(0, (float)(kRowHeight * row), dim, back, 160, line);
+					LabelText::Console(0, (float)(rowHeight * row), dim, back, 160, line);
 					++row;
 				}
 			}
@@ -832,18 +828,22 @@ void CommandConsole::Draw() const {
 				if (row >= maxRows) { break; }
 				const std::string& name = command->name;
 				const size_t at = Text::FindIgnoreCase(name, typed);
-				const float y = (float)(kRowHeight * row);
+				const float y = (float)(rowHeight * row);
 				LabelText::Console(0, y, gray, back, 160, name);
 				gfx::DrawConsoleString((float)gfx::ConsoleStringWidth(name.substr(0, at)), y, name.substr(at, typed.size()), white); // (当てはまったところを白く)
-				LabelText::Console((float)(gfx::ConsoleStringWidth(name) + 12), y, dim, back, 160, ShortInfo(*command));
+				LabelText::Console((float)(gfx::ConsoleStringWidth(name) + rowHeight * 3 / 4), y, dim, back, 160, ShortInfo(*command));
 				++row;
 			}
 			if (total >= maxRows) {
-				LabelText::Console(0, (float)(kRowHeight * row), gray, back, 160,
+				LabelText::Console(0, (float)(rowHeight * row), gray, back, 160,
 					ctx_.lang.Format("… ほか {0} 件 (続けて入力すると絞り込めます)", total - (maxRows - 1)));
 			}
 		}
-		LabelText::Console(0, 0, white, back, 160, "/" + typed);
+		// 入力欄 (「/」キーで開いたときに「/」自体が入力されていれば、足さない)。カーソルと、変換中の文字も出す
+		const std::string shown = input_.ShownText();
+		const std::string head = shown.starts_with('/') ? "" : "/";
+		LabelText::Console(0, 0, white, back, 160, head + shown);
+		input_.DrawConsoleCaret((float)gfx::ConsoleStringWidth(head), 0);
 		return;
 	}
 
@@ -857,11 +857,11 @@ void CommandConsole::Draw() const {
 			// (行が多ければ、少し待ってから、1 行ずつなめらかに下へ送る)
 			const double offset = extra > 0 ? std::clamp((elapsed - ScrollDelay) / ScrollSeconds, 0.0, (double)extra) : 0.0;
 			const int first = (int)std::floor(offset);
-			const float shift = (float)((offset - first) * kRowHeight);
+			const float shift = (float)((offset - first) * rowHeight);
 			const gfx::StateScope scope;
-			gfx::SetClip(0, 0, ctx_.skin.ScreenX, kRowHeight * rows);
+			gfx::SetClip(0, 0, ctx_.skin.ScreenX, rowHeight * rows);
 			for (int row = 0; row <= rows && first + row < (int)lines.size(); ++row) {
-				LabelText::Console(0, (float)(kRowHeight * row) - shift, white, back, 160, lines[(size_t)(first + row)]);
+				LabelText::Console(0, (float)(rowHeight * row) - shift, white, back, 160, lines[(size_t)(first + row)]);
 			}
 		}
 	}

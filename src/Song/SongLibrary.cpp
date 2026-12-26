@@ -180,7 +180,6 @@ bool SongLibrary::AddSong(const std::filesystem::path& file, std::vector<SongBox
 	std::string reason;
 	auto song = ReadSong(Encoding::FromPath(file), &reason);
 	if (!song) {
-		state.errors++;
 		state.failures.push_back(reason.empty() ? ChartDiagnosis(ChartError::ReadError, Encoding::FromPath(file)).Describe(lang_) : reason);
 		return false;
 	}
@@ -191,7 +190,6 @@ bool SongLibrary::AddSong(const std::filesystem::path& file, std::vector<SongBox
 	box.addG = colorSource.addG;
 	box.addB = colorSource.addB;
 	out.push_back(std::move(box));
-	state.loaded++;
 	return true;
 }
 
@@ -245,13 +243,7 @@ void SongLibrary::AppendVisible(std::vector<SongBox>& boxes, std::vector<SongBox
 // 譜面のヘッダとコースの有無 (ノーツは読まない)
 std::optional<SongData> SongLibrary::ReadSong(const std::string& path, std::string* error) const {
 	const ChartFormat format = ChartFormatOf(Encoding::ToPath(path)).value_or(ChartFormat::Tja);
-	// 曲リストに要るのはヘッダとコースの情報だけなので、#INCLUDE は読まない (BaseTaikoProject と同じくヘッダだけ読む)
-	auto source = ChartSource::Load(path, format, ChartSource::Includes::Skip);
-	if (!source) {
-		if (error != nullptr) { *error = source.Error().Describe(lang_); }
-		return std::nullopt;
-	}
-	auto info = ChartInfoReader().Read(*source);
+	auto info = ChartInfoReader().ReadFile(path, format);
 	if (!info) {
 		if (error != nullptr) { *error = info.Error().Describe(lang_); }
 		return std::nullopt;

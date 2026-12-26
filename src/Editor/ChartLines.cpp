@@ -101,6 +101,8 @@ ChartLines ChartLines::Expand(const std::string& path, const std::string& text, 
 				result.keys.push_back(ChartSource::PathKey(source->FilePath(f)));
 			}
 			result.firstIndex.resize(result.paths.size());
+			result.includes = source->IncludeSites();
+			result.includeIndex.resize(result.includes.size());
 			const int count = source->LineCount();
 			result.lines.reserve((size_t)count);
 			result.files.reserve((size_t)count);
@@ -112,9 +114,12 @@ ChartLines ChartLines::Expand(const std::string& path, const std::string& text, 
 				result.lines.emplace_back(raw);
 				result.files.push_back(origin.file);
 				result.fileLines.push_back(origin.line - 1);
-				std::vector<int>& first = result.firstIndex[(size_t)origin.file];
-				if ((int)first.size() < origin.line) { first.resize((size_t)origin.line, -1); }
-				if (first[(size_t)(origin.line - 1)] < 0) { first[(size_t)(origin.line - 1)] = i; }
+				const auto at = [&](std::vector<int>& index) -> int& {
+					if ((int)index.size() < origin.line) { index.resize((size_t)origin.line, -1); }
+					return index[(size_t)(origin.line - 1)];
+				};
+				if (int& first = at(result.firstIndex[(size_t)origin.file]); first < 0) { first = i; }
+				at(result.includeIndex[(size_t)origin.include]) = i;
 			}
 			return result;
 		}
@@ -142,7 +147,20 @@ int ChartLines::IndexAt(int file, int line) const {
 	if (file < 0 || file >= (int)paths.size()) { return -1; }
 	if (!Included()) { return line >= 0 && line < (int)lines.size() ? line : -1; }
 	const std::vector<int>& first = firstIndex[(size_t)file];
-	return line >= 0 && line < (int)first.size() ? first[(size_t)line] : -1;
+	if (line >= 0 && line < (int)first.size() && first[(size_t)line] >= 0) { return first[(size_t)line]; }
+	// (#INCLUDE の行は、展開した並びには無い。取り込んだ文の初めの行)
+	for (size_t i = 0; i < includes.size(); ++i) {
+		const IncludeSite& site = includes[i];
+		if (site.Parent >= 0 && site.Line == line && includes[(size_t)site.Parent].File == file) { return IndexIn((int)i, 0); }
+	}
+	return -1;
+}
+
+int ChartLines::IndexIn(int include, int line) const {
+	if (!Included()) { return include == 0 ? IndexAt(0, line) : -1; }
+	if (include < 0 || include >= (int)includeIndex.size()) { return -1; }
+	const std::vector<int>& index = includeIndex[(size_t)include];
+	return line >= 0 && line < (int)index.size() ? index[(size_t)line] : -1;
 }
 
 ChartLines::SplitError ChartLines::Split(const std::vector<std::string>& after, const std::vector<std::vector<std::string>>& current, std::map<int, std::vector<std::string>>& changed) const {

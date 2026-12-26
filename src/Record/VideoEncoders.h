@@ -55,7 +55,6 @@ public:
 	public:
 		std::string encoder;
 		std::string args;
-		bool automatic = false; // Auto で選んだ
 	};
 
 	// 調べた結果

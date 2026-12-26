@@ -54,9 +54,7 @@ bool Gui::BeginTabBar(std::string_view id, int flags) {
 	}
 	bar.bar = { at.x, at.y, w.fitX ? (std::max)(w.layout.right, at.x + x + s.baseSize * 40) : w.layout.right, at.y + height };
 	s.Advance({ w.fitX ? x : 0, height });
-	bar.window = &w;
 	bar.flags = flags;
-	bar.frame = s.frame;
 	if (bar.wanted != 0) {
 		bar.reveal = bar.selected != bar.wanted;
 		bar.selected = std::exchange(bar.wanted, 0);

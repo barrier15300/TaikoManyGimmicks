@@ -40,6 +40,7 @@ public:
 		capture_.keys.clear();
 		captureKeys_.reset();
 		captureAuto_ = capture_.autoAtStart;
+		autoTime_ = 0;
 		capturing_ = true;
 		CaptureKeys(0, held);
 		resultNote.clear();
@@ -50,9 +51,12 @@ public:
 	}
 	// オート演奏の設定を毎ティック渡す (切り替わったら記録する)
 	void CaptureAutoPlay(double time, bool autoPlay) {
-		if (!capturing_ || autoPlay == captureAuto_) { return; }
+		if (!capturing_) { return; }
+		const double before = std::exchange(autoTime_, time);
+		if (autoPlay == captureAuto_) { return; }
 		captureAuto_ = autoPlay;
-		capture_.events.push_back(Replay::Event{ time, autoPlay ? Replay::Event::Kind::AutoOn : Replay::Event::Kind::AutoOff });
+		// (切ったときは、前のティックの時刻: オートが叩いたのはそこまで。その後の音符は、書き出しでも叩かせない)
+		capture_.events.push_back(autoPlay ? Replay::Event{ time, Replay::Event::Kind::AutoOn } : Replay::Event{ before, Replay::Event::Kind::AutoOff });
 	}
 	// マウスの位置を毎ティック渡す (前に記録した位置から動いていて、MouseInterval 秒以上たっていれば記録する。
 	// 止まったときの位置は、間隔を過ぎた次のティックで記録される)
@@ -113,6 +117,7 @@ private:
 	Replay capture_;
 	bool capturing_ = false;
 	bool captureAuto_ = false;
+	double autoTime_ = 0; // CaptureAutoPlay に最後に渡した時刻
 	FrameInput::States captureKeys_; // 記録した分までの、押しているもの
 
 	std::optional<Replay> exportReplay_;

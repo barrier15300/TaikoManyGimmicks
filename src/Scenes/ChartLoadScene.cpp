@@ -8,7 +8,7 @@ void ChartLoadScene::Draw() {
 	drawnSinceEnter_ = true;
 	const ChartData& cd = ctx_.session.chart;
 	ScriptValues::Loading loading;
-	loading.title = cd.NowChartConvert ? "ChartConvert..." : cd.TJAChartFlag ? "TJAChart  NowLoading..." : cd.TMGChartFlag ? "TMGChart  NowLoading..." : "Empty  NowLoading...";
+	loading.title = cd.IsTja() ? "TJAChart  NowLoading..." : cd.IsTmg() ? "TMGChart  NowLoading..." : "Empty  NowLoading...";
 	// 今何をしているか (段階・進み具合・経過時間)
 	if (loader_.IsBusy()) {
 		FixedText<512> status;

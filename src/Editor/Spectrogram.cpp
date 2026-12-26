@@ -307,9 +307,6 @@ Spectrogram Spectrogram::Build(const std::vector<float>& samples, int rate, cons
 	if (maxStrength > 0) {
 		for (float& value : s.strength) { value /= maxStrength; }
 	}
-
-	// 立ち上がりの目印 (既定の見つけ方)
-	s.peaks = s.FindPeaks(PeakSettings{});
 	return s;
 }
 

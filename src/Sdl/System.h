@@ -44,6 +44,9 @@ const std::string& LastError();
 // イベントを処理する。ウィンドウを閉じる操作があれば false (ClearQuitRequest を呼ぶまで、false を返し続ける)。
 // mainLoop: メインループから呼ぶ (この中でウィンドウを動かしている間は、SetModalFrame の処理でゲームを進める)
 bool PumpEvents(bool mainLoop = false);
+// キー・マウスなどのイベントが来るか、時刻 untilNs (NowNs の時計) になるまで眠る。イベントは取り出さない (この後の PumpEvents で)。
+// 細かく待てない環境 (Windows 10 の 1803 より前) では、眠らずにすぐ戻る
+void WaitForEvents(std::int64_t untilNs);
 // ウィンドウをタイトルバーでつかんで動かしている間 (Windows では、その間 PumpEvents から戻らない) に、
 // 1 フレーム分を進める処理 (メインループの 1 回分から、イベントの処理を除いたもの。空なら止まったまま)。
 // その中で PumpEvents を呼んでも、イベントは取り出さない (たまったものは、動かし終えてから取り出す)

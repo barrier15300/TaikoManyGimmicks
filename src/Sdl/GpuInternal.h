@@ -23,7 +23,6 @@ struct GpuImage {
 	int width = 0;
 	int height = 0;
 	bool alpha = true;          // 透明度を持つ (false なら描くときに不透明として扱う)
-	bool renderTarget = false;  // 描画先にできる
 	bool premultiplied = false; // 色に透明度が掛かっている (レイヤー・エフェクト・キャンバスの画像)
 	bool wide = false;          // 1 色 16 ビット (キャンバス: gfx::Canvas)
 

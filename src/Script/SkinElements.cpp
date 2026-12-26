@@ -38,12 +38,14 @@ bool IsWasm(std::string_view name) { return name.ends_with(".wasm"); }
 SkinElements::SkinElements(GameContext& ctx) : ctx_(ctx) { source_.ctx = &ctx; }
 SkinElements::~SkinElements() = default;
 
-void SkinElements::Load(bool quiet) {
+void SkinElements::Load(bool quiet, bool rereadAll) {
 	for (Screen& screen : screens_) { screen.clear(); }
 	noteLook_ = {};
 	clickAreas_.clear();
 	state_.reset();
-	resources_ = std::make_unique<ScriptResources>();
+	const bool sameSkin = loadedFolder_ == ctx_.skin.FolderName();
+	loadedFolder_ = ctx_.skin.FolderName();
+	resources_ = std::make_unique<ScriptResources>(sameSkin && !rereadAll ? std::move(resources_) : nullptr);
 	screen_.reset();
 	overlayShown_ = overlayDrawn_ = false; // (出ている一時停止の画面でも、読み直した要素の start を呼ぶ)
 	hiddenFrom_.reset();
@@ -52,6 +54,7 @@ void SkinElements::Load(bool quiet) {
 
 	std::vector<std::string> problems;
 	for (size_t i = 0; i < screens_.size(); ++i) { LoadScreen((SkinScreen)i, problems); }
+	resources_->DropPrevious();
 	if (problems.empty()) { return; }
 	constexpr size_t kMaxShown = 20;
 	std::string text = ctx_.lang.Tr("スキンの要素 (elems) に、読めないところがありました:");
@@ -89,7 +92,6 @@ bool SkinElements::LoadScript(Element& element, std::vector<std::string>& proble
 		return false;
 	}
 	ScriptApi::LoadJob job;
-	job.elements = this;
 	job.name = element.name;
 	if (auto source = FileIo::ReadFileBytes(Encoding::ToPath(*path))) { job.source = std::move(*source); }
 	else {
@@ -226,6 +228,12 @@ void SkinElements::CallHits(Screen& screen) {
 	}
 }
 
+// 演奏画面などを描く前に: 重ねて描く画面を、前のフレームで描かなかったなら、閉じたことにする
+void SkinElements::FollowOverlayClosing() {
+	if (!overlayDrawn_) { overlayShown_ = false; }
+	overlayDrawn_ = false;
+}
+
 void SkinElements::BeginFrame(SkinScreen id) {
 	Screen& screen = screens_[(size_t)id];
 	const double clock = Clock::NowSec();
@@ -253,9 +261,7 @@ void SkinElements::BeginFrame(SkinScreen id) {
 		for (Element& element : screen) { CallUpdate(element); }
 		return;
 	}
-	// (重ねて描く画面を、前のフレームで描かなかった: 閉じた)
-	if (!overlayDrawn_) { overlayShown_ = false; }
-	overlayDrawn_ = false;
+	FollowOverlayClosing();
 	const double previous = screenNow_;
 	const bool entered = screen_ != id || (id == SkinScreen::Playing && restarted_);
 	if (entered) {
@@ -309,7 +315,10 @@ void SkinElements::Draw(SkinScreen id, const ScreenView& view) {
 	cursorHidden_ = false;
 	if (screen.empty()) {
 		if (id == SkinScreen::Pause) { overlayShown_ = overlayDrawn_ = true; }
-		else { screen_ = id; }
+		else {
+			FollowOverlayClosing();
+			screen_ = id;
+		}
 		return;
 	}
 	view_ = &view;

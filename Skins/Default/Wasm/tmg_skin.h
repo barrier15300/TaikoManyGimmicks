@@ -37,6 +37,8 @@ TMG_IMPORT(tmg_image_frames) int32_t tmg_image_frames(int32_t image);
 TMG_IMPORT(tmg_font_size) int32_t tmg_font_size(int32_t font);
 TMG_IMPORT(tmg_load_shader) int32_t tmg_load_shader(const char* path, int32_t path_size);
 TMG_IMPORT(tmg_load_vertex_shader) int32_t tmg_load_vertex_shader(const char* path, int32_t path_size);
+TMG_IMPORT(tmg_shader_valid) int32_t tmg_shader_valid(int32_t shader);
+TMG_IMPORT(tmg_vertex_shader_valid) int32_t tmg_vertex_shader_valid(int32_t shader);
 TMG_IMPORT(tmg_load_model) int32_t tmg_load_model(const char* path, int32_t path_size);
 TMG_IMPORT(tmg_model_count) int32_t tmg_model_count(int32_t model, int32_t which);
 TMG_IMPORT(tmg_model_name) int32_t tmg_model_name(int32_t model, int32_t which, int32_t index, char* buffer, int32_t capacity);
@@ -77,8 +79,7 @@ TMG_IMPORT(tmg_model_draw) void tmg_model_draw(int32_t model, const void* params
 TMG_IMPORT(tmg_begin_3d) void tmg_begin_3d(const void* camera, int32_t camera_size, const void* effects, int32_t count, int32_t effect_size, int32_t blend, int32_t alpha);
 TMG_IMPORT(tmg_end_3d) void tmg_end_3d();
 // ---- 読む ----
-TMG_IMPORT(tmg_notes_begin) void tmg_notes_begin(double x1, double y1, double x2, double y2);
-TMG_IMPORT(tmg_notes_next) int32_t tmg_notes_next(void* out, int32_t size);
+TMG_IMPORT(tmg_notes_from) int32_t tmg_notes_from(int32_t from, double x1, double y1, double x2, double y2, void* out, int32_t size);
 TMG_IMPORT(tmg_box) int32_t tmg_box(int32_t index, void* out, int32_t size);
 TMG_IMPORT(tmg_box_text) int32_t tmg_box_text(int32_t index, int32_t which, char* buffer, int32_t capacity);
 TMG_IMPORT(tmg_value) int32_t tmg_value(const char* name, int32_t size);
@@ -308,7 +309,7 @@ class Image {
 public:
 	Image() = default;
 	explicit Image(int32_t handle) : handle_(handle) {}
-	bool valid() const { return handle_ >= 0; }
+	bool valid() const { return handle_ >= 0 && tmg_image_frames(handle_) > 0; } // 読めたか
 	double width() const { return tmg_image_width(handle_); }
 	double height() const { return tmg_image_height(handle_); }
 	int frames() const { return tmg_image_frames(handle_); }
@@ -367,7 +368,7 @@ class Shader {
 public:
 	Shader() = default;
 	explicit Shader(int32_t handle) : handle_(handle) {}
-	bool valid() const { return handle_ >= 0; }
+	bool valid() const { return handle_ >= 0 && tmg_shader_valid(handle_) != 0; } // 読めたか
 	int32_t handle() const { return handle_; }
 
 private:
@@ -381,7 +382,7 @@ class VertexShader {
 public:
 	VertexShader() = default;
 	explicit VertexShader(int32_t handle) : handle_(handle) {}
-	bool valid() const { return handle_ >= 0; }
+	bool valid() const { return handle_ >= 0 && tmg_vertex_shader_valid(handle_) != 0; } // 読めたか
 	int32_t handle() const { return handle_; }
 
 private:
@@ -558,27 +559,34 @@ inline void clickable(double x1, double y1, double x2, double y2, ClickKind kind
 
 // ---- 読む ----
 
-// このフレームに描く音符を奥から順に (範囲を渡すと、その中のものだけ)。for (const tmg::Note& note : tmg::notes()) { … }
+// このフレームに描く音符を奥から順に (範囲を渡すと、その中のものだけ)。for (const tmg::Note& note : tmg::notes()) { … } (入れ子にしてもよい)
 class Notes {
 public:
-	Notes(double x1, double y1, double x2, double y2) { tmg_notes_begin(x1, y1, x2, y2); }
+	Notes(double x1, double y1, double x2, double y2) : x1_(x1), y1_(y1), x2_(x2), y2_(y2) {}
 	class iterator {
 	public:
-		explicit iterator(bool more) : more_(more) { if (more_) { next(); } }
+		explicit iterator(const Notes* range) : range_(range) { if (range_ != nullptr) { find(0); } }
 		const Note& operator*() const { return note_; }
 		iterator& operator++() {
-			next();
+			find(next_);
 			return *this;
 		}
-		bool operator!=(const iterator& other) const { return more_ != other.more_; }
+		bool operator!=(const iterator& other) const { return range_ != other.range_; }
 
 	private:
-		void next() { more_ = tmg_notes_next(&note_, (int32_t)sizeof(note_)) != 0; }
+		void find(int32_t from) {
+			next_ = tmg_notes_from(from, range_->x1_, range_->y1_, range_->x2_, range_->y2_, &note_, (int32_t)sizeof(note_));
+			if (next_ < 0) { range_ = nullptr; } // (もう無い)
+		}
+		const Notes* range_;
+		int32_t next_ = 0;
 		Note note_{};
-		bool more_;
 	};
-	iterator begin() const { return iterator(true); }
-	iterator end() const { return iterator(false); }
+	iterator begin() const { return iterator(this); }
+	iterator end() const { return iterator(nullptr); }
+
+private:
+	double x1_, y1_, x2_, y2_;
 };
 inline Notes notes() {
 	constexpr double all = std::numeric_limits<double>::infinity();
@@ -634,9 +642,7 @@ public:
 	}
 	bool boolean() const { return number() != 0; }
 	std::string string() const {
-		char buffer[256];
-		const int32_t size = tmg_setting_string(name_.data(), (int32_t)name_.size(), buffer, (int32_t)sizeof(buffer));
-		return size < 0 ? std::string() : std::string(buffer, (size_t)(size < (int32_t)sizeof(buffer) ? size : (int32_t)sizeof(buffer)));
+		return detail::read_text([&](char* buffer, int32_t capacity) { return tmg_setting_string(name_.data(), (int32_t)name_.size(), buffer, capacity); });
 	}
 	// 文の値が value (256 バイトまで) と同じか (std::string を作らずに比べる)
 	bool is(std::string_view value) const {

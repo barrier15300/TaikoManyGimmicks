@@ -5,6 +5,7 @@
 #include "Util/Localization.h"
 #include "Util/Sha256.h"
 #include "Util/Text.h"
+#include "Util/WorkerThread.h"
 #include "Util/ZipArchive.h"
 #include <nlohmann/json.hpp>
 
@@ -268,9 +269,12 @@ Updater::~Updater() {
 	if (worker_.joinable()) { worker_.join(); }
 }
 
-void Updater::StartWorker(std::function<void()> work) {
+void Updater::StartWorker(std::function<void()> work, Stage failed) {
 	if (worker_.joinable()) { worker_.join(); } // (前のものは、もう終わるところ: 段階を変えてから終わる)
-	worker_ = std::thread(std::move(work));
+	worker_ = WorkerThread::Start(std::move(work), [this, failed](const std::string& reason) {
+		sys::Log("update: stopped: " + reason);
+		SetStage(failed); // (もう一度選べるように)
+	});
 }
 
 void Updater::Begin(std::string_view currentVersion, bool check) {
@@ -279,7 +283,7 @@ void Updater::Begin(std::string_view currentVersion, bool check) {
 	StartWorker([this, check] {
 		CleanUp();
 		if (check) { RunCheck(false); }
-	});
+	}, Stage::Idle);
 }
 
 bool Updater::Check() {
@@ -288,7 +292,7 @@ bool Updater::Check() {
 		if (stage_ == Stage::Checking || stage_ == Stage::Downloading || stage_ == Stage::Ready) { return false; }
 		stage_ = Stage::Checking;
 	}
-	StartWorker([this] { RunCheck(true); });
+	StartWorker([this] { RunCheck(true); }, Stage::Idle);
 	return true;
 }
 
@@ -300,7 +304,7 @@ bool Updater::Download() {
 		stage_ = Stage::Downloading;
 		release = *found_;
 	}
-	StartWorker([this, release] { RunDownload(release); });
+	StartWorker([this, release] { RunDownload(release); }, Stage::Found);
 	return true;
 }
 
@@ -324,8 +328,7 @@ std::optional<Updater::Event> Updater::TakeEvent() {
 
 std::optional<Updater::Pending> Updater::TakeInstall() {
 	std::lock_guard<std::mutex> lock(mutex_);
-	if (stage_ != Stage::Ready || !found_ || installTaken_) { return std::nullopt; }
-	installTaken_ = true;
+	if (stage_ != Stage::Ready || !found_) { return std::nullopt; }
 	Pending pending;
 	pending.version = found_->version;
 	pending.root = packageRoot_;
@@ -355,6 +358,12 @@ std::optional<unsigned long> Updater::RunProcess(const std::vector<std::string>&
 		if (cancel_ || !process.Start(args)) { return std::nullopt; }
 		running_ = &process;
 	}
+	// (この関数を抜けるときは (例外でも)、process が消える前に running_ を外す)
+	const auto forget = [this](ChildProcess*) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		running_ = nullptr;
+	};
+	std::unique_ptr<ChildProcess, decltype(forget)> running(&process, forget);
 	std::vector<std::string> lines;
 	std::string line;
 	while (process.ReadLine(line)) {
@@ -362,10 +371,7 @@ std::optional<unsigned long> Updater::RunProcess(const std::vector<std::string>&
 		if (lines.size() > kOutputLines) { lines.erase(lines.begin()); }
 	}
 	const unsigned long code = process.Wait();
-	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		running_ = nullptr;
-	}
+	running.reset();
 	for (const std::string& kept : lines) { output += (output.empty() ? "" : " / ") + kept; }
 	if (output.empty()) { output = "exit code " + std::to_string(code); }
 	return code;

@@ -32,6 +32,10 @@ void RecordState::RequestExport(Replay replay, GameConfig& config) {
 	// 演奏データが変えられるのは、譜面の解析と判定に効く設定 (Replay::SettingNames) だけ。
 	// ほかの設定 (FfmpegPath・録画の保存先など) がファイルに書いてあっても使わない
 	// (人からもらった演奏データで、起動するプログラムや書き出す場所を変えられないように)
+	// (判定の幅は、演奏データに一部しか無くても、下の NormalizeJudgeWindows でほかのものも変わることがあるので、全部覚えておく)
+	for (const std::string name : { "JudgeGood", "JudgeOk", "JudgeBad" }) {
+		if (const std::optional<std::string> old = config.ValueOf(name)) { savedSettings_.emplace_back(name, *old); }
+	}
 	for (const auto& [name, value] : replay.settings) {
 		if (Replay::IsSettingName(name)) { change(name, value); }
 	}

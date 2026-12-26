@@ -18,6 +18,7 @@ double NoteTimeline::TjaDrawTime(double time) const {
 // 種類どうしは互いの結果を読まない (SUDDEN・JPOSSCROLL・NOTESPAWN・GRADATION・BPM などは別々の値を書く) ので、
 // 種類ごとにまとめて処理しても、1 ノーツずつ全部の処理をした場合と結果は同じになる。
 void NoteTimeline::UpdateTja(double drawTime) {
+	if (SameStop(drawTime)) { return; }
 	const bool editing = BeginUpdate<TJANoteData>(drawTime);
 	ChartData& cd = session_.chart;
 	auto& notes = cd.TJANoteDatas;
@@ -38,7 +39,7 @@ void NoteTimeline::UpdateTja(double drawTime) {
 		TJANoteData& item = notes[i];
 		const bool started = item.AbsTime < cd.NowTime && OnBranch(item);
 		if (cutJpos && started) {
-			if (moving != nullptr && moving->JPOSFlag == 1 && moving->JPOSMotionSec > 0) {
+			if (moving != nullptr && moving->JPOSMotionSec > 0 && item.AbsTime < moving->AbsTime + moving->JPOSMotionSec) {
 				// 前のものを、このノーツの時刻までに動いた分で止める (もう足した分は引いて、足し直す)
 				const double rate = std::clamp((item.AbsTime - moving->AbsTime) / moving->JPOSMotionSec, 0.0, 1.0);
 				jposX -= moving->JPOSAddPx_x;
@@ -93,6 +94,7 @@ void NoteTimeline::UpdateTja(double drawTime) {
 }
 
 void NoteTimeline::UpdateTmg(double drawTime) {
+	if (SameStop(drawTime)) { return; }
 	const bool editing = BeginUpdate<TMGNoteData>(drawTime);
 	ChartData& cd = session_.chart;
 	auto& notes = cd.TMGNoteDatas;
@@ -109,8 +111,8 @@ void NoteTimeline::UpdateTmg(double drawTime) {
 			item.JPOSFlag = 1;
 		}
 		if (item.AbsTime < cd.NowTime && item.JPOSFlag == 1 && onBranch) {
-			if (item.JPOSDefaultPosFlag) { item.JPOSMotionPx_x = jposX * -1; }
-			if (item.JPOSDefaultPosFlag) { item.JPOSMotionPx_y = jposY * -1; }
+			// (打ち消すのは、この移動が終わる時刻まで (途中なら今まで) に動いた分。フレームの間隔で変わらないように、時刻から求める)
+			if (item.JPOSDefaultPosFlag) { std::tie(item.JPOSMotionPx_x, item.JPOSMotionPx_y) = JposTakenBack(i, (std::min)(cd.NowTime, item.AbsTime + item.JPOSMotionSec)); }
 			item.JPOSAddPx_x = ((cd.NowTime - item.AbsTime) / item.JPOSMotionSec) * item.JPOSMotionPx_x;
 			item.JPOSAddPx_y = ((cd.NowTime - item.AbsTime) / item.JPOSMotionSec) * item.JPOSMotionPx_y;
 			if (item.AbsTime + item.JPOSMotionSec < cd.NowTime) {
@@ -123,14 +125,37 @@ void NoteTimeline::UpdateTmg(double drawTime) {
 		jposY += item.JPOSAddPx_y;
 	}
 
-	for (int i : index.SpawnNotes()) {
-		if (OnBranch(notes[i])) { ApplyNoteSpawn(notes[i], i); }
+	// NOTESPAWN は、効く順に。ただし、段が変わって今から流れるもののうち、前に進めたときまでに時刻を過ぎていたものは、今まとめて効くので、書かれた順に
+	const double before = editing || drawTime_ < spawnTime_ ? -std::numeric_limits<double>::infinity() : spawnTime_;
+	spawnTime_ = drawTime_;
+	if (cd.BranchRevision != spawnBranchRevision_) {
+		spawnBranchRevision_ = cd.BranchRevision;
+		for (const int i : index.SpawnNotes()) {
+			for (int k = 0; k < notes[i].NoteSpawnCount && OnBranch(notes[i]); ++k) { ApplyNoteSpawn(i, k, before); }
+		}
+	}
+	for (const NoteIndex::Step& step : spawnSteps_) {
+		if (OnBranch(notes[step.note])) { ApplyNoteSpawn(step.note, step.index, drawTime_); }
 	}
 	UpdateGradations(notes);
 
 	EndUpdate(notes, editing);
 	cd.Note_addx = jposX;
 	cd.Note_addy = jposY;
+}
+
+std::pair<double, double> NoteTimeline::JposTakenBack(int index, double time) const {
+	const auto& notes = session_.chart.TMGNoteDatas;
+	double x = 0, y = 0;
+	for (const int i : session_.index.JposNotes()) {
+		if (i == index) { break; }
+		const TMGNoteData& item = notes[i];
+		if (!(item.AbsTime < time) || item.JPOSFlag == 2) { continue; } // (2: まだ始まっていない・叩けない段のもの)
+		const double rate = item.AbsTime + item.JPOSMotionSec < time ? 1 : (time - item.AbsTime) / item.JPOSMotionSec;
+		x += rate * item.JPOSMotionPx_x;
+		y += rate * item.JPOSMotionPx_y;
+	}
+	return { -x, -y };
 }
 
 template<class Note>
@@ -181,10 +206,17 @@ void NoteTimeline::EnsureInitialState(const std::vector<Note>& notes) {
 	for (int i : index.EventNotes()) { initialGogo_.push_back(notes[i].GOGOFlag); }
 	initialSpawn_.clear();
 	initialDisplay_.clear();
+	spawnSteps_.clear();
+	spawnTime_ = -std::numeric_limits<double>::infinity();
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
 		for (int i : index.SpawnNotes()) {
-			for (const auto& spawn : cd.NoteSpawnsOf(notes[i])) { initialSpawn_.push_back(spawn.Type); }
+			int k = 0;
+			for (const auto& spawn : cd.NoteSpawnsOf(notes[i])) {
+				initialSpawn_.push_back(spawn.Type);
+				spawnSteps_.push_back({ notes[i].AbsTime - spawn.Sec, i, k++ });
+			}
 		}
+		NoteIndex::SortSteps(spawnSteps_);
 		if (!index.SpawnNotes().empty()) {
 			initialDisplay_.reserve(notes.size());
 			for (const auto& note : notes) { initialDisplay_.push_back(note.DisplayFlag ? 1 : 0); }
@@ -243,8 +275,16 @@ void NoteTimeline::RestoreForEdit(std::vector<Note>& notes) {
 	cd.GOGOFlag = initialGogoFlag_;
 }
 
+bool NoteTimeline::SameStop(double drawTime) {
+	const ChartData& cd = session_.chart;
+	session_.index.Refresh(cd);
+	const StopPoint now{ cd.ChartCreateMode, drawTime, cd.NowTime, session_.index.BuildRevision(), cd.BranchRevision, cd.NowBranchFlag };
+	return std::exchange(stop_, now) == now && now.stopped;
+}
+
 void NoteTimeline::RestoreInitial() {
 	ChartData& cd = session_.chart;
+	stop_ = {};
 	if (initialRevision_ != session_.index.BuildRevision()) { return; }
 	cd.ForEachNoteList([&](auto& notes) { RestoreForEdit(notes); });
 }
@@ -308,7 +348,7 @@ void NoteTimeline::UpdateBmScroll(std::vector<Note>& notes) {
 		passedBpmChanges_.clear();
 	}
 	else if constexpr (!std::is_same_v<Note, TMGNoteData>) {
-		if (cd.JiroScrollRounding && drawTime_ < lastBmDrawTime_) {
+		if (cd.JiroScrollRounding() && drawTime_ < lastBmDrawTime_) {
 			// 負の DELAY を挟んで停止が重なると、描画時刻だけが戻ることがある。
 			for (size_t i = 0; i < notes.size(); ++i) {
 				notes[i].BMFlag = false;
@@ -347,7 +387,7 @@ void NoteTimeline::RebuildBmTime() {
 	if (cd.ScrollType == SCROLLType::Normal || notes.empty()) { return; }
 
 	const std::vector<NoteIndex::FlowRun>& flow = session_.index.Flow();
-	const bool jiro = cd.JiroScrollRounding;
+	const bool jiro = cd.JiroScrollRounding();
 	if (jiro && jiroRevision_ != session_.index.Revision()) {
 		jiroRevision_ = session_.index.Revision();
 		BuildJiroSegments();
@@ -683,11 +723,14 @@ void NoteTimeline::ApplyPassedEvents(std::vector<Note>& notes) {
 	}
 }
 
-// NOTESPAWN: 指定時刻になったら、このノーツから次の同種指定までを表示/非表示にする
-// NOTESPAWN: 「時刻 - 秒数」を過ぎたら、このノーツから次の NOTESPAWN の手前までを表示する / 消す (描画の時刻で決める)
-void NoteTimeline::ApplyNoteSpawn(TMGNoteData& item, int index) {
+// NOTESPAWN (ノーツ index の which 番目): 「時刻 - 秒数」が now より前なら、このノーツから次の同じ種類の NOTESPAWN の手前までを表示する / 消す
+void NoteTimeline::ApplyNoteSpawn(int index, int which, double now) {
 	ChartData& cd = session_.chart;
 	auto& notes = cd.TMGNoteDatas;
+	auto& spawn = cd.NoteSpawnsOf(notes[index])[(size_t)which];
+	const NoteSpawnType type = spawn.Type;
+	if ((type != NoteSpawnType::Spawn && type != NoteSpawnType::Vanish) || !(notes[index].AbsTime - spawn.Sec < now)) { return; }
+	const NoteSpawnType done = type == NoteSpawnType::Spawn ? NoteSpawnType::Dispose_Spawn : NoteSpawnType::Dispose_Vanish;
 
 	// k 番目のノーツが types のいずれかの NOTESPAWN を持っているか
 	auto hasSpawnOf = [&notes, &cd](int k, std::initializer_list<NoteSpawnType> types) {
@@ -699,114 +742,72 @@ void NoteTimeline::ApplyNoteSpawn(TMGNoteData& item, int index) {
 		return false;
 	};
 
-	for (auto& spawn : cd.NoteSpawnsOf(item)) {
-		if (spawn.Type == NoteSpawnType::Init ||
-			spawn.Type == NoteSpawnType::Dispose_Spawn ||
-			spawn.Type == NoteSpawnType::Dispose_Vanish) {
-			continue;
-		}
-		if (item.AbsTime - spawn.Sec < drawTime_ && spawn.Type == NoteSpawnType::Spawn) {
-			for (int k = index, size = (int)notes.size(); k < size; ++k) {
-				if (k != index && hasSpawnOf(k, { NoteSpawnType::Dispose_Spawn, NoteSpawnType::Spawn, NoteSpawnType::Init })) { break; }
-				notes[k].DisplayFlag = true;
-			}
-			spawn.Type = NoteSpawnType::Dispose_Spawn;
-		}
-		if (item.AbsTime - spawn.Sec < drawTime_ && spawn.Type == NoteSpawnType::Vanish) {
-			for (int k = index, size = (int)notes.size(); k < size; ++k) {
-				if (k != index && hasSpawnOf(k, { NoteSpawnType::Dispose_Vanish, NoteSpawnType::Vanish, NoteSpawnType::Init })) { break; }
-				notes[k].DisplayFlag = false;
-			}
-			spawn.Type = NoteSpawnType::Dispose_Vanish;
-		}
+	for (int k = index, size = (int)notes.size(); k < size; ++k) {
+		if (k != index && hasSpawnOf(k, { type, done, NoteSpawnType::Init })) { break; }
+		notes[k].DisplayFlag = type == NoteSpawnType::Spawn;
 	}
+	spawn.Type = done;
 }
 
 // GRADATION: 開始ノーツから次の GRADATION 開始/終了ノーツまでの各パラメータを補間する
 //
 // 値が n 個 ("a~b~c" なら 3 個) のパラメータは n-1 区間に分かれ、区間 phase の値 → 区間 phase+1 の値へ変化する。
 // phase は必ず 0..n-2 に収める (旧実装は区間の境目ちょうどや時間 0・NaN のときに n-1 以上になり、範囲外を読んでいた)。
-// 譜面制作モードの停止中は、時刻を戻したときに元へ戻せるよう、終わった後も毎回書き込み、
-// 開始前なら最初の値 (区間 0 の始点) に戻す。
+// 始まる前 (譜面制作モードで時刻を戻したとき) は、読み込んだときの値 (最初の値 (区間 0 の始点)。範囲の間に別の値を書いたノーツは、その値) に戻す。
 void NoteTimeline::EnsureGradationState() {
 	const NoteIndex& index = session_.index;
 	if (gradationRevision_ == index.BuildRevision()) { return; }
 	gradationRevision_ = index.BuildRevision();
-	const size_t slots = index.GradationNotes().size();
-	slotStamp_.assign(slots, 0);
-	noteStamp_.assign(session_.chart.TMGNoteDatas.size(), 0); // 版 0 どうしは「反映済み」(まだ何も計算していない)
-
-	// 開始・終了時刻の一覧 (計算に使う時刻と同じ式。有限でないものは一覧の末尾に並び、範囲検索に掛からない)
 	const ChartData& cd = session_.chart;
 	const auto& notes = cd.TMGNoteDatas;
-	gradationStarts_.Clear();
-	gradationEnds_.Clear();
-	slotValueFirst_.assign(slots, 0);
+	const std::vector<int>& starts = index.GradationNotes(); // (#GRADATION(Start) のノーツだけ)
+
+	gradationSlots_.assign(starts.size(), GradationSlot());
 	size_t values = 0;
-	for (int slot = 0; slot < (int)slots; ++slot) {
-		const TMGNoteData& start = notes[index.GradationNotes()[slot]];
-		const GradationData& g = *cd.GradationOf(start); // (GradationNotes は #GRADATION(Start) の音符だけ)
-		const double startTime = start.AbsTime - g.OffsetSec;
-		gradationStarts_.Add(startTime, slot);
-		gradationEnds_.Add(startTime + g.MotionTime, slot);
-		slotValueFirst_[slot] = (int)values;
+	for (size_t k = 0; k < starts.size(); ++k) {
+		const GradationData& g = *cd.GradationOf(notes[starts[k]]);
+		GradationSlot& slot = gradationSlots_[k];
+		slot.start = notes[starts[k]].AbsTime - g.OffsetSec;
+		slot.firstValue = (int)values;
+		slot.frame = gradationFrame_; // (まだ計算しない: 次の UpdateGradations から)
 		values += g.Tracks.size();
 	}
-	slotValues_.assign(values, 0);
-	gradationStarts_.Sort();
-	gradationEnds_.Sort();
-	gradationActive_.assign(slots, 0);
-	activeGradations_.clear();
-	gradationFullPass_ = true;
+	gradationValues_.assign(values, 0);
+	noteStamp_.assign(notes.size(), 0); // 版 0 どうしは「反映済み」(まだ何も計算していない)
+
+	gradationWritten_.clear();
+	for (int i = 0; i < (int)notes.size(); ++i) {
+		const int slot = index.GradationSlotOf(i);
+		if (slot < 0) { continue; }
+		for (const GradationTrack& track : cd.GradationOf(notes[starts[(size_t)slot]])->Tracks) {
+			const double written = notes[i].*TMGNoteData::GradationTarget(track.param);
+			if (track.Moves() && written != track.Output(track.values.front())) { gradationWritten_.push_back({ i, track.param, written }); }
+		}
+	}
+	gradationTime_ = -std::numeric_limits<double>::infinity();
+	gradationBranchRevision_ = -1;
 }
 
-void NoteTimeline::UpdateGradations(std::vector<TMGNoteData>& notes) {
+void NoteTimeline::UpdateGradations(const std::vector<TMGNoteData>& notes) {
 	EnsureGradationState();
 	const ChartData& cd = session_.chart;
-	const std::vector<int>& gradations = session_.index.GradationNotes();
 	const double now = cd.NowTime;
-	const bool editing = cd.ChartCreateMode;
-
-	// 全範囲を計算し直す: 最初・分岐が決まった後 (どの範囲が叩ける分岐かが変わる)・譜面制作モードとの切り替え (開始前の扱いが違う)
-	const bool full = gradationFullPass_ || editing != gradationEditing_ ||
-		cd.BranchRevision != gradationBranchRevision_ || cd.NowBranchFlag != gradationBranch_ || !std::isfinite(gradationTime_);
-	gradationWork_.clear();
-	if (full) {
-		for (int slot = 0; slot < (int)gradations.size(); ++slot) { gradationWork_.push_back(slot); }
-	}
-	else {
-		gradationWork_.insert(gradationWork_.end(), activeGradations_.begin(), activeGradations_.end());
-		// 前の時刻と今の時刻の間に開始・終了時刻がある範囲 (式の丸めの差を見込んで 1ms 広く)。時刻が戻ったときも同じ
-		const double from = (std::min)(gradationTime_, now) - 0.001; // (時刻は秒)
-		const double to = (std::max)(gradationTime_, now) + 0.001;
-		if (std::isfinite(from) && std::isfinite(to)) {
-			for (const NoteIndex::TimeList* list : { &gradationStarts_, &gradationEnds_ }) {
-				const auto [begin, end] = list->Range(from, to);
-				for (size_t k = begin; k < end; ++k) { gradationWork_.push_back(list->NoteAt(k)); }
-			}
+	const bool stopped = cd.ChartCreateMode && gradationEditing_;
+	const bool branchChanged = cd.BranchRevision != gradationBranchRevision_ || cd.NowBranchFlag != gradationBranch_;
+	if (branchChanged || now < gradationTime_) {
+		const double before = (std::min)(gradationTime_, now);
+		const std::vector<int>& starts = session_.index.GradationNotes();
+		for (size_t k = 0; k < gradationSlots_.size(); ++k) {
+			GradationSlot& slot = gradationSlots_[k];
+			// (停止中に段を選び直したら、始めからその段だったときの形にする)
+			slot.reached = !(branchChanged && stopped) && (slot.reached || slot.playable) && slot.start < before;
+			slot.playable = cd.OnPlayableBranch(notes[starts[k]]);
+			slot.done = false;
 		}
-		else {
-			for (int slot = 0; slot < (int)gradations.size(); ++slot) { gradationWork_.push_back(slot); }
-		}
-		std::sort(gradationWork_.begin(), gradationWork_.end());
-		gradationWork_.erase(std::unique(gradationWork_.begin(), gradationWork_.end()), gradationWork_.end());
 	}
-
-	// 範囲どうしは互いの値を読まない (自分の範囲の値と、開始ノーツの Phase・Finished だけを書く) ので、計算する範囲を絞っても結果は同じ
-	for (int slot : gradationWork_) {
-		gradationActive_[slot] = ApplyGradation(notes[gradations[slot]], gradations[slot], slot) ? 1 : 0;
-	}
-	activeGradations_.clear();
-	if (full) {
-		for (int slot = 0; slot < (int)gradations.size(); ++slot) { if (gradationActive_[slot]) { activeGradations_.push_back(slot); } }
-	}
-	else {
-		for (int slot : gradationWork_) { if (gradationActive_[slot]) { activeGradations_.push_back(slot); } }
-	}
-
-	gradationFullPass_ = false;
+	++gradationFrame_;
 	gradationTime_ = now;
-	gradationEditing_ = editing;
+	gradationEditing_ = cd.ChartCreateMode;
 	gradationBranchRevision_ = cd.BranchRevision;
 	gradationBranch_ = cd.NowBranchFlag;
 }
@@ -814,44 +815,41 @@ void NoteTimeline::UpdateGradations(std::vector<TMGNoteData>& notes) {
 void NoteTimeline::Materialize(int note) {
 	EnsureGradationState();
 	const NoteIndex& index = session_.index;
-	const int slot = index.GradationSlotOf(note);
-	if (slot < 0 || slot >= (int)slotStamp_.size() || note >= (int)noteStamp_.size()) { return; }
-	if (noteStamp_[note] == slotStamp_[slot]) { return; }
-	auto& notes = session_.chart.TMGNoteDatas;
-	const GradationData& g = *session_.chart.GradationOf(notes[index.GradationNotes()[slot]]);
-	TMGNoteData& target = notes[note];
-	const size_t first = (size_t)slotValueFirst_[slot];
-	for (size_t k = 0; k < g.Tracks.size() && first + k < slotValues_.size(); ++k) {
-		if (!g.Tracks[k].Moves()) { continue; }
-		target.*TMGNoteData::GradationTarget(g.Tracks[k].param) = slotValues_[first + k];
+	const int slotIndex = index.GradationSlotOf(note);
+	if (slotIndex < 0) { return; }
+	GradationSlot& slot = gradationSlots_[(size_t)slotIndex];
+	if (slot.frame != gradationFrame_) {
+		slot.frame = gradationFrame_;
+		ComputeGradation(slotIndex);
 	}
-	noteStamp_[note] = slotStamp_[slot];
+	if (noteStamp_[note] == slot.stamp) { return; }
+	noteStamp_[note] = slot.stamp;
+	auto& notes = session_.chart.TMGNoteDatas;
+	const GradationData& g = *session_.chart.GradationOf(notes[index.GradationNotes()[(size_t)slotIndex]]);
+	TMGNoteData& target = notes[note];
+	for (size_t k = 0; k < g.Tracks.size(); ++k) {
+		if (!g.Tracks[k].Moves()) { continue; }
+		target.*TMGNoteData::GradationTarget(g.Tracks[k].param) = gradationValues_[(size_t)slot.firstValue + k];
+	}
+	if (slot.waiting) {
+		auto written = std::lower_bound(gradationWritten_.begin(), gradationWritten_.end(), note, [](const WrittenValue& value, int i) { return value.note < i; });
+		for (; written != gradationWritten_.end() && written->note == note; ++written) { target.*TMGNoteData::GradationTarget(written->param) = written->value; }
+	}
 }
 
-void NoteTimeline::MaterializeAll() {
-	for (int i = 0, size = (int)session_.chart.TMGNoteDatas.size(); i < size; ++i) { Materialize(i); }
-}
-
-bool NoteTimeline::ApplyGradation(TMGNoteData& item, int index, int slot) {
-	ChartData& cd = session_.chart;
-	GradationData* gradation = cd.GradationOf(item);
-	if (gradation == nullptr || gradation->Flag != GradationType::Start) { return false; }
-	GradationData& g = *gradation;
-	const bool editing = cd.ChartCreateMode;
-	if (g.Finished && !editing) { return false; }
-	const bool onBranch = cd.OnPlayableBranch(item);
-	if (!onBranch) { return false; } // (分岐が決まると全範囲を計算し直す)
-
-	const double elapsed = cd.NowTime - (item.AbsTime - g.OffsetSec); // 変化を始めてからの時間
-	const bool started = elapsed > 0;
-	if (!started && !editing) { return false; }
+// 範囲 slotIndex の今の値を計算する (ノーツに書くのは Materialize)
+void NoteTimeline::ComputeGradation(int slotIndex) {
+	GradationSlot& slot = gradationSlots_[(size_t)slotIndex];
+	const ChartData& cd = session_.chart;
+	const GradationData& g = *cd.GradationOf(cd.TMGNoteDatas[session_.index.GradationNotes()[(size_t)slotIndex]]);
+	const double elapsed = gradationTime_ - slot.start; // 変化を始めてからの時間
+	const bool started = (slot.playable || slot.reached) && elapsed > 0;
+	if (started ? slot.done : slot.waiting) { return; } // (前に計算したときのまま)
 	const bool finished = started && !(elapsed < g.MotionTime); // MotionTime が 0 や NaN でも終わったことにする
-	if (finished && !editing) { g.Finished = true; } // 演奏中は最後の値を書いたら終わり
+	slot.waiting = !started;
+	slot.done = finished;
 
-	// 範囲 (開始ノーツから次の開始・終了ノーツの手前まで) の全ノーツに書く値。書き込みは読む直前 (Materialize)
-	(void)index;
-	const size_t first = (size_t)slotValueFirst_[slot];
-	for (size_t k = 0; k < g.Tracks.size() && first + k < slotValues_.size(); ++k) {
+	for (size_t k = 0; k < g.Tracks.size(); ++k) {
 		const GradationTrack& track = g.Tracks[k];
 		const int segments = (int)track.values.size() - 1;
 		if (segments < 1) { continue; }
@@ -878,10 +876,9 @@ bool NoteTimeline::ApplyGradation(TMGNoteData& item, int index, int slot) {
 		}
 		const double from = track.values[(size_t)phase];
 		const double to = track.values[(size_t)phase + 1];
-		slotValues_[first + k] = track.Output(from + (to - from) * rate);
+		gradationValues_[(size_t)slot.firstValue + k] = track.Output(from + (to - from) * rate);
 	}
-	++slotStamp_[slot];
-	return started && !finished; // 変化の途中なら、次のフレームも計算する
+	++slot.stamp;
 }
 
 } // namespace tmg

@@ -15,7 +15,7 @@ class ChartData;
 class GameConfig;
 class Skin;
 
-// 演奏画面の録画 (書き出し) 1 回分
+// 演奏画面の録画 (書き出し) 1 回分 (書き出すたびに作り、終わったら捨てる。PlayingScene::Export)
 //
 // 実時間を待たずに、1 フレームずつ「時刻を決める → その時刻までゲーム処理を進める → 描く → ffmpeg に送る」を繰り返す
 // (ゲーム処理を進めるのは PlayingScene。ここは時刻・描画先・エンコーダ・音声を受け持つ)。
@@ -29,8 +29,8 @@ class Skin;
 //   - 映像のスレッド: 受け取ったフレームを ffmpeg に送る (一時ファイル .video.mkv)
 //   - 音声のスレッド: 描き終えた時刻までに鳴った曲・効果音を受け取り、その時刻の手前まで混ぜて WAV (一時ファイル .audio.wav) に書く
 //   - 仕上げのスレッド: 映像 (ffmpeg の終わり) と音声 (残りと WAV の長さ) の両方を待ち、ffmpeg でまとめて出力にする → 一時ファイルを消す
-// 取り消し (Cancel) はどの段階でもすぐ戻る: ffmpeg を止め、音声の書き出しを途中でやめさせ、スレッドの終わりを待ってから
-// 作りかけの出力と一時ファイルを消す。どれかのスレッドが失敗したときも、ほかを止めてから一時ファイルを消す。
+// 途中で捨てる (デストラクター) と取り消しになる。どの段階でもすぐ戻る: ffmpeg を止め、音声の書き出しを途中でやめさせ、スレッドの終わりを
+// 待ってから、作りかけの出力と一時ファイルを消す (仕上がった後なら残す)。どれかのスレッドが失敗したときも、ほかを止めてから一時ファイルを消す。
 class RecordSession {
 public:
 	enum class Phase { Idle, Rendering, Finishing, Done, Failed };
@@ -41,15 +41,14 @@ public:
 	RecordSession(const RecordSession&) = delete;
 	RecordSession& operator=(const RecordSession&) = delete;
 
-	// 書き出しを始める (出力先を決め、曲と効果音を読み、ffmpeg と映像・音声のスレッドを起動する)。始められなければ false (Message に理由)
-	// replay: 演奏した入力から書き出す (表示用)
+	// 書き出しを始める (1 回だけ呼ぶ。出力先を決め、曲と効果音を読み、ffmpeg と映像・音声のスレッドを起動する)。始められなければ false (Message に理由)
+	// source: 何を書き出すか (進み具合に出す、訳す前の文。いつまでもある文字列)
 	// video: 使う映像のエンコーダと引数 (VideoEncoders::Resolve で Auto を決めたもの)
-	bool Begin(const GameConfig& config, const VideoEncoders::Choice& video, const Skin& skin, const ChartData& chart, bool replay);
-	// 止める (すぐ戻る)。書き出し中・仕上げ中なら、作りかけの出力と一時ファイルを消す (仕上がった後なら残す)
-	void Cancel();
+	bool Begin(const GameConfig& config, const VideoEncoders::Choice& video, const Skin& skin, const ChartData& chart, const char* source);
 
 	Phase GetPhase() const { return phase_; }
 	std::string Message() const;
+	// 結果の後ろに付ける文を足す (書き出しの途中で足しても、終わったときの Message に入る)
 	void AppendMessage(const std::string& text);
 	// 結果 (Message) を保存先の record.log に 1 行足す (録画の履歴)
 	void WriteHistory() const;
@@ -66,7 +65,7 @@ public:
 	void MarkEnded();
 	// 曲を now (譜面上の時刻) で止める (.tmg の #FORCEEND。この後は鳴らない)
 	void StopSong(double now);
-	bool Ended() const { return ended_; }
+	bool Ended() const { return endFrame_.has_value(); }
 	// 描いて映像のスレッドに渡す (draw: 今の描画先に演奏画面を描く)。最後のフレームなら仕上げを始める
 	void RenderFrame(const std::function<void()>& draw);
 
@@ -95,12 +94,27 @@ private:
 		bool loop = false;
 		bool stop = false;
 	};
+	// 音声のスレッドが持つ、同時に鳴らせる数の決まった声の組 (演奏中の Sound と同じ数え方)
+	class VoiceGroup {
+	public:
+		// voice を鳴らす。鳴り終わっていない声が limit 個あれば、いちばん前に鳴らした声を、voice の鳴り始めで止める
+		void Add(AudioMix::WavWriter& wav, const AudioMix::Voice& voice, int limit);
+		// 鳴っている声を、sec で全部止める
+		void StopAll(AudioMix::WavWriter& wav, double sec);
+
+	private:
+		class Playing {
+		public:
+			size_t index = 0;  // WavWriter::AddVoice の番号
+			double endSec = 0; // 鳴り終わる動画の時刻
+		};
+		std::deque<Playing> playing_; // 鳴らした順
+	};
 	// 音声のスレッドが持つ、スキンの要素の音 1 つ
 	class SkinSource {
 	public:
 		AudioMix::Clip clip;
-		int voices = 1;
-		std::deque<size_t> playing; // 鳴らした声の番号 (古い順。同時に鳴らせる数を超えたら古いものを止める)
+		VoiceGroup voices;
 	};
 	static inline constexpr int kSongId = -1;
 	static inline constexpr int kSongStopId = -2;
@@ -109,9 +123,8 @@ private:
 	static inline constexpr size_t kFrameSlots = 3; // 映像のスレッドへ渡すフレームの置き場の数
 
 	void Fail(const std::string& message);
-	// Begin の準備: 状態を初めに戻す・時刻の進め方・曲の長さを決める
-	void Reset(const GameConfig& config, const Skin& skin);
-	void LoadSong(const ChartData& chart);
+	void Cancel();
+	void LoadSong(const ChartData& chart); // Begin の準備: 曲を読み、長さを決める
 	void StartFinishing();
 	void RemoveTemporaries() const;
 	double VideoSeconds() const { return (double)frame_ / fps_; }
@@ -149,9 +162,10 @@ private:
 
 	const Localization& lang_;
 	std::atomic<Phase> phase_ = Phase::Idle;
-	mutable std::mutex mutex_; // message_
+	mutable std::mutex mutex_; // message_・notes_
 	std::string message_;
-	std::atomic<bool> canceled_ = false; // Cancel された (仕上げのスレッドは何も残さずに戻る)
+	std::string notes_; // message_ の後ろに付ける文 (AppendMessage)
+	std::atomic<bool> canceled_ = false; // 取り消した (仕上げのスレッドは何も残さずに戻る)
 	std::atomic<bool> stop_ = false;     // 取り消しか失敗: 映像・音声のスレッドはすぐに戻る
 	std::thread videoThread_;
 	std::thread audioThread_;
@@ -164,8 +178,7 @@ private:
 	std::deque<std::vector<unsigned char>> readyFrames_; // ffmpeg へ送るのを待つフレーム (描いた順)
 	bool directFrames_ = false;          // フレームを描画のスレッドから直接エンコーダに渡す (Ffmpeg::TakesFramesDirectly。置き場は使わない)
 	bool videoClosed_ = false;           // もうフレームは来ない
-	bool videoFailed_ = false;
-	std::string videoError_;
+	std::optional<std::string> videoError_; // 映像のスレッドが失敗した理由
 
 	// 音声のスレッドへの音の受け渡し
 	mutable std::mutex soundMutex_;
@@ -175,8 +188,7 @@ private:
 	double audioNotifiedSec_ = 0;        // 最後に音声のスレッドを起こしたときの audioKnownSec_
 	bool audioClosed_ = false;           // もう音は来ない (audioDurationSec_ が動画の長さ)
 	double audioDurationSec_ = 0;
-	bool audioFailed_ = false;
-	std::string audioError_;
+	std::optional<std::string> audioError_; // 音声のスレッドが失敗した理由
 	size_t seHanded_ = 0;                // se_ のうち渡した数
 	bool songHanded_ = false;
 	std::optional<double> songStop_; // 曲を止めた譜面上の時刻 (StopSong)
@@ -193,16 +205,15 @@ private:
 	int height_ = 0;
 	int fps_ = 60;
 	RenderTarget target_;
-	// 控えめなプレビュー (RecordPreview = 1): 描いたフレームを時々、少しずつ混ぜていく画と、最後に混ぜた時刻
+	// 控えめなプレビュー (RecordPreview = 1): 描いたフレームを時々、少しずつ混ぜていく画と、最後に混ぜてからの時間 (まだなら止まっている)
 	RenderTarget calmPreview_;
 	Stopwatch calmClock_;
-	bool calmStarted_ = false;
 	// 描いた画面の読み取り (R, G, B, 未使用)。頼んでから kCaptureDepth フレーム後に受け取る (その間に次を描いて GPU を待たない)
 	static inline constexpr size_t kCaptureDepth = 3;
 	std::array<gfx::AsyncCapture, kCaptureDepth> captures_;
 	std::deque<size_t> pendingCaptures_; // 頼んだ順
 	size_t nextCapture_ = 0;
-	bool replay_ = false;
+	const char* source_ = ""; // 何を書き出しているか (訳す前の文)
 
 	// 時刻
 	double speed_ = 1;             // 再生速度 (譜面上の時刻の進み / 実時間)
@@ -213,8 +224,7 @@ private:
 	std::atomic<long long> statsEncodeNs_ = 0;
 	double tick_ = 0.0005;
 	long long frame_ = 0;          // 送ったフレーム数
-	bool ended_ = false;
-	long long endFrame_ = 0;       // 演奏が終わったときのフレーム
+	std::optional<long long> endFrame_; // 演奏が終わったときのフレーム
 	double estimatedSeconds_ = 0;  // 動画の長さの見込み (進み具合の表示用)
 
 	// 生成の速さ (1 秒あたりに描いて送ったフレーム数)
@@ -228,8 +238,7 @@ private:
 
 	// 音声 (Begin で読み、終わるまで変えない。音声のスレッドが読む)
 	AudioMix::Clip song_;
-	bool songStarted_ = false;
-	double songStart_ = 0;         // 曲が鳴り始めた譜面上の時刻 (秒)
+	std::optional<double> songStart_; // 曲が鳴り始めた譜面上の時刻 (秒)
 	double songLength_ = 0;        // 曲の長さ (譜面上の秒。曲なしなら 0)
 	float songGain_ = 1;
 	double songSpeed_ = 1;

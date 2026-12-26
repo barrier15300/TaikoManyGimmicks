@@ -142,7 +142,7 @@ public:
 
 private:
 	// 裏のスレッドで動かす (前のものが終わってから)
-	void StartWorker(std::function<void()> work);
+	void StartWorker(std::function<void()> work, Stage failed); // failed: 例外で止まったときに戻す段階
 	void PushEvent(Event event);
 	// 裏のスレッドから: 後片付けと前の入れ替えの結果
 	void CleanUp();
@@ -164,7 +164,6 @@ private:
 	std::filesystem::path packageRoot_;
 	std::vector<Event> events_;
 	ChildProcess* running_ = nullptr; // 裏のスレッドが待っているプロセス (破棄のときに止める)
-	bool installTaken_ = false;
 };
 
 } // namespace tmg

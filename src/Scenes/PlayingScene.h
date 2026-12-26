@@ -1,10 +1,7 @@
 ﻿#pragma once
 #include "App/GameContext.h"
 #include "Core/StepMotion.h"
-#include "Play/AutoPlayer.h"
-#include "Play/BranchDirector.h"
-#include "Play/NoteJudge.h"
-#include "Play/NoteProgress.h"
+#include "Play/PlayLogic.h"
 #include "Record/RecordSession.h"
 #include "Scenes/PlayingRenderer.h"
 #include <limits>
@@ -26,7 +23,7 @@ namespace tmg {
 // 演奏データと録画 (RecordState・Replay・RecordSession 参照):
 //   - 普通の演奏では、叩いた打面と時刻・オート演奏の切り替えを記録し、曲が終わったら結果と一緒に保存する
 //   - 書き出し: 実時間を待たずに 1 フレームずつ「その時刻までゲーム処理を進める → 描く → ffmpeg へ送る」を繰り返す。
-//     ゲーム処理は演奏中と同じ処理 (AdvanceLogic と、オート演奏か演奏データの入力の判定) を実時間 0.5ms ごとと、
+//     ゲーム処理は演奏中と同じ処理 (PlayLogic と、オート演奏か演奏データの入力の判定) を実時間 0.5ms ごとと、
 //     演奏データの出来事の時刻ちょうどに行う
 class PlayingScene : public Scene {
 public:
@@ -37,32 +34,34 @@ public:
 	void Update() override;
 	void Draw() override;
 	// 録画を書き出している (この画面が演奏せず、書き出しだけをしている) か
-	bool IsExporting() const { return exporting_; }
+	bool IsExporting() const { return export_ != nullptr; }
+	// 書き出しのコマを作っている (仕上げを待っている間などは false) か
+	bool IsRenderingExport() const { return export_ && export_->recorder.GetPhase() == RecordSession::Phase::Rendering; }
 	// スキンを読み直した: 譜面が決めた効果音の音量 (#CHANGESEVOL) を、次の処理で掛け直す
-	void OnSkinReloaded() { appliedSeVolume_.reset(); }
+	void OnSkinReloaded() {
+		if (play_) { play_->seVolume.reset(); }
+	}
 
 private:
 	void UpdateEditMode();   // 譜面制作モードで停止中
 	void UpdatePlayMode();   // 演奏中
+	void StepPlay();         // 演奏中: ChartData::NowTime までを進めて、叩く (オート演奏か、このティックに押した打面)
 	void HandleEditKeys();
 	void StartFromCursor();  // 譜面制作モード: カーソルの小節 (BarlineIndex) から再生を始める
 	void StartFrom(double time); // 譜面制作モード: 譜面の時刻 time から再生を始める (小節の途中からでも)
 	// 譜面制作モードの停止中: 譜面の中身を next と入れ替える (譜面エディターが、動かしている値をゲームに映すのに使う)
 	void SwapChart(ChartData& next);
-	// ノーツの進行・分岐・成績 (演奏中と書き出しで共通)
-	// 前のゲーム処理から今 (ChartData::NowTime) までを進める (叩くのは、この後に呼ぶ側が行う)。
-	// 太鼓さん大次郎の再現では、途中の分岐などで区切って進める (autoPlay: 区切りまでの間は、オート演奏もここで進める)
-	void AdvanceLogic(bool autoPlay);
-	void AdvanceStep();
 
 	// ---- 録画 ----
 	void BeginRecording();             // 演奏画面に入ったとき: 予約・書き出し待ちに応じて始める
 	void UpdateExport();               // 書き出し: 1 フレーム分のゲーム処理を進め、描いて送る
 	void RunExportTick(double now);  // 書き出しのゲーム処理 1 回分
+	void StepExport();               // 書き出し: ChartData::NowTime までを進めて、叩く (オート演奏か、演奏データの出来事)
 	// 書き出し: マウスの位置を、演奏データの time までのいちばん新しいもの (まだ無ければ最初のもの) にする
 	void ApplyReplayMouse(double time);
 	// 書き出し: 演奏データの time までに押した・離したキーとマウスのボタンを、そのとおりにする (スキン用)
 	void ApplyReplayKeys(double time);
+	void EndExport();                // 書き出しをやめる (仕上がっていなければ止めて消す。仕上がったものは残る)
 	void CancelExport();             // 書き出しを Esc で取り消して選曲画面へ
 	void ReloadForEdit();            // 曲を止め、譜面制作モード (停止中) で譜面を読み直す
 	void LeaveToSongSelect();        // 曲を捨てて選曲画面へ
@@ -74,34 +73,43 @@ private:
 	Replay::Result ResultOf(const ChartData& chart) const;
 	// .tmg の #CHANGESEVOL: 効果音の音量を、time (秒) までに過ぎたものにする (変わったときだけ。設定 ChartHeaderSound を切っていれば、譜面の音量は使わない)
 	void ApplyChartSeVolume(double time);
-	std::optional<double> appliedSeVolume_; // 今の効果音の音量 (百分率。ApplyChartSeVolume が決めたもの)
-	bool forceEnded_ = false;               // .tmg の #FORCEEND で演奏を終えた (この後は判定を進めない)
-	// 演奏を始めた譜面の時刻 (譜面制作モードで小節から再生したとき)。#FORCEEND はこの時刻から後のものだけを見る
-	double playFrom_ = -std::numeric_limits<double>::infinity();
+
+	// 1 回の演奏だけの物。演奏を始めるたびに丸ごと作り直す (NewPlay)。1 つずつ戻さないので、足した物を戻し忘れることが無い
+	class Play : public PlayLogic {
+	public:
+		Play(GameContext& ctx, std::optional<double> startedAt);
+		// 演奏を始めた譜面の時刻 (譜面制作モードで途中から再生したとき)。#FORCEEND はこの時刻から後のものだけを見る
+		double from = -std::numeric_limits<double>::infinity();
+		bool forceEnded = false;        // .tmg の #FORCEEND で演奏を終えた (この後は判定を進めない)
+		std::optional<double> seVolume; // 今の効果音の音量 (百分率。ApplyChartSeVolume が決めたもの)
+		double silentEndTime = 0;       // 音源なしの場合の譜面終了時刻
+	};
+	// 演奏画面に入る・途中から再生する (from: その時刻)・譜面を差し替えるとき: 1 回の演奏だけの物を、今の譜面で作り直す (PlaySession の分も)
+	void NewPlay(std::optional<double> from = std::nullopt);
 
 	GameContext& ctx_;
-	NoteJudge judge_;
-	NoteProgress progress_;
-	BranchDirector branches_;
-	AutoPlayer autoPlayer_;
+	std::optional<Play> play_; // (この画面にいる間だけある)
 	PlayingRenderer renderer_;
 	StepMotion barMotion_; // 譜面制作モードの小節送りの演出 (選曲画面と同じ動き)
-	double silentEndTime_ = 0; // 音源なしの場合の譜面終了時刻
 
-	RecordSession recorder_{ ctx_.lang };
-	bool exporting_ = false;      // 書き出し中 (この画面は演奏せず、書き出しだけをする)
-	bool exportFromReplay_ = false; // 演奏データから書き出す (false なら /Record auto のオート演奏)
-	bool exportAuto_ = false;     // 今オート演奏で進めているか (演奏データのオートの切り替えで変わる)
-	Replay exportReplay_;         // 書き出す演奏データ
-	size_t replayIndex_ = 0;      // 次に起こす演奏データの出来事
-	size_t mouseIndex_ = 0;       // 今のマウスの位置 (演奏データの mouse の番号)
-	size_t keyIndex_ = 0;         // 次に押す・離すもの (演奏データの keys の番号)
-	double exportLast_ = 0;       // 書き出しで最後にゲーム処理をした譜面上の時刻 (秒)
-	Replay::Result exportResult_; // 書き出しで曲が終わった時点の成績
-	Stopwatch resultHold_;        // 書き出しが終わってから結果画面へ進むまでの表示
+	// 書き出し 1 回分 (この画面に入ったときに作り、出るときに捨てる)
+	class Export {
+	public:
+		explicit Export(const Localization& lang) : recorder(lang) {}
+		RecordSession recorder;
+		Replay replay;            // 書き出す演奏データ (/Record auto・/Record ignore なら空)
+		bool fromReplay = false;  // 演奏データから書き出す
+		bool autoPlaying = false; // 今オート演奏で進めているか (演奏データのオートの切り替えで変わる)
+		size_t nextEvent = 0;     // 次に起こす演奏データの出来事
+		size_t mouse = 0;         // 今のマウスの位置 (演奏データの mouse の番号)
+		size_t nextKey = 0;       // 次に押す・離すもの (演奏データの keys の番号)
+		double last = 0;          // 最後にゲーム処理をした譜面上の時刻 (秒)
+		Replay::Result result;    // 曲が終わった時点の成績
+		Stopwatch hold;           // 仕上がってから結果画面へ進むまでの表示
+	};
+	std::unique_ptr<Export> export_; // 書き出し中だけある (この画面は演奏せず、書き出しだけをする)
 
-	double pausedTime_ = 0;       // 一時停止した譜面の時刻 (一時停止の状態は ctx_.session.pause)
-	bool testPauseDone_ = false;  // (動作確認用: TMG_TEST_PAUSE で一時停止した)
+	std::optional<double> testPauseAt_; // (動作確認用: TMG_TEST_PAUSE=秒 で、一時停止する演奏の時刻。止めたら空)
 	// 一時停止の項目 (0: 続ける・1: やり直す・2: 選曲画面へ) に決めて、一時停止を閉じる
 	void ChoosePause(int item);
 	Font pauseFont_;

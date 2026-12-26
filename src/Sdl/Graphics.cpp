@@ -1157,7 +1157,6 @@ std::shared_ptr<GpuImage> NewImage(int width, int height, bool alpha, bool rende
 	image->width = width;
 	image->height = height;
 	image->alpha = alpha;
-	image->renderTarget = renderTarget;
 	image->wide = wide;
 	return image;
 }
@@ -1400,7 +1399,6 @@ void OpenLayer(std::optional<Scene> scene, bool smooth = false) {
 	auto image = std::make_shared<GpuImage>();
 	image->width = current ? current->width : 0;
 	image->height = current ? current->height : 0;
-	image->renderTarget = true;
 	image->premultiplied = true;
 	LayerRecord layer;
 	layer.image = image;
@@ -1931,12 +1929,6 @@ void SetBright(int r, int g, int b) {
 	s.bright[2] = std::clamp(b, 0, 255);
 }
 
-void GetBright(int& r, int& g, int& b) {
-	r = G().bright[0];
-	g = G().bright[1];
-	b = G().bright[2];
-}
-
 void SetAddColor(int r, int g, int b) {
 	State& s = G();
 	s.add[0] = std::clamp(r, -255, 255);
@@ -1945,9 +1937,7 @@ void SetAddColor(int r, int g, int b) {
 }
 
 void SetFilter(Filter filter) { G().filter = filter; }
-Filter GetFilter() { return G().filter; }
 void SetAlphaTest(AlphaTest test) { G().alphaTest = test; }
-AlphaTest GetAlphaTest() { return G().alphaTest; }
 
 void SetClip(int x1, int y1, int x2, int y2) {
 	Clip clip;
@@ -2294,7 +2284,6 @@ Canvas Canvas::Make(int width, int height) {
 		canvas.image_ = std::make_shared<GpuImage>();
 		canvas.image_->width = width;
 		canvas.image_->height = height;
-		canvas.image_->renderTarget = true;
 	}
 	canvas.image_->premultiplied = true;
 	canvas.w_ = width;

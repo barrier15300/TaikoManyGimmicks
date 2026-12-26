@@ -739,9 +739,9 @@ void TextEditor::AddNextOccurrence() {
 		return;
 	}
 	const auto found = FindAll(TextOf(primary.Start(), primary.End()), IsWholeWord(primary.Start(), primary.End()));
-	// (主なカーソルの後ろから探し、終わりまで行ったら頭から。もうカーソルのあるところは飛ばす)
+	// (主なカーソルの後ろから探し、終わりまで行ったら頭から。もう選んでいるところに重なるものは飛ばす: 選ぶと 1 つにまとまってしまう)
 	auto fresh = [&](const std::pair<TextPos, TextPos>& range) {
-		return std::none_of(cursors_.begin(), cursors_.end(), [&](const Cursor& cursor) { return cursor.Start() == range.first && cursor.End() == range.second; });
+		return std::none_of(cursors_.begin(), cursors_.end(), [&](const Cursor& cursor) { return cursor.Start() < range.second && range.first < cursor.End(); });
 	};
 	auto next = std::find_if(found.begin(), found.end(), [&](const auto& range) { return range.first >= primary.End() && fresh(range); });
 	if (next == found.end()) { next = std::find_if(found.begin(), found.end(), fresh); }
@@ -754,7 +754,12 @@ void TextEditor::AddNextOccurrence() {
 void TextEditor::SelectAllOccurrences() {
 	const Cursor primary = Primary();
 	const auto [start, end] = primary.Empty() ? WordAt(primary.caret) : std::pair(primary.Start(), primary.End());
-	auto found = FindAll(TextOf(start, end), primary.Empty() || IsWholeWord(start, end));
+	// (重なるもの (「0000」の中の「00」など) は、前のものだけ: 両方を選ぶと 1 つにまとまってしまう。今のところは必ず入れる)
+	std::vector<std::pair<TextPos, TextPos>> found;
+	for (const auto& range : FindAll(TextOf(start, end), primary.Empty() || IsWholeWord(start, end))) {
+		const bool overlapsHere = range.first != start && range.first < end && start < range.second;
+		if (!overlapsHere && (found.empty() || range.first >= found.back().second)) { found.push_back(range); }
+	}
 	if (found.empty()) { return; }
 	// (今のところを主なカーソルに)
 	if (const auto here = std::find_if(found.begin(), found.end(), [&](const auto& range) { return range.first == start; }); here != found.end()) { std::rotate(found.begin(), here, here + 1); }
@@ -872,6 +877,7 @@ void TextEditor::ToggleFold(int line) {
 	rowsDirty_ = true;
 	if (folded_.erase(line) != 0) { return; }
 	folded_.insert(line);
+	box_.active = false; // (畳んだ中の行を指しているかもしれない: 続けて伸ばすときは、今のカーソルから始める)
 	// (畳んだ中にカーソルがあれば、範囲の始まりの行へ)
 	std::vector<Cursor> next = cursors_;
 	for (Cursor& cursor : next) {

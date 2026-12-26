@@ -10,16 +10,18 @@ class PlaySession;
 // オートプレイ (旧 PlayingProcess 内の AutoPlayFlag 部分)
 class AutoPlayer {
 public:
-	AutoPlayer(PlaySession& session, const GameConfig& config, const Skin& skin)
-		: session_(session), config_(config), skin_(skin) {}
+	// 演奏を始めるたびに作る。
+	// from: 途中から再生するときの、始めた時刻 (最初の Update はその少し後なので、その間に始まる連打も、始まりから数えられるように)
+	AutoPlayer(PlaySession& session, const GameConfig& config, const Skin& skin, std::optional<double> from = std::nullopt)
+		: session_(session), config_(config), skin_(skin), from_(from) {}
 
 	void Update();
-	// 次の Update で索引の読み位置を先頭からやり直す (演奏画面に入ったとき・譜面制作モードから再生するとき・手で叩いている間)。
-	// from: 途中から再生するときの、始めた時刻 (次の Update はその少し後なので、その間に始まる連打も、始まりから数えられるように)
-	void Restart(std::optional<double> from = std::nullopt) {
+	// 手で叩いている間: 次の Update で索引の読み位置を先頭からやり直す (途中でオートに切り替えたら、そこから叩き始める)
+	void Restart() {
 		indexRevision_ = -1;
 		rollRevision_ = -1;
-		from_ = from;
+		from_.reset();
+		rightHand_ = false; // (小さい音符は、いつも左手から)
 	}
 
 private:
@@ -44,7 +46,7 @@ private:
 	// 連打・風船。叩く時刻は譜面の時刻だけで決め、ゲーム処理の時刻は「そこまでに叩く分」を決めるのにだけ使う
 	// (ゲーム処理の時刻を起点に次の間隔を数えると、端数が積もって、打数がゲーム処理の間隔で変わる)。
 	// 1 回のゲーム処理で 2 打以上になる分は、音を出さずに数だけ数える
-	void BeginRolls(); // 譜面が変わった・Restart の後の最初の Update なら、叩く時刻を初めからにする
+	void BeginRolls(); // 譜面が変わった・演奏を始めた (Restart の) 後の最初の Update なら、叩く時刻を初めからにする
 	// 続いている連打・風船を全部いっしょに、前の 1 打から 1 / RollSpeed 秒おきに叩く (続いているものが無い間は待ち、始まったらすぐに叩く)
 	// 叩く時刻が、連打の始まり・終わり、#SECTION とちょうど同じときも、足し算の端数で結果が変わらないように、SameTime より近ければ同時とみなす:
 	// 同時なら、始まりと #SECTION は過ぎた後、終わりは終わった後 (叩かない)
@@ -73,7 +75,7 @@ private:
 	std::vector<double> rollNext_; // 太鼓さん大次郎の再現: 連打・風船 (NoteIndex::RollNotes) ごとの、次に叩く時刻 (まだ叩いていなければ NaN)
 	int rollRevision_ = -1;        // 叩く時刻を初めからにしたときの、譜面の版 (NoteIndex::BuildRevision)
 	double lastTime_ = 0;          // 前の Update の時刻 (ここより前の連打・風船は、もう叩き終えた)
-	std::optional<double> from_;   // Restart で渡された、再生を始めた時刻 (次の Update で 1 回だけ使う)
+	std::optional<double> from_;   // 途中から再生を始めた時刻 (次の Update で 1 回だけ使う)
 };
 
 } // namespace tmg

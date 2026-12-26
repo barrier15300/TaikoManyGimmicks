@@ -28,8 +28,6 @@ enum class Anim {
 
 	Branch,
 
-	TJACreate_Motion,
-
 	NowTime, // 現在時刻 (= ChartData::NowTime の写し)
 
 	Count
@@ -125,19 +123,13 @@ public:
 	int remaining = 0; // 風船・くす玉: 残りの打数 (割れたら 0)
 };
 
-// 1 回の演奏で使う状態一式
-class PlaySession {
+// 1 回の演奏だけの物。演奏を始めるたびに丸ごと作り直す (PlaySession::NewRun)。1 つずつ戻さないので、足した物を戻し忘れることが無い
+class PlayRun {
 public:
-	ChartData chart;            // 旧 CD
-	AnimationTimers anim;       // 旧 AnimationTime
-	HitLog hits;                // 叩いた記録
-	NoteIndex index;            // ノーツの索引 (演奏画面に入るときに作る)
-	PlayPerf perf;              // 処理時間 (デバッグ表示用)
 	SongSync songSync;          // 曲を鳴らし始める・曲の再生位置と演奏の時計のずれの補正・曲の終わり
 	BranchSections sections;    // #SECTION による分岐用の成績の区切り
-	long maxCombo = 0;          // 最大コンボ (演奏画面に入るときに 0 にする)
-	RollTally roll;             // 叩いている連打・風船 (演奏画面に入るときに空にする)
-	std::vector<std::int8_t> seNotes; // 音符の名前 (ノーツの番号ごと。SeNote の番号、無ければ -1。演奏画面に入るときに作る。SeNotes)
+	long maxCombo = 0;          // 最大コンボ
+	RollTally roll;             // 叩いている連打・風船
 	// 一時停止 (演奏中の Esc)。選ぶ項目は 0: 続ける・1: やり直す・2: 選曲画面へ
 	class PauseMenu {
 	public:
@@ -146,6 +138,23 @@ public:
 		static inline constexpr int ItemCount = 3;
 	};
 	PauseMenu pause;
+};
+
+// 演奏に使う状態一式
+class PlaySession : public PlayRun {
+public:
+	ChartData chart;            // 旧 CD
+	AnimationTimers anim;       // 旧 AnimationTime
+	HitLog hits;                // 叩いた記録
+	NoteIndex index;            // ノーツの索引 (演奏画面に入るときに作る)
+	PlayPerf perf;              // 処理時間 (デバッグ表示用)
+	std::vector<std::int8_t> seNotes; // 音符の名前 (ノーツの番号ごと。SeNote の番号、無ければ -1。演奏画面に入るときに作る。SeNotes)
+
+	// 1 回の演奏だけの物を、新しくする (演奏画面に入る・途中から再生する・譜面を差し替えるたび)
+	void NewRun() {
+		static_cast<PlayRun&>(*this) = PlayRun();
+		sections.Build(chart);
+	}
 
 	// コンボを 1 つ増やす (良・可)。最大コンボも更新する
 	void AddCombo() {

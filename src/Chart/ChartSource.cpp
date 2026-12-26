@@ -1,4 +1,5 @@
 ﻿#include "Chart/ChartSource.h"
+#include "Chart/ChartHeaderText.h"
 #include "Chart/ChartSyntax.h"
 #include "Util/Encoding.h"
 #include "Util/Text.h"
@@ -27,6 +28,16 @@ ChartResult<ChartSource> ChartSource::Load(const std::string& path, ChartFormat 
 	if (progress != nullptr) { progress->ReportFiles((int)source.files_.size(), source.lineCount_); }
 	source.progress_ = nullptr;
 	return source;
+}
+
+ChartResult<ChartSource> ChartSource::LoadHeader(const std::string& path, ChartFormat format) {
+	const std::optional<std::string> text = ChartHeaderText::Read(path);
+	if (!text) { return Load(path, format, Includes::Skip); }
+	const Encoding::Detection detected = Encoding::Detect(*text);
+	// TITLE で決まらなければ、文字コードはファイル全体で決める (演奏のときと違う文字にならないように)。ASCII だけなら、どれでも同じ
+	const bool ascii = std::all_of(text->begin(), text->end(), [](char c) { return (unsigned char)c < 0x80; });
+	if (!ascii && detected.basis == Encoding::Basis::Content) { return Load(path, format, Includes::Skip); }
+	return LoadText(path, Encoding::Decode(*text, detected.encoding), format, nullptr, Includes::Skip);
 }
 
 std::string ChartSource::PathKey(const std::string& path) {
@@ -108,23 +119,23 @@ int ChartSource::AddFile(std::unique_ptr<File> file) {
 	return index;
 }
 
-void ChartSource::AddSegment(int file, int firstLine, int count) {
+void ChartSource::AddSegment(int file, int firstLine, int count, int include) {
 	if (count <= 0) { return; }
-	// 同じファイルの続きなら前の区間を延ばす
+	// 同じ所の続きなら前の区間を延ばす
 	if (!segments_.empty()) {
 		Segment& last = segments_.back();
-		if (last.file == file && last.firstLine + last.count == firstLine) {
+		if (last.include == include && last.firstLine + last.count == firstLine) {
 			last.count += count;
 			lineCount_ += count;
 			return;
 		}
 	}
-	segments_.push_back(Segment{ file, firstLine, count, lineCount_ });
+	segments_.push_back(Segment{ file, firstLine, count, lineCount_, include });
 	lineCount_ += count;
 	if (progress_ != nullptr && (segments_.size() & 255) == 0) { progress_->ReportFiles((int)files_.size(), lineCount_); }
 }
 
-std::optional<ChartDiagnosis> ChartSource::Append(int file, int depth, Includes includes) {
+std::optional<ChartDiagnosis> ChartSource::Append(int file, int depth, Includes includes, int include) {
 	// #INCLUDE の入れ子が深すぎる (自分自身を読み込んでいる等)
 	constexpr int kMaxIncludeDepth = 16;
 	// 取り込む回数と、取り込んだ後の行の数の上限。取り込むファイルがまた何度も取り込むと、掛け算で増える
@@ -149,7 +160,7 @@ std::optional<ChartDiagnosis> ChartSource::Append(int file, int depth, Includes 
 		// (ファイル名に {式} があるものは、読むときまで決まらないので展開しない (行のまま残す))
 		if (includes == Includes::Expand && !args.empty() && args[0].find('{') != std::string::npos) { continue; }
 
-		AddSegment(file, runStart, i - runStart);
+		AddSegment(file, runStart, i - runStart, include);
 		runStart = i + 1;
 		if (includes == Includes::Skip) { continue; }
 
@@ -166,12 +177,13 @@ std::optional<ChartDiagnosis> ChartSource::Append(int file, int depth, Includes 
 		std::string included;
 		const std::optional<int> includedFile = OpenInclude(file, args[0], included);
 		if (!includedFile) {
-			AddSegment(file, i, 1);
+			AddSegment(file, i, 1, include);
 			continue;
 		}
-		if (auto error = Append(*includedFile, depth + 1, includes)) { return error; }
+		includes_.push_back(IncludeSite{ include, i, *includedFile });
+		if (auto error = Append(*includedFile, depth + 1, includes, (int)includes_.size() - 1)) { return error; }
 	}
-	AddSegment(file, runStart, lineCount - runStart);
+	AddSegment(file, runStart, lineCount - runStart, include);
 	return std::nullopt;
 }
 
@@ -206,7 +218,7 @@ std::string_view ChartSource::RawLine(int index) const {
 
 ChartSource::Origin ChartSource::OriginOf(int index) const {
 	const Segment& segment = SegmentOf(index);
-	return Origin{ segment.file, segment.firstLine + (index - segment.begin) + 1 };
+	return Origin{ segment.file, segment.firstLine + (index - segment.begin) + 1, segment.include };
 }
 
 ChartDiagnosis ChartSource::Diagnose(ChartError code, int index, size_t column) const {

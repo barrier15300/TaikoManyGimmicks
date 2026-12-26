@@ -33,7 +33,7 @@ ChartSetup::SongRequest ChartSetup::BeginSong(const GameConfig& config, ChartDat
 	if (config.ChartHeaderSound && info.seVolume) { request.seVolume = *info.seVolume; }
 	request.hasWave = !info.wave.empty() || !info.waveUrl.empty();
 
-	// 曲の無い譜面では、前の曲 (譜面制作モードで読み直すときに引き継いだもの) を鳴らさない
+	// 曲の無い譜面では、前の曲 (読み直すときに引き継いだもの) を鳴らさない
 	if (!request.hasWave) {
 		ReleaseSong(chart);
 		return request;
@@ -57,10 +57,10 @@ ChartSetup::SongRequest ChartSetup::BeginSong(const GameConfig& config, ChartDat
 	return request;
 }
 
-// 譜面制作モードで読み直すときは、前回読んだ曲と同じファイルならそのまま使う (読み直すたびに曲を読み込まない)。
-// 違うファイル (別の譜面をドロップした・WAVE: を書き換えた) なら読み直す
+// やり直し・譜面制作モードの読み直しでは、前回読んだ曲と同じファイルならそのまま使う (読み直すたびに曲を変換しない)。
+// 違うファイル (別の譜面をドロップした・WAVE: を書き換えた) か、中身が変わったファイルなら読み直す
 void ChartSetup::ReuseOrLoadSong(ChartData& chart, const std::string& path) {
-	if (chart.ChartCreateMode && !path.empty() && path == chart.SongPath && chart.Song.sound.IsValid()) { return; }
+	if (!path.empty() && path == chart.SongPath && chart.Song.sound.IsValid() && chart.SongStamp && chart.SongStamp == FileIo::StampOf(Encoding::ToPath(path))) { return; }
 	ReleaseSong(chart);
 	LoadSong(chart, path);
 }
@@ -68,11 +68,13 @@ void ChartSetup::ReuseOrLoadSong(ChartData& chart, const std::string& path) {
 void ChartSetup::ReleaseSong(ChartData& chart) {
 	chart.Song.sound.Reset();
 	chart.SongPath.clear();
+	chart.SongStamp.reset();
 	chart.Song.frequency = 0;
 }
 
 void ChartSetup::LoadSong(ChartData& chart, const std::string& path) {
 	if (path.empty()) { return; }
+	chart.SongStamp = FileIo::StampOf(Encoding::ToPath(path)); // (読む前に: 読んでいる間に書き換わったら、次は読み直す)
 	chart.Song.sound = Sound::LoadAsync(path);
 	chart.SongPath = path;
 	chart.Song.frequency = 0; // FinishSong で決める
@@ -94,8 +96,8 @@ void ChartSetup::FinishSong(GameConfig& config, Skin& skin, ChartData& chart, co
 			chart.PlaySpeed = (double)frequency / chart.Song.frequency;
 			chart.Song.sound.SetFrequency(frequency);
 		}
-		skin.ApplySePlaySpeed(config.SePlaySpeed());
 	}
+	skin.ApplySePlaySpeed(config.SePlaySpeed()); // (曲の無い譜面でも: 演奏データの書き出しでは、演奏したときの設定に変わっている)
 	chart.Song.sound.SetVolume255(request.songVolume);
 	chart.SongVolume255 = request.songVolume;
 

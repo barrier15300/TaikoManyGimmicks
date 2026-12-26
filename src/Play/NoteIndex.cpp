@@ -51,15 +51,34 @@ void NoteIndex::TimeList::Sort() {
 // 作る
 // ------------------------------------------------------------
 
+void NoteIndex::SortSteps(std::vector<Step>& steps) {
+	constexpr double kSameTime = 1e-6; // (秒)
+	std::vector<std::pair<double, size_t>> order; // 時刻と、書かれた順
+	order.reserve(steps.size());
+	for (const Step& step : steps) {
+		const double time = std::isnan(step.time) ? std::numeric_limits<double>::infinity() : step.time < 0 ? -1 : step.time;
+		order.push_back({ time, order.size() });
+	}
+	std::sort(order.begin(), order.end());
+	for (size_t first = 0, end = 0; first < order.size(); first = end) {
+		for (end = first + 1; end < order.size() && order[end].first - order[end - 1].first <= kSameTime; ++end) {}
+		std::sort(order.begin() + first, order.begin() + end, [](const auto& a, const auto& b) { return a.second < b.second; });
+	}
+	std::vector<Step> sorted;
+	sorted.reserve(steps.size());
+	for (const auto& [time, written] : order) { sorted.push_back(steps[written]); }
+	steps = std::move(sorted);
+}
+
 bool NoteIndex::Matches(const ChartData& chart) const {
-	if (chart.TMGChartFlag) {
+	if (chart.IsTmg()) {
 		return builtTmg_ && builtData_ == chart.TMGNoteDatas.data() && builtSize_ == chart.TMGNoteDatas.size();
 	}
 	return !builtTmg_ && builtData_ == chart.TJANoteDatas.data() && builtSize_ == chart.TJANoteDatas.size();
 }
 
 void NoteIndex::Build(const ChartData& chart) {
-	if (chart.TMGChartFlag) {
+	if (chart.IsTmg()) {
 		BuildFrom(chart.TMGNoteDatas, chart);
 		builtData_ = chart.TMGNoteDatas.data();
 		builtSize_ = chart.TMGNoteDatas.size();
@@ -83,7 +102,7 @@ void NoteIndex::Refresh(const ChartData& chart) {
 		return;
 	}
 	if (builtBranchRevision_ == chart.BranchRevision && builtBranch_ == chart.NowBranchFlag) { return; }
-	if (chart.TMGChartFlag) {
+	if (chart.IsTmg()) {
 		BuildBranchLists(chart.TMGNoteDatas, chart);
 		BuildFlow(chart.TMGNoteDatas, chart);
 	}
@@ -134,11 +153,15 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart
 	all_.Sort();
 	if (layered_) {
 		lyricNotes_.Sort();
-		// JPOSSCROLL の Default は「それまでの移動」を打ち消し、ゴーゴーは最後に過ぎたものが効くので、過ぎる順にする
-		for (std::vector<int>* list : { &jposNotes_, &eventNotes_ }) {
-			std::stable_sort(list->begin(), list->end(), [&](int a, int b) { return Before(notes, a, b); });
-		}
+		// JPOSSCROLL の Default は「それまでの移動」を打ち消すので、過ぎる順にする
+		std::stable_sort(jposNotes_.begin(), jposNotes_.end(), [&](int a, int b) { return Before(notes, a, b); });
 	}
+	// ゴーゴーは最後に過ぎたものが効くので、過ぎる順にする (時刻は、書いた順に進むとは限らない)
+	std::vector<Step> events;
+	events.reserve(eventNotes_.size());
+	for (const int i : eventNotes_) { events.push_back({ notes[i].AbsTime, i, 0 }); }
+	SortSteps(events);
+	std::transform(events.begin(), events.end(), eventNotes_.begin(), [](const Step& event) { return event.note; });
 
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
 		gradationSlotOf_.assign(notes.size(), -1);
@@ -156,13 +179,20 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart
 template<class Note>
 void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, const ChartData& chart) {
 	const BranchType now = chart.NowBranchFlag;
-	for (auto& list : byBranch_) { list.Clear(); }
+	// 叩ける (表示する) 分岐: 旧実装の onBranch = IsBranch == NowBranchFlag || IsBranch == Null
+	plain_ = !layered_ && std::all_of(notes.begin(), notes.end(), [](const Note& note) { return note.IsBranch == BranchType::Null; });
+	for (auto& list : branchLists_) { list.Clear(); }
+	onBranch_ = { plain_ ? &all_ : &branchLists_[0], &branchLists_[1] };
+	onBranchCount_ = now != BranchType::Null ? 2 : 1;
 	// 時刻順の全体一覧から振り分けるので、並べ直さなくても時刻順になる
-	for (const auto& entry : all_.entries) {
-		const int branch = (int)notes[entry.note].IsBranch;
-		if (branch >= 0 && branch < (int)byBranch_.size()) { byBranch_[branch].Add(entry.time, entry.note); }
+	if (!plain_) {
+		for (const auto& entry : all_.entries) {
+			const BranchType branch = notes[entry.note].IsBranch;
+			if (branch == BranchType::Null) { branchLists_[0].Add(entry.time, entry.note); }
+			else if (branch == now) { branchLists_[1].Add(entry.time, entry.note); }
+		}
 	}
-	for (auto& list : byBranch_) {
+	for (auto& list : branchLists_) {
 		// prefixMaxNote だけ作る (並びはそのまま)。今の BPM・HISPEED を決めるのに使うので、重ねたノーツは数えない (元の流れの値にする)
 		list.prefixMaxNote.resize(list.entries.size());
 		int last = -1;
@@ -175,13 +205,6 @@ void NoteIndex::BuildBranchLists(const std::vector<Note>& notes, const ChartData
 	overlayNotes_.clear();
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
 		if (layered_) { BuildOverlayNotes(notes, now); }
-	}
-	// 叩ける (表示する) 分岐: 旧実装の onBranch = IsBranch == NowBranchFlag || IsBranch == Null
-	onBranch_[0] = &byBranch_[(int)BranchType::Null];
-	onBranchCount_ = 1;
-	if (now != BranchType::Null && (int)now < (int)byBranch_.size()) {
-		onBranch_[1] = &byBranch_[(int)now];
-		onBranchCount_ = 2;
 	}
 }
 
@@ -245,7 +268,7 @@ void NoteIndex::BuildFlow(const std::vector<Note>& notes, const ChartData& chart
 	lanes_.assign(flow_.size() > 1 ? 4 : 1, FlowLane());
 	lanes_.back().current = true;
 
-	const bool afterLastWritten = chart.Environment == GameEnvironment::TJAPlayer && !chart.TMGChartFlag;
+	const bool afterLastWritten = chart.Environment == GameEnvironment::TJAPlayer && !chart.IsTmg();
 	int tail = -1;     // ここまでの流れの終わり
 	int entrance = -1; // 今の #BRANCHSTART (か分岐の外) に入る前の、流れの終わり
 	int group = -1;    // 今の #BRANCHSTART

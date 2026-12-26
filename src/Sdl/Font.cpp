@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 namespace tmg::sdl {
 namespace {
@@ -64,6 +65,7 @@ struct Fonts {
 	std::shared_ptr<FontData> defaultFont;
 	std::shared_ptr<FontData> consoleFont; // コンソール風の等幅のフォント (英数字。日本語は既定のフォントで補う)
 	std::string consolePath;               // そのファイル (既定のフォントなら空)
+	int consoleSize = 0;                   // consoleFont の大きさ (px)
 };
 
 Fonts& F() {
@@ -690,6 +692,32 @@ int StringWidth(const std::string& text) {
 	return font ? WidthWith(*font, text) : 0;
 }
 
+namespace {
+
+// 選んであるファイル (consolePath) から、今の画面に合う大きさで、コンソール風のフォントを作る。開けなければ既定のフォントにして、consolePath を空にする
+void MakeConsoleFont() {
+	Fonts& f = F();
+	f.consoleSize = ConsoleLineHeight();
+	// 本体 + 既定のフォント (日本語など、本体に無い文字の代わり)
+	std::vector<std::string> paths = f.defaultPaths;
+	if (!f.consolePath.empty()) {
+		paths.insert(paths.begin(), f.consolePath);
+		f.consoleFont = CreateWithPaths(paths, f.consoleSize, 6, 0);
+		if (f.consoleFont) { return; }
+		f.consolePath.clear();
+	}
+	f.consoleFont = f.consoleSize == kDefaultFontSize ? f.defaultFont : CreateWithPaths(f.defaultPaths, f.consoleSize, 6, 0);
+}
+
+// コンソール風のフォント (スキンの画面の大きさが変わっていれば作り直す)
+const std::shared_ptr<FontData>& ConsoleFont() {
+	Fonts& f = F();
+	if (f.consoleFont && f.consoleSize != ConsoleLineHeight()) { MakeConsoleFont(); }
+	return f.consoleFont;
+}
+
+} // namespace
+
 bool SetConsoleFont(const std::string& spec, std::string& result) {
 	Fonts& f = F();
 	if (!EnsureLibrary()) { return false; }
@@ -710,24 +738,23 @@ bool SetConsoleFont(const std::string& spec, std::string& result) {
 			chosen = FindConsoleFont();
 		}
 	}
-	// 本体 + 既定のフォント (日本語など、本体に無い文字の代わり)
-	std::vector<std::string> paths;
-	if (!chosen.empty()) { paths.push_back(chosen); }
-	paths.insert(paths.end(), f.defaultPaths.begin(), f.defaultPaths.end());
-	std::shared_ptr<FontData> font = paths.size() > f.defaultPaths.size() ? CreateWithPaths(paths, kDefaultFontSize, 6, 0) : nullptr;
-	if (!font && !chosen.empty() && ok && !trimmed.empty()) { ok = false; } // (ファイルはあったが開けなかった)
-	f.consoleFont = font ? font : f.defaultFont;
-	result = f.consolePath = font ? chosen : std::string();
+	const std::string before = std::exchange(f.consolePath, chosen);
+	MakeConsoleFont();
+	if (!chosen.empty() && f.consolePath.empty() && !trimmed.empty()) { ok = false; } // (ファイルはあったが開けなかった)
+	result = f.consolePath;
+	if (f.consolePath != before) { ReloadUiFonts(); } // (開いている設定画面の、設定の名前の文字も変える)
 	Log("console font: " + (result.empty() ? std::string("(default font)") : result));
 	return ok;
 }
 
+int ConsoleLineHeight() { return std::max(kDefaultFontSize, (int)std::lround(kDefaultFontSize * ScreenHeight() / 720.0)); }
+
 void DrawConsoleString(float x, float y, const std::string& text, Color color) {
-	if (const auto& font = F().consoleFont) { DrawWith(*font, x, y, text, color, 0); }
+	if (const auto& font = ConsoleFont()) { DrawWith(*font, x, y, text, color, 0); }
 }
 
 int ConsoleStringWidth(const std::string& text) {
-	const auto& font = F().consoleFont;
+	const auto& font = ConsoleFont();
 	return font ? WidthWith(*font, text) : 0;
 }
 

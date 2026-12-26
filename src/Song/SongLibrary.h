@@ -16,7 +16,6 @@ public:
 	double bpm = 0;
 	int level[kCourseCount]{ 0,0,0,0,0 };
 	bool course[kCourseCount]{ false,false,false,false,false };
-	int r = 0, g = 0, b = 0, a = 0;
 
 	std::string wavePath = "";  // 曲ファイル (選曲画面の試聴用)
 	std::string waveUrl = "";   // WAVEURL: (曲ファイルが無いとき、取得済みならキャッシュで試聴する)
@@ -92,8 +91,6 @@ public:
 private:
 
 	struct ScanState {
-		int loaded = 0;
-		int errors = 0;
 		std::vector<std::string> failures; // 読めなかった譜面と理由 (ChartDiagnosis::Describe)
 		std::vector<std::filesystem::path> ancestors; // 今読んでいるフォルダと、そこまでにたどったフォルダの実体 (canonical)
 		std::vector<std::string> loops;      // シンボリックリンクの輪になっていたリンク

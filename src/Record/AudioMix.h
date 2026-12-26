@@ -6,7 +6,7 @@ namespace tmg {
 // 録画の音声: 曲と効果音を、演奏したときと同じ時刻・速さ・音量で混ぜて WAV に書く
 //
 // 曲・効果音は演奏のときと同じく周波数を変えて速さを変える (再生速度を上げると音も高くなる。Sound::SetFrequency と同じ)。
-// 混ぜるときは線形補間で 1 サンプルずつ読み、16bit ステレオに丸める (大きすぎるところは Limit でなめらかに抑える)。
+// 混ぜるときは線形補間で 1 サンプルずつ読み、16bit ステレオに丸める (大きすぎるところは audio::Limit でなめらかに抑える。演奏の音と同じ)。
 class AudioMix {
 public:
 	// 読み込んだ音 (ステレオ。-1..1 の float を L, R の順に並べる)
@@ -54,7 +54,6 @@ public:
 		bool Finish(unsigned long long totalFrames, const std::atomic<bool>& cancel, std::string& error);
 		// 書きかけのまま閉じる (消すのは呼ぶ側)
 		void Close() { out_.close(); }
-		int Rate() const { return rate_; }
 		// durationSec 秒のサンプル数
 		static unsigned long long FramesOf(double durationSec, int rate) {
 			return (unsigned long long)std::ceil((std::max)(durationSec, 0.0) * rate);
@@ -70,17 +69,6 @@ public:
 		std::vector<float> mix_;
 		std::vector<int16_t> pcm_;
 	};
-
-	// voices を混ぜて、durationSec 秒・rate Hz・16bit ステレオの WAV を書く (別スレッドで呼んでよい)
-	static bool WriteWav(const std::filesystem::path& path, double durationSec, int rate, const std::vector<Voice>& voices, std::string& error);
-
-	// 混ぜた値を -1..1 に収める。0.8 までは変えず、それを超えた分だけをなめらかに抑える
-	// (そのまま切ると、曲の大きいところに叩いた音が重なったときに音が割れる)
-	static float Limit(float value);
-
-	// Sound::SetVolume255(volume255) と同じ大きさにする倍率
-	// (10 × log10(volume / 255) dB にするので、振幅は sqrt(volume / 255) 倍になる。DxLib の ChangeVolumeSoundMem と同じ)
-	static float GainOf(int volume255);
 };
 
 } // namespace tmg

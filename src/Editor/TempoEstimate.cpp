@@ -699,7 +699,6 @@ TempoEstimate TempoEstimate::Build(const Spectrogram& spectrum, const std::funct
 			point.audioBpm = 60 / (Refine(peaks, best.period) * spc) / factor;
 			point.bpm = point.audioBpm;
 			point.confidence = (float)std::clamp(best.correlation, 0.0, 1.0);
-			point.rhythm = (float)best.rhythm;
 			point.shares = best.shares;
 		}
 		point.noteCount = noteFit.count;

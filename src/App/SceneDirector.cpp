@@ -35,6 +35,10 @@ std::int64_t NextFastDrawTick(std::int64_t now, std::int64_t previous, double dr
 	return NextDrawTick(now, previous, vblank, period, drawRate);
 }
 
+// 高速入力で、描く時刻を待つ間の眠り方
+constexpr std::int64_t kAwakeNs = 1'000'000; // 描く時刻のこれだけ前からは、眠らずに待つ (起きるのが遅れても、描く時刻に遅れないように)
+constexpr std::int64_t kNapNs = 2'000'000;   // 続けて眠る長さ (オートが叩く・見逃しを数えるなどは、キーが来なくても進める)
+
 } // namespace
 
 // ============================================================
@@ -94,11 +98,15 @@ void SceneDirector::Run() {
 
 		Proc();
 
-		// FastInput のときは、画面更新の合間もこのスレッドで入力と判定を処理する。
+		// FastInput のときは、画面更新の合間もこのスレッドで入力と判定を処理する (キーなどが来るまで眠って待つ。来たらすぐに起きる)。
 		const std::int64_t scheduled = nextDraw;
-		if (ctx_.config.UsesFastInputPacing()) {
+		// 録画のコマを作っている間も同じ (画面の更新を待たずに次々と作り、画面に見せるのは更新ごとに 1 回。眠らない)
+		if (ctx_.config.UsesFastInputPacing() || playing_.IsRenderingExport()) {
 			const std::int64_t now = sys::NowNs();
-			if (now < nextDraw) { continue; }
+			if (now < nextDraw) {
+				if (!playing_.IsRenderingExport()) { sys::WaitForEvents((std::min)(nextDraw - kAwakeNs, now + kNapNs)); }
+				continue;
+			}
 			nextDraw = NextFastDrawTick(now, nextDraw, ctx_.config.FastDrawRate);
 		}
 		else {
@@ -137,7 +145,8 @@ void SceneDirector::Proc() {
 	PollRestart();
 	// 設定 SongFolders を変えた: 曲の一覧を読み直す (読み込み中・演奏中は、選曲画面などに戻ってから。設定画面にいる間は、閉じてから)。
 	// 画面を切り替えている途中なら、切り替えの黒い間に読み直す (UpdateTransition。フェードインの動きが消えないように)
-	if (ctx_.songsReloadRequested && !ctx_.scene.IsTransitioning() && SongsReloadAllowedIn(ctx_.scene.Current())) {
+	// (起動してすぐに開く譜面があれば、それを開いてから)
+	if (ctx_.songsReloadRequested && pendingOpen_.empty() && !ctx_.scene.IsTransitioning() && SongsReloadAllowedIn(ctx_.scene.Current())) {
 		ctx_.songsReloadRequested = false;
 		ReloadSongs();
 	}
@@ -214,6 +223,8 @@ void SceneDirector::EnterCurrentScene() {
 	if (current != SceneId::ChartLoad && current != SceneId::Playing && ctx_.record.RestoreSettings(ctx_.config)) {
 		ctx_.skin.ApplySePlaySpeed(ctx_.config.SePlaySpeed());
 	}
+	// 譜面エディターを閉じた後も映していた譜面から離れた: 譜面制作モードを切る
+	if (current != SceneId::ChartLoad && current != SceneId::Playing) { ctx_.EndCreateModeAfterEditor(); }
 	// 譜面が決めたスキン (SKIN:) は、読み込み・演奏・結果の画面の間だけ。ほかの画面に入ったら、設定のスキンに戻す
 	if (current != SceneId::ChartLoad && current != SceneId::Playing && current != SceneId::Result && !ctx_.chartSkin.empty()) {
 		ctx_.chartSkin.clear();
@@ -340,7 +351,7 @@ void SceneDirector::HandleShortcutKeys() {
 	if (keys.ShortcutTriggered(ShortcutId::DebugBound, input)) { config.DebugBound = !config.DebugBound; }
 	if (keys.ShortcutTriggered(ShortcutId::GridScreen, input)) { config.GridScreen = !config.GridScreen; }
 	if (keys.ShortcutTriggered(ShortcutId::ChartCreateMode, input)) {
-		config.ChartCreateMode = !config.ChartCreateMode;
+		ctx_.SetCreateMode(!config.ChartCreateMode);
 		console_.ShowMessage(ctx_.lang.Tr(config.ChartCreateMode ? TrKey("譜面制作モード: オン (次に読み込む譜面から、止まった状態で開きます。成績と演奏データは残りません)") : TrKey("譜面制作モード: オフ")));
 	}
 	if (keys.ShortcutTriggered(ShortcutId::OpenEditor, input) && !ctx_.scene.Is(SceneId::SongSelect)) {
@@ -355,7 +366,12 @@ void SceneDirector::HandleShortcutKeys() {
 	if (keys.ShortcutTriggered(ShortcutId::ReloadSkin, input)) {
 		// 譜面の読み込み中は読み直さない (読み込みのスレッドがスキンの画像の大きさ・画面の大きさを読んでいる)
 		if (ctx_.scene.Is(SceneId::ChartLoad)) { console_.ShowMessage(ctx_.lang.Tr("譜面の読み込み中はスキンを読み直せません")); }
-		else { ReloadSkin(); }
+		else {
+			// (変わっていない画像と音は使い回すので、大きさも更新時刻も同じまま差し替えたファイルは、続けて 2 回押すと読む)
+			constexpr double kTwiceSeconds = 2;
+			ReloadSkin(Clock::NowSec() - skinReloadKeyAt_ < kTwiceSeconds);
+			skinReloadKeyAt_ = Clock::NowSec();
+		}
 	}
 	if (keys.ShortcutTriggered(ShortcutId::ToggleFullscreen, input)) {
 		// (設定画面で変えたときと同じ: 切り替えて、config.json に保存する)
@@ -373,8 +389,8 @@ bool SceneDirector::IsExporting() const {
 
 // 今のスキン (譜面が決めたものがあればそれ、無ければ設定 SkinFolderName) を読み直す (SkinLoading::Load)。
 // 動画を書き出している間は、書き出す動画の大きさが変わらないように、画面の大きさは前のままにする
-void SceneDirector::ReloadSkin() {
-	SkinLoading::Load(ctx_, SkinLoading::Wanted(ctx_), IsExporting());
+void SceneDirector::ReloadSkin(bool rereadAll) {
+	SkinLoading::Load(ctx_, SkinLoading::Wanted(ctx_), IsExporting(), rereadAll);
 	// (効果音は、設定の音量で読み込まれる: 演奏・結果の画面では、譜面が決めた音量に戻す。演奏中は、次の処理で #CHANGESEVOL も)
 	if (ctx_.scene.Is(SceneId::Playing) || ctx_.scene.Is(SceneId::Result)) { ChartSetup::ApplySeVolume(ctx_.config, ctx_.skin, ctx_.session.chart.HeaderSeVolume); }
 	playing_.OnSkinReloaded();
@@ -437,6 +453,7 @@ void SceneDirector::OpenChartFile(const std::string& path) {
 		return;
 	}
 	if (ChartFormatOf(filePath).has_value()) {
+		ctx_.EndCreateModeAfterEditor(); // (エディターを閉じた後に別の譜面を開いたら、ふつうに演奏する)
 		ctx_.dragFilePath = path;
 		ctx_.selection.course = 3; // Oni
 		ctx_.scene.ChangeTo(SceneId::ChartLoad);
@@ -530,7 +547,7 @@ void SceneDirector::DrawDebugOverlay() {
 	for (const auto& line : lines) {
 		const auto padded = debugPadder_.Pad(row, line.data()); // 数字の桁をそろえる (右寄せなので、文字の幅も変わらない)
 		const int width = gfx::ConsoleStringWidth(padded.c_str());
-		LabelText::Console((float)(ctx_.skin.ScreenX - width), (float)(row * 16), Rgb(255, 255, 255), Rgb(128, 128, 128), 128, padded.c_str());
+		LabelText::Console((float)(ctx_.skin.ScreenX - width), (float)(row * gfx::ConsoleLineHeight()), Rgb(255, 255, 255), Rgb(128, 128, 128), 128, padded.c_str());
 		++row;
 	}
 }

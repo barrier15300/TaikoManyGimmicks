@@ -44,7 +44,9 @@ enum : int { Left = 1, Right = 2, Middle = 4 };
 namespace input {
 
 // 今押されているキー (キーコードの位置が 1)。前に読んでから今までに押して離したキーも、1 回だけ 1 にする (短く叩いた入力を落とさない)
+// (0: 離している・1: 押している・KeyTapped: 前に呼んだときより後に、新しく押された)
 void KeyboardState(std::array<char, Key::Count>& state);
+inline constexpr char KeyTapped = 2;
 // キーの名前 (表示用。今のキーボードの配列で、そのキーで入力される文字など)
 std::string KeyName(int key);
 
@@ -94,8 +96,10 @@ public:
 	void SetText(const std::string& text) const;
 	// IME で変換中か (そのキーは IME が使う)
 	bool IsComposing() const;
-	// (x, y) に入力中の文字列・変換中の文字・カーソルを描く。font が無ければ既定のフォント (高さ 16 px)。height: 文字の高さ (カーソルと下線)
-	void Draw(int x, int y, const Font* font = nullptr, int height = 16) const;
+	// 表示する文字列 (入力した文字の、カーソルの所に、IME で変換中の文字を入れたもの)
+	std::string ShownText() const;
+	// ShownText をコンソール風の文字 (gfx::DrawConsoleString) で (x, y) に描いた上に、カーソルと、変換中の文字の下線を描く。IME の候補の窓の場所も決める
+	void DrawConsoleCaret(float x, float y) const;
 
 	// どれかの入力欄 (UI の文書 (UiView) のものも) が有効か
 	static bool AnyActive();

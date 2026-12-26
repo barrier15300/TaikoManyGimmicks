@@ -151,7 +151,6 @@ public:
 	double theta = 0;                // 音符の向き (画面の上で時計回りが正。ラジアン)
 	bool drawn = false;              // ゲームが今描いている
 	char type = '0';
-	bool onlyBarline = false;
 	NoteTransform value;
 
 	// ゲームの画面の px の点を、パネルに
@@ -253,7 +252,7 @@ void ChartEditor::DrawTransformOptions() {
 	TransformState& t = transform_;
 	TransformSettings& s = t.settings;
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	// 時刻: コマ送り・判定の時刻へ
 	const bool scrub = CanScrub();
 	ui_->BeginDisabled(!scrub);
@@ -356,7 +355,7 @@ void ChartEditor::DrawTransformOptions() {
 	check(lang.Tr("後ろの音符にも"), "optCarry", s.carryAll, lang.Tr("入れると、変えた値を後ろの音符にも続ける。入れなければ、選んだ音符の後ろで、元の値に戻す命令も書く (プロパティの右クリックで、値ごとに逆にできる)"));
 	std::string reason;
 	const bool canEdit = CanEditChart(reason);
-	const std::string apply = EditorUi::Label(lang.Tr("適用 (Ctrl+S)"), "applyTransform"), reset = EditorUi::Label(lang.Tr("全部元に戻す"), "resetTransform");
+	const std::string apply = EditorUi::Label(lang.Tr("適用") + KeyHint(EditorKey::Save, "{0}"), "applyTransform"), reset = EditorUi::Label(lang.Tr("全部元に戻す"), "resetTransform");
 	ui_->SameLineIfFits(EditorDraw::ButtonWidth(*ui_, apply) + EditorDraw::ButtonWidth(*ui_, reset), 12);
 	ui_->BeginDisabled(!changed || !canEdit);
 	if (ui_->StrongButton(apply)) {
@@ -409,7 +408,7 @@ void ChartEditor::DrawTransformPanel() {
 	c.top = c.screenH / 2 - ctx_.config.DrawRangeHeight;
 	c.bottom = c.screenH / 2 + ctx_.config.DrawRangeHeight;
 	c.noteRadius = skin.Lane.height * 0.27 / c.unit;
-	c.tmg = cd.TMGChartFlag;
+	c.tmg = cd.IsTmg();
 	c.scrollUsed = cd.ScrollType != SCROLLType::BMScroll;
 	const double fit = (std::min)(width / c.screenW, height / c.screenH) * 0.94;
 	if (t.zoom <= 0) {
@@ -460,7 +459,6 @@ void ChartEditor::DrawTransformPanel() {
 	if (const TransformEntry* primary = PrimaryEntry(); primary != nullptr && EditedTransform() != nullptr) {
 		c.value = *EditedTransform();
 		c.type = primary->type;
-		c.onlyBarline = primary->OnlyBarline();
 		const int live = primary->live >= 0 ? primary->live : primary->note;
 		const ChartData& chart = primary->live >= 0 ? cd : TransformBase();
 		chart.ForEachNoteList([&](const auto& notes) {

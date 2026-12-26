@@ -111,7 +111,7 @@ NoteCuller::Metrics NoteCuller::MetricsFor(const Skin& skin, const PlayField& fi
 
 void NoteCuller::Prepare(const ChartData& chart, const NoteIndex& index, const Metrics& metrics) {
 	if (builtIndexRevision_ == index.BuildRevision() && builtMetrics_ == metrics) { return; }
-	if (chart.TMGChartFlag) { Build(chart.TMGNoteDatas, chart, index, metrics); }
+	if (chart.IsTmg()) { Build(chart.TMGNoteDatas, chart, index, metrics); }
 	else { Build(chart.TJANoteDatas, chart, index, metrics); }
 	builtIndexRevision_ = index.BuildRevision();
 	builtMetrics_ = metrics;
@@ -138,7 +138,9 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 	// GRADATION の範囲: 範囲ごとに、変化させるパラメータが取りうる値の範囲 (変化させるパラメータの分だけ。範囲は何十万にもなるので、16 種類分の置き場は持たない)。
 	// 範囲 slot (index.GradationNotes() の順。index.GradationSlotOf (ノーツ → 範囲。-1 なら範囲外) と同じ番号) のものは
 	// gradationRanges の [gradationRangeFirst[slot], gradationRangeFirst[slot + 1])
-	if constexpr (std::is_same_v<Note, TMGNoteData>) { bounds_.assign(size, NoteBound()); }
+	const bool keepBounds = metrics.keepBounds && std::is_same_v<Note, TMGNoteData>;
+	if (keepBounds) { bounds_.assign(size, NoteBound()); }
+	else { bounds_.shrink_to_fit(); }
 	std::vector<std::pair<GradationParamType, Interval>> gradationRanges;
 	std::vector<int> gradationRangeFirst;
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
@@ -258,11 +260,11 @@ void NoteCuller::Build(const std::vector<Note>& notes, const ChartData& chart, c
 				const double noteExtent = metrics.noteRadius * sizeMax * 3;
 				const double extent = (std::max)(barlineExtent, noteExtent) + 4 + std::abs(metrics.slideMargin);
 				added = screenSet_.Add(time, halfWidth, k, margin + extent, i);
-				if (added) { bounds_[i] = NoteBound{ true, true, time, halfWidth, k, margin + extent }; }
+				if (added && keepBounds) { bounds_[i] = NoteBound{ true, true, time, halfWidth, k, margin + extent }; }
 			}
 			else {
 				added = rangeSet_.Add(time, halfWidth, k, margin, i);
-				if (added) { bounds_[i] = NoteBound{ true, false, time, halfWidth, k, margin }; }
+				if (added && keepBounds) { bounds_[i] = NoteBound{ true, false, time, halfWidth, k, margin }; }
 			}
 			if (!added) { always_.push_back(i); }
 		}
@@ -294,6 +296,8 @@ const std::vector<int>& NoteCuller::Candidates(const ChartData& chart, double no
 	}
 	rangeSet_.Collect(nowTime, rangeDistance, candidates_);
 	screenSet_.Collect(nowTime, screenDistance, candidates_);
+	// (NOTESPAWN で出ていないものは描かない。並べ替える前に除く)
+	if (tmg_) { std::erase_if(candidates_, [&](int i) { return !chart.TMGNoteDatas[i].DisplayFlag; }); }
 	std::sort(candidates_.begin(), candidates_.end(), std::greater<int>());
 	candidates_.erase(std::unique(candidates_.begin(), candidates_.end()), candidates_.end());
 	return candidates_;

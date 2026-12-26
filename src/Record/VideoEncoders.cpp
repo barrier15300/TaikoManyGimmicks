@@ -4,6 +4,7 @@
 #include "Record/VulkanVideoEncoder.h"
 #include "Util/ChildProcess.h"
 #include "Util/Text.h"
+#include "Util/WorkerThread.h"
 
 namespace tmg {
 
@@ -53,7 +54,7 @@ void VideoEncoders::Probe(const std::string& ffmpegPath) {
 	started_ = true;
 	probedPath_ = ffmpegPath;
 	const std::string executable = Ffmpeg::Executable(ffmpegPath);
-	worker_ = std::thread([this, executable] {
+	worker_ = WorkerThread::Start([this, executable] {
 		// 候補をすべて同時に ffmpeg で確かめる (返事の無いものは止めて、使えないことにする)。
 		// Vulkan Video は ffmpeg では調べず、Vulkan のデバイスを作って調べる (ffmpeg を待つ間に)
 		const size_t count = Candidates.size();
@@ -62,7 +63,7 @@ void VideoEncoders::Probe(const std::string& ffmpegPath) {
 			if (Candidates[i].name != VulkanVideoEncoder::Name) { commands[i] = ProbeArguments(executable, Candidates[i]); }
 		}
 		bool vulkanOk = false;
-		std::thread vulkan([&vulkanOk] { vulkanOk = VulkanVideoEncoder::Available(); });
+		std::jthread vulkan([&vulkanOk] { vulkanOk = VulkanVideoEncoder::Available(); }); // (例外で抜けるときも、終わるのを待つ)
 		const std::vector<std::optional<unsigned long>> codes = ChildProcess::RunAll(commands, kProbeTimeout);
 		vulkan.join();
 
@@ -75,6 +76,11 @@ void VideoEncoders::Probe(const std::string& ffmpegPath) {
 		}
 		std::lock_guard<std::mutex> lock(mutex_);
 		result_ = std::move(result);
+		doneSignal_.notify_all();
+	}, [this](const std::string&) { // (調べられなかった: どれも使えないことにする)
+		std::lock_guard<std::mutex> lock(mutex_);
+		result_ = Result();
+		result_.done = true;
 		doneSignal_.notify_all();
 	});
 }
@@ -114,7 +120,6 @@ VideoEncoders::Choice VideoEncoders::Resolve(const GameConfig& config) {
 			result = result_;
 		}
 		choice.encoder = std::string(AutoPick(result));
-		choice.automatic = true;
 	}
 	else {
 		choice.encoder = Text::Trim(config.RecordEncoder);

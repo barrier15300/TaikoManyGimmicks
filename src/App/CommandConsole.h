@@ -30,8 +30,6 @@ public:
 	bool Update(bool exporting);
 	void Draw() const;
 
-	// 入力欄または結果メッセージを表示中か (FPS 表示を隠すのに使う)
-	bool IsShowingSomething() const;
 	// 結果メッセージの欄に表示する (ショートカットキーの結果など)
 	void ShowMessage(std::string message);
 

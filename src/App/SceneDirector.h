@@ -39,7 +39,7 @@ private:
 	void ReloadSongs();
 	// その画面にいるときに、曲の一覧を読み直してよいか (読み込み中・演奏中・設定画面では読み直さない)
 	static bool SongsReloadAllowedIn(SceneId scene);
-	void ReloadSkin();
+	void ReloadSkin(bool rereadAll = false);
 	void OnSceneChanged(SceneId next);
 	// 自動更新 (Updater) の知らせを出し、頼まれていれば終えて入れ替える (演奏中・読み込み中・書き出し中は待つ)
 	void PollUpdater();
@@ -71,6 +71,7 @@ private:
 	std::unique_ptr<std::FILE, int (*)(std::FILE*)> frameLog_{ nullptr, &std::fclose };
 
 	SceneId enteredScene_ = SceneId::End;   // OnEnter を呼んだ画面
+	double skinReloadKeyAt_ = -1000;         // スキンの読み直しのキーを前に押したとき (Clock::NowSec)
 	std::string pendingOpen_;                // 起動時の引数で渡された、まだ開いていない譜面
 	DebugTextPadder debugPadder_;            // デバッグ表示の数字の桁をそろえる
 };

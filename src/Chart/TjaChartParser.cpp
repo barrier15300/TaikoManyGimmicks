@@ -133,7 +133,6 @@ void TjaChartParser::Finish() {
 		MeasureJiroScrollSegments();
 	}
 	if (options_.Reproduces(GameEnvironment::TJAPlayer)) { LinkSuddenRollEnds(); }
-	chart_.JiroScrollRounding = options_.Reproduces(GameEnvironment::Taikojiro);
 	chart_.Environment = options_.EnvironmentMode;
 	if (options_.Reproduces(GameEnvironment::Taikodaijiro)) {
 		BuildDaijiroGroups();
@@ -141,6 +140,7 @@ void TjaChartParser::Finish() {
 	}
 
 	chart_.TJANoteDatas[0].BpmchangeFlag = true;
+	ChartParseCommon::SetFirstTempo(chart_, chart_.TJANoteDatas);
 	ChartParseCommon::ApplyScoring(chart_, noteCount_, branchstartfindflag_);
 }
 
@@ -504,7 +504,6 @@ void TjaChartParser::BranchStart(const std::string& line) {
 		if (!chart_.BranchDatas.empty()) { item.AbsTime = (std::max)(item.AbsTime, chart_.BranchDatas.back().AbsTime); }
 	}
 	item.Start = true;
-	item.BranchFlag = true;
 	chart_.BranchDatas.push_back(item);
 	nowbranchstartflag_ = true;
 	branchstartfindflag_ = true;
@@ -894,8 +893,9 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 		barline.Branch = current_.IsBranch;
 		barline.FirstNote = (int)chart_.TJANoteDatas.size();
 		barline.Beat = current_.Beat;
+		barline.DisplayFlag = !nowbarlineoffflag_;
 		chart_.BarlineDatas.push_back(barline);
-		current_.Barline = !nowbarlineoffflag_;
+		current_.Barline = barline.DisplayFlag;
 		if (daijiro) { current_.BranchStart = current_.Barline && AtDaijiroBranchStart(); }
 	}
 
@@ -909,7 +909,7 @@ void TjaChartParser::CommitNote(char type, bool emptyBar) {
 		current_.WrittenEvents == 0 &&
 		current_.Type == '0' &&
 		current_.JPOSFlag == 0 &&
-		current_.LyricIndex == 0 &&
+		current_.LyricIndex == LastNote().LyricIndex && // (歌詞が変わった所だけ)
 		current_.DelayTime == 0 &&
 		!current_.BranchStart &&
 		!current_.Section &&

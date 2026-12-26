@@ -170,7 +170,6 @@ void DaijiroBranches::Decide(int group, double at, bool played) {
 	BranchData& branch = cd.BranchDatas[(size_t)group];
 	const BranchType next = played ? Destination(branch) : ForcedLane(branch, HighestValue(branch, at)).value_or(cd.NowBranchFlag);
 	branch.Chosen = next;
-	branch.BranchFlag = false;
 	branch.Start = false;
 	cd.DaijiroLane.decided = at;
 	if (next != cd.NowBranchFlag) { Switch(group, next, at); }
@@ -184,7 +183,7 @@ void DaijiroBranches::Switch(int group, BranchType next, double at) {
 	for (TJANoteData& note : cd.TJANoteDatas) {
 		if (note.BranchBlock < 0) { continue; }
 		const bool playable = note.DaijiroTime >= start ? cd.LaneOf(note) == next : cd.OnPlayableBranch(note);
-		note.SetBranch(playable ? BranchType::Null : BranchType::NotDisplay);
+		note.IsBranch = playable ? BranchType::Null : BranchType::NotDisplay;
 	}
 	for (DaijiroRange& range : cd.DaijiroRanges) {
 		const bool shown = range.Shows(previous);

@@ -9,6 +9,7 @@
 #if TMG_EDITOR
 #include "EditorUi/ChartEditorDraw.h"
 #include "Editor/EditorKeys.h"
+#include "Util/WorkerThread.h"
 
 namespace tmg {
 
@@ -54,8 +55,25 @@ std::string Short(double value) { return EditorUi::Short(value); }
 class CommandValues {
 public:
 	double bpm = std::numeric_limits<double>::quiet_NaN();
-	double scroll = bpm, scrolli = bpm, suddenSpawn = bpm, suddenMotion = bpm;
+	std::array<double, 5> scroll{ bpm }; // (ScrollValues)
+	double suddenSpawn = bpm, suddenMotion = bpm;
+	bool scrollMoving = false; // #GRADATION でスクロールが変わっている間 (音符の値は、書いた値ではない)
 };
+
+// 音符の #SCROLL の値: 複素数なら実部・虚部、極座標なら半径・分割数・角度
+template<class Note>
+std::array<double, 5> ScrollValues(const Note& note) {
+	if constexpr (std::is_same_v<Note, TMGNoteData>) {
+		if (note.ScrollPolarFlag) { return { 0, 0, note.ScrollRadius, note.ScrollDivValue, note.ScrollTheta }; }
+	}
+	return { note.Scroll, note.Scrolli, 0, 0, 0 };
+}
+// その値を印に出す文 (極座標は、命令に書く順)
+std::string ScrollText(const std::array<double, 5>& scroll) {
+	const auto& [real, imag, radius, div, theta] = scroll;
+	if (div != 0) { return Short(radius) + ", " + Short(div) + ", " + Short(theta); }
+	return imag != 0 ? Short(real) + (imag < 0 ? "+" : "-") + Short(std::abs(imag)) + "i" : Short(real);
+}
 
 // 1 つの譜面 (TJA か TMG) の命令 (値が変わったところ) とゴーゴーの区間を描く
 template<class Note>
@@ -84,19 +102,20 @@ void DrawCommands(const gui::Gui& ui, const ChartData& chart, const std::vector<
 			if ((size_t)note.Layer >= flows.size()) { flows.resize((size_t)note.Layer + 1); }
 			std::optional<CommandValues>& flow = flows[(size_t)note.Layer];
 			// (重ねた範囲の最初は、範囲の始まりの値の、空の音符)
-			if (!flow) { flow = note.Overlay() ? CommandValues{ note.BPM, note.Scroll, note.Scrolli, note.SuddenSpawnSec, note.SuddenMotionSec } : CommandValues(); }
-			auto& [bpm, scroll, scrolli, suddenSpawn, suddenMotion] = *flow;
+			if (!flow) { flow = note.Overlay() ? CommandValues{ note.BPM, ScrollValues(note), note.SuddenSpawnSec, note.SuddenMotionSec } : CommandValues(); }
+			auto& [bpm, scroll, suddenSpawn, suddenMotion, scrollMoving] = *flow;
+			if constexpr (std::is_same_v<Note, TMGNoteData>) {
+				if (const GradationData* gradation = chart.GradationOf(note); gradation != nullptr && gradation->Flag != GradationType::Set) {
+					scrollMoving = gradation->Flag == GradationType::Start && std::any_of(gradation->Tracks.begin(), gradation->Tracks.end(), [](const GradationTrack& track) { return track.param <= GradationParamType::ScrollTheta; });
+				}
+			}
 			if (note.BPM != bpm) {
 				if (visible) { markers.Put(x, Rgba(255, 120, 120), "BPM " + Short(note.BPM)); }
 				bpm = note.BPM;
 			}
-			if (note.Scroll != scroll || note.Scrolli != scrolli) {
-				if (visible && i > 0) {
-					const std::string text = note.Scrolli != 0 ? Short(note.Scroll) + (note.Scrolli < 0 ? "+" : "-") + Short(std::abs(note.Scrolli)) + "i" : Short(note.Scroll);
-					markers.Put(x, Rgba(120, 220, 120), "SC " + text);
-				}
-				scroll = note.Scroll;
-				scrolli = note.Scrolli;
+			if (const std::array<double, 5> values = ScrollValues(note); !scrollMoving && values != scroll) {
+				if (visible && i > 0) { markers.Put(x, Rgba(120, 220, 120), "SC " + ScrollText(values)); }
+				scroll = values;
 			}
 			// SUDDEN (SuddenFlag は演奏中に変わるので、秒数が変わったところ)
 			if (note.SuddenSpawnSec != suddenSpawn || note.SuddenMotionSec != suddenMotion) {
@@ -174,7 +193,7 @@ ColorA FluxColor(int value, double floor, double gamma) {
 void ChartEditor::SetFollow(bool follow) {
 	if (follow == follow_) { return; }
 	follow_ = follow;
-	SetStatus(follow ? ctx_.lang.Tr("今の時刻を追いかけます (Ctrl+L で切り替え)") : ctx_.lang.Tr("今の時刻を追いかけるのをやめました (Ctrl+L で切り替え)"));
+	SetStatus((follow ? ctx_.lang.Tr("今の時刻を追いかけます") : ctx_.lang.Tr("今の時刻を追いかけるのをやめました")) + KeyHint(EditorKey::Follow, TrKey("{0} で切り替え")));
 }
 
 // 今の時刻を追いかける: 今の時刻をいつも決めた位置 (followAt_。既定は真ん中) に置く (再生中は時刻と一緒に滑らかに流れる)。
@@ -415,11 +434,11 @@ void ChartEditor::DrawWaveformPanel() {
 void ChartEditor::EnsureSpectrumTiles(int first, int last, bool onset) {
 	const std::shared_ptr<const Spectrogram> spectrum = wave_.Spectrum();
 	if (!spectrum || spectrum->Empty()) { return; }
-	tilesFloor_ = toneFloor_;
-	tilesGamma_ = toneGamma_;
 	const int count = (spectrum->columns + TileColumns - 1) / TileColumns;
 	if (tiles_.source != spectrum) {
 		tiles_.source = spectrum;
+		tiles_.floor = toneFloor_;
+		tiles_.gamma = toneGamma_;
 		tiles_.level.assign((size_t)count, Texture());
 		tiles_.flux.assign((size_t)count, Texture());
 	}
@@ -437,7 +456,7 @@ void ChartEditor::EnsureSpectrumTiles(int first, int last, bool onset) {
 			const std::uint8_t* cell = &values[(size_t)(column0 + c) * Spectrogram::Rows];
 			for (int r = 0; r < Spectrogram::Rows; ++r) {
 				// (画像の上が高い音)
-				pixels[(size_t)(Spectrogram::Rows - 1 - r) * columns + c] = onset ? FluxColor(cell[r], toneFloor_, toneGamma_) : LevelColor(cell[r], toneFloor_, toneGamma_);
+				pixels[(size_t)(Spectrogram::Rows - 1 - r) * columns + c] = onset ? FluxColor(cell[r], tiles_.floor, tiles_.gamma) : LevelColor(cell[r], tiles_.floor, tiles_.gamma);
 			}
 		}
 		images[(size_t)t] = Texture::FromPixels(columns, Spectrogram::Rows, std::span((const std::uint8_t*)pixels.data(), pixels.size() * 4), false);
@@ -489,7 +508,7 @@ void ChartEditor::DrawSpectrumToolbar(bool onset) {
 		toneFloor_ = floor;
 		toneGamma_ = gamma;
 	}
-	if ((floorResult.done || gammaResult.done) && (tilesFloor_ != toneFloor_ || tilesGamma_ != toneGamma_)) {
+	if ((floorResult.done || gammaResult.done) && (tiles_.floor != toneFloor_ || tiles_.gamma != toneGamma_)) {
 		tiles_ = SpectrumTiles(); // (画像は、見えるところから作り直す)
 		ui_->MarkDirty();
 	}
@@ -607,12 +626,12 @@ void ChartEditor::DrawSpectrogramPanel(bool onset) {
 			}
 			draw->Polyline(points, Rgba(255, 255, 255, 200), 1.2f);
 			// (目印は、見つけ方を変えたら見つけ直す)
-			if (peaksFor_ != spectrum || !(peaksSettings_ == peakSettings_)) {
-				peaks_ = s.FindPeaks(peakSettings_);
-				peaksFor_ = spectrum;
-				peaksSettings_ = peakSettings_;
+			if (peaks_.of != spectrum || !(peaks_.settings == peakSettings_)) {
+				peaks_.times = s.FindPeaks(peakSettings_);
+				peaks_.of = spectrum;
+				peaks_.settings = peakSettings_;
 			}
-			for (auto it = std::lower_bound(peaks_.begin(), peaks_.end(), viewStart_); it != peaks_.end(); ++it) {
+			for (auto it = std::lower_bound(peaks_.times.begin(), peaks_.times.end(), viewStart_); it != peaks_.times.end(); ++it) {
 				const float x = p0.x + (float)((*it - viewStart_) * pxPerSec_);
 				if (x > p1.x) { break; }
 				draw->Line(Vec2(x, p0.y), Vec2(x, p0.y + height * 0.2f), kOnsetColor, 1.5f);
@@ -636,7 +655,7 @@ void ChartEditor::DrawFollowControls() {
 	const Localization& lang = ctx_.lang;
 	bool follow = follow_;
 	if (ui_->Checkbox(EditorUi::Label(lang.Tr("今の時刻を追いかける"), "followCheck"), &follow)) { SetFollow(follow); }
-	ui_->ItemTooltip(lang.Tr("Ctrl+L で切り替え。ホイール・ドラッグで送るとやめる"));
+	ui_->ItemTooltip(lang.Tr("ホイール・ドラッグで送るとやめる") + KeyHint(EditorKey::Follow, TrKey("{0} で切り替え")));
 	float at = (float)(followAt_ * 100);
 	if (EditorDraw::SliderWithInput(*ui_, EditorUi::Label(lang.Tr("追いかける位置"), "followAt"), at, 0, 100, "{:.0f} %", 120, 48, 0, "{:.0f}").changed) {
 		followAt_ = at / 100.0;
@@ -691,7 +710,7 @@ void ChartEditor::DrawTempoPanel() {
 	const float lineHeight = ui_->LineHeight();
 
 	// 見当 (スペクトログラム・目安が変わったら、裏のスレッドで作り直す。作っている間は前のものを出す)
-	UpdateNotesSnapshot(); // (譜面の BPM の変わるところ: snapBpm_)
+	UpdateNotesSnapshot(); // (譜面の BPM の変わるところ: snap_.bpm)
 	if (tempo_.worker.joinable() && tempo_.done.load(std::memory_order_acquire)) {
 		tempo_.worker.join();
 		tempo_.result = std::move(tempo_.next);
@@ -702,7 +721,7 @@ void ChartEditor::DrawTempoPanel() {
 			if (std::FILE* file = std::fopen(path, "w")) {
 				for (const TempoEstimate::Point& p : tempo_.result.points) {
 					double chart = 0;
-					for (const auto& [time, bpm] : snapBpm_) {
+					for (const auto& [time, bpm] : snap_.bpm) {
 						if (time <= p.time + 1e-9) { chart = std::abs(bpm); }
 					}
 					std::fprintf(file, "%.3f\t%.4f\t%.4f\t%.3f\t%d\t%.4f\t%d\t%.3f\t%.4f\t%.4f\n", p.time, p.bpm, p.sharp, p.confidence, p.fromNotes ? 1 : 0, p.audioBpm, p.noteCount, p.noteHit, p.noteOffset, chart);
@@ -714,7 +733,7 @@ void ChartEditor::DrawTempoPanel() {
 	const std::shared_ptr<const Spectrogram> spectrum = wave_.Spectrum();
 	// (譜面の BPM を使うとき (目安・特徴の書き出し) は、譜面を読み直したら作り直す)
 	const char* featuresPath = std::getenv("TMG_TEMPO_FEATURES");
-	const int chartKey = tempoGuideChart_ || tempoNotes_ || featuresPath != nullptr ? snapGeneration_ : 0;
+	const int chartKey = tempoGuideChart_ || tempoNotes_ || featuresPath != nullptr ? snap_.generation : 0;
 	const bool stale = spectrum != tempo_.source || tempoGuide_ != tempo_.guide || tempoGuideChart_ != tempo_.guideChart || tempoNotes_ != tempo_.notes || chartKey != tempo_.chartKey;
 	if (stale && !tempo_.worker.joinable()) {
 		tempo_.source = spectrum;
@@ -729,8 +748,8 @@ void ChartEditor::DrawTempoPanel() {
 			std::string song = Encoding::FromPath(Encoding::ToPath(ctx_.session.chart.SourcePath).filename());
 			tempo_.done = false;
 			std::vector<TempoEstimate::NoteAnchor> notes;
-			if (tempoNotes_) { notes = snapTempoNotes_; }
-			tempo_.worker = std::thread([this, spectrum, value = tempoGuide_, useChart = tempoGuideChart_, bpms = snapBpm_, notes = std::move(notes), features = std::move(features), song = std::move(song)] {
+			if (tempoNotes_) { notes = snap_.tempoNotes; }
+			tempo_.worker = WorkerThread::Start([this, spectrum, value = tempoGuide_, useChart = tempoGuideChart_, bpms = snap_.bpm, notes = std::move(notes), features = std::move(features), song = std::move(song)] {
 				// (その時刻の譜面の BPM。最初の変わるところより前は、最初の BPM)
 				auto chartBpmAt = [&bpms](double time) {
 					double bpm = bpms.front().second;
@@ -779,6 +798,9 @@ void ChartEditor::DrawTempoPanel() {
 				}
 				if (file != nullptr) { std::fclose(file); }
 				tempo_.done.store(true, std::memory_order_release);
+			}, [this](const std::string&) { // (メモリが足りないときなど: 見当は無し)
+				tempo_.next = TempoEstimate();
+				tempo_.done.store(true, std::memory_order_release);
 			});
 		}
 	}
@@ -799,7 +821,7 @@ void ChartEditor::DrawTempoPanel() {
 		}
 		// (譜面の BPM は kMaxPlotBpm まで: 時刻を飛ばすための極端な BPM (10 億など) に合わせると、見当の線がつぶれて見えない)
 		constexpr double kMaxPlotBpm = 2000;
-		for (const auto& [time, bpm] : snapBpm_) {
+		for (const auto& [time, bpm] : snap_.bpm) {
 			if (bpm > 0 && bpm <= kMaxPlotBpm) {
 				low = (std::min)(low, bpm);
 				high = (std::max)(high, bpm);
@@ -826,13 +848,13 @@ void ChartEditor::DrawTempoPanel() {
 
 	// 譜面の BPM (段々の線)
 	const ColorA chartColor = Rgba(255, 120, 120, 220);
-	for (size_t i = 0; i < snapBpm_.size(); ++i) {
-		const double from = snapBpm_[i].first, to = i + 1 < snapBpm_.size() ? snapBpm_[i + 1].first : viewStart_ + width / pxPerSec_ + 1;
+	for (size_t i = 0; i < snap_.bpm.size(); ++i) {
+		const double from = snap_.bpm[i].first, to = i + 1 < snap_.bpm.size() ? snap_.bpm[i + 1].first : viewStart_ + width / pxPerSec_ + 1;
 		const float x0 = p0.x + (float)((from - viewStart_) * pxPerSec_), x1 = p0.x + (float)((to - viewStart_) * pxPerSec_);
 		if (x1 < p0.x || x0 > p1.x) { continue; }
-		const float y = yOf(snapBpm_[i].second);
+		const float y = yOf(snap_.bpm[i].second);
 		draw->Line(Vec2(x0, y), Vec2(x1, y), chartColor, 2);
-		if (i + 1 < snapBpm_.size()) { draw->Line(Vec2(x1, y), Vec2(x1, yOf(snapBpm_[i + 1].second)), chartColor, 1); }
+		if (i + 1 < snap_.bpm.size()) { draw->Line(Vec2(x1, y), Vec2(x1, yOf(snap_.bpm[i + 1].second)), chartColor, 1); }
 	}
 	// 見当 (確からしいほど濃く): 点 (StepSec ごと) を直線でつなぐ。時刻の飛んだところ (見当を出さなかった窓) は切る。
 	// 点の間が 6px 以上あれば、点も小さな丸で出す (前後とつながらない点も)
@@ -866,7 +888,7 @@ void ChartEditor::DrawTempoPanel() {
 	draw->PopClip();
 	if (nearest != nullptr) {
 		std::string chartBpm;
-		for (const auto& [time, bpm] : snapBpm_) {
+		for (const auto& [time, bpm] : snap_.bpm) {
 			if (time <= mouseTime + 1e-9) { chartBpm = NumberParse::ToString(bpm); }
 		}
 		ui_->BeginTooltip();
@@ -919,14 +941,14 @@ void ChartEditor::DrawTimelinePanel() {
 		const std::string label = ctx_.lang.Format("テキストの小節 {0} へ", chart.BarlineIndex);
 		ui_->SameLineIfFits(ui_->TextSize(label).x + 16, 16);
 		if (ui_->SmallButton(label + "###textAtCursor")) { JumpTextToBarline(chart.BarlineIndex); }
-		ui_->ItemTooltip(ctx_.lang.Tr("今の小節 (譜面制作モードのカーソル) の行へ、テキストを移す。タイムラインをダブルクリックしても、その小節へ移ってテキストも移る。F5 は、時間軸のパネルを選んでいるときは今の小節から再生する"));
+		ui_->ItemTooltip(ctx_.lang.Tr("今の小節 (譜面制作モードのカーソル) の行へ、テキストを移す。タイムラインをダブルクリックしても、その小節へ移ってテキストも移る") + KeyHint(EditorKey::Play, TrKey("時間軸のパネルを選んでいるときの {0} は、今の小節から再生する")));
 	}
 	// テキストのカーソルの位置へ
 	{
 		const std::string label = ctx_.lang.Tr("テキストのカーソルへ");
 		ui_->SameLineIfFits(ui_->TextSize(label).x + 16, 4);
 		if (ui_->SmallButton(EditorUi::Label(label, "seekToText"))) { SeekToTextCursor(); }
-		ui_->ItemTooltip(ctx_.lang.Tr("今の時刻を、テキストのカーソルの位置 (カーソルの後ろの音符。命令の行なら、次の音符) へ動かす (Shift+F5)"));
+		ui_->ItemTooltip(ctx_.lang.Tr("今の時刻を、テキストのカーソルの位置 (カーソルの後ろの音符。命令の行なら、次の音符) へ動かす") + KeyHint(EditorKey::SeekToCursor, "{0}"));
 	}
 	const Vec2 size = ui_->Avail();
 	const float width = (std::max)(size.x, 1.0f), height = (std::max)(size.y, 1.0f);

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "Platform.h"
 #include "Chart/ChartResult.h"
+#include "Chart/ChartTypes.h"
 #include "Chart/LoadProgress.h"
 #include "Util/TextFileReader.h"
 
@@ -35,16 +36,19 @@ public:
 	struct Origin {
 		int file = 0; // 読んだファイルの番号 (FilePath の引数)
 		int line = 0; // 1 から
+		int include = 0; // 取り込んだ所 (IncludeSites の番号)
 	};
 
 	enum class Includes {
 		Expand, // #INCLUDE をその場に展開する (譜面エディターの文の並び。ファイル名に {式} があるもの・読めないものは、展開せずに行のまま残す)
-		Skip,   // #INCLUDE の行は読み飛ばし、取り込むファイルも読まない (曲リスト用。ヘッダとコースの情報だけ使う)
+		Skip,   // #INCLUDE の行は読み飛ばし、取り込むファイルも読まない (ヘッダとコースの情報だけ使うとき)
 		Defer,  // #INCLUDE を展開せず、行のまま残す (演奏用。TmgChartParser がその行に来たときに OpenInclude で読む)
 	};
 
 	// progress: 読んだファイル数・展開した行数を書く先 (読み込み画面の表示用。なくてよい)
 	static ChartResult<ChartSource> Load(const std::string& path, ChartFormat format, Includes includes = Includes::Expand, LoadProgress* progress = nullptr);
+	// path のヘッダーだけを読む (曲リスト用。ChartHeaderText)。譜面の本体と #INCLUDE の行は入らないので、行の番号は元のファイルと合わない
+	static ChartResult<ChartSource> LoadHeader(const std::string& path, ChartFormat format);
 	// path のファイルの中身の代わりに text を読む (#INCLUDE 先はファイルから。譜面エディターが保存していない文を確かめる: ChartLint)
 	// texts: #INCLUDE で取り込むファイルのうち、ファイルの代わりに読む文 (無ければファイルから)。
 	// Includes::Defer なら、OpenInclude で使うので、この ChartSource を使い終えるまで残しておくこと
@@ -58,6 +62,8 @@ public:
 	// index 行目の、コメントや空白を取り除く前の行 (URL のように "//" を含む値を読むとき)
 	std::string_view RawLine(int index) const;
 	Origin OriginOf(int index) const;
+	// 展開した #INCLUDE の所 (0 は譜面のファイル)
+	const std::vector<IncludeSite>& IncludeSites() const { return includes_; }
 	// 読んだファイルの数と、そのパス (0 は path のファイル)
 	int FileCount() const { return (int)files_.size(); }
 	const std::string& FilePath(int file) const { return files_[(size_t)file]->path; }
@@ -95,6 +101,7 @@ private:
 		int firstLine = 0;
 		int count = 0;
 		int begin = 0;
+		int include = 0;
 	};
 
 	ChartSource() = default;
@@ -103,14 +110,16 @@ private:
 	std::optional<int> OpenFile(const std::string& path, std::optional<TextEncoding> parent = std::nullopt);
 	// 読んだファイルの行を下ごしらえして、ファイルの一覧に足す (OpenFile・LoadText)。ファイルの番号を返す
 	int AddFile(std::unique_ptr<File> file);
-	std::optional<ChartDiagnosis> Append(int file, int depth, Includes includes);
-	void AddSegment(int file, int firstLine, int count);
+	// include: file を取り込んだ所 (includes_ の番号)
+	std::optional<ChartDiagnosis> Append(int file, int depth, Includes includes, int include = 0);
+	void AddSegment(int file, int firstLine, int count, int include);
 	const Segment& SegmentOf(int index) const;
 
 	ChartFormat format_ = ChartFormat::Tja;
 	std::vector<std::unique_ptr<File>> files_;
 	std::unordered_map<std::string, int> fileByPath_;
 	std::vector<Segment> segments_;
+	std::vector<IncludeSite> includes_{ IncludeSite() };
 	int lineCount_ = 0;
 	int includeCount_ = 0; // #INCLUDE で取り込んだ回数 (多すぎれば読むのをやめる)
 	mutable size_t lastSegment_ = 0; // 直前に読んだ区間 (前から順に読むときの近道)

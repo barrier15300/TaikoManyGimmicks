@@ -2,18 +2,32 @@
 
 namespace tmg {
 
+FileIo::File FileIo::OpenRead(const std::filesystem::path& path) {
+#ifdef _WIN32
+	File file(_wfopen(path.c_str(), L"rb"));
+#else
+	File file(std::fopen(path.c_str(), "rb"));
+#endif
+	if (file) { std::setvbuf(file.get(), nullptr, _IONBF, 0); }
+	return file;
+}
+
 std::optional<std::string> FileIo::ReadFileBytes(const std::filesystem::path& path) {
-	std::ifstream in(path, std::ios::binary | std::ios::ate);
-	if (!in) { return std::nullopt; }
-	const std::streamoff size = in.tellg();
-	if (size < 0) { return std::nullopt; }
+	const File in = OpenRead(path);
+	std::error_code error;
+	const std::uintmax_t size = in ? std::filesystem::file_size(path, error) : 0;
+	if (!in || error) { return std::nullopt; }
 	std::string bytes((size_t)size, 0);
-	in.seekg(0);
-	in.read(bytes.data(), (std::streamsize)size);
 	// (開けても、途中で読めなくなることがある (ネットワークのドライブなど)。途中までの中身を、ファイルの全部として返さない:
 	//  譜面エディターがそれを開いて保存すると、元のファイルを短い中身で上書きしてしまう)
-	if (in.gcount() != (std::streamsize)size) { return std::nullopt; }
+	if (std::fread(bytes.data(), 1, bytes.size(), in.get()) != bytes.size()) { return std::nullopt; }
 	return bytes;
+}
+
+std::optional<FileIo::Stamp> FileIo::StampOf(const std::filesystem::path& path) {
+	std::error_code sizeError, timeError;
+	const Stamp stamp{ std::filesystem::file_size(path, sizeError), std::filesystem::last_write_time(path, timeError) };
+	return sizeError || timeError ? std::nullopt : std::optional(stamp);
 }
 
 bool FileIo::WriteFileAtomic(const std::filesystem::path& target, std::string_view bytes, const std::filesystem::path& temp) {

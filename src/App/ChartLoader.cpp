@@ -123,8 +123,7 @@ void ChartLoader::LaunchParse(const std::string& path, bool fromDrag, std::optio
 	// 読み込み画面の表示用 (読み込み画面はゲーム側の ChartData しか見ない)
 	ChartData& cd = ctx_.session.chart;
 	const bool isTja = ChartFormatOf(Encoding::ToPath(path)) == ChartFormat::Tja; // (.TJA も。大文字小文字は問わない)
-	cd.TJAChartFlag = isTja;
-	cd.TMGChartFlag = !isTja;
+	cd.Format = isTja ? ChartFormat::Tja : ChartFormat::Tmg;
 
 	job_ = ParseJob();
 	job_.path = path;
@@ -242,15 +241,17 @@ namespace {
 struct SongCarry {
 	SoundData song;
 	std::string songPath;
+	std::optional<FileIo::Stamp> songStamp;
 	int songVolume255 = 255;
 	int barlineIndex = 0;
 
 	static SongCarry Take(ChartData& cd) {
-		return SongCarry{ std::move(cd.Song), std::move(cd.SongPath), cd.SongVolume255, cd.BarlineIndex };
+		return SongCarry{ std::move(cd.Song), std::move(cd.SongPath), cd.SongStamp, cd.SongVolume255, cd.BarlineIndex };
 	}
 	void Restore(ChartData& cd) {
 		cd.Song = std::move(song);
 		cd.SongPath = std::move(songPath);
+		cd.SongStamp = songStamp;
 		cd.SongVolume255 = songVolume255;
 		cd.BarlineIndex = barlineIndex;
 	}
@@ -258,7 +259,7 @@ struct SongCarry {
 
 } // namespace
 
-// 読めた譜面を演奏状態にする。譜面制作モードで読み直すときは曲と表示位置を引き継ぐ
+// 読めた譜面を演奏状態にする。曲 (ResetSession で残したもの) と表示位置を引き継ぐ
 void ChartLoader::AdoptParsedChart() {
 	ChartData& cd = ctx_.session.chart;
 	SongCarry carry = SongCarry::Take(cd);
@@ -276,17 +277,20 @@ void ChartLoader::AdoptParsedChart() {
 	cd.SourceCourse = job_.course;
 }
 
-// 前回の演奏状態を捨てる。譜面制作モードで再読み込みする場合は曲と表示位置を引き継ぐ
+// 前回の演奏状態を捨てる。曲は残す (やり直し・譜面制作モードの読み直しで、同じ曲ならそのまま使う。違えば ChartSetup::BeginSong が捨てる)。
+// 譜面制作モードで再読み込みする場合は、題名と表示位置も引き継ぐ
 void ChartLoader::ResetSession() {
 	ChartData& cd = ctx_.session.chart;
 	// 配列は中身だけ捨てて領域を使い回す (ChartData::Reset)
+	SongCarry carry = SongCarry::Take(cd);
 	if (!cd.ChartCreateMode) {
-		cd.Reset(); // 曲 (Sound) もここで解放される
+		cd.Reset();
+		carry.barlineIndex = 0;
+		carry.Restore(cd);
 	}
 	else {
 		std::string title = std::move(cd.Title);
 		std::string subTitle = std::move(cd.SubTitle);
-		SongCarry carry = SongCarry::Take(cd);
 		cd.Reset();
 		carry.Restore(cd);
 		cd.ChartCreateMode = true;
@@ -333,11 +337,9 @@ void ChartLoader::Parse(ParseJob& job, const Localization& lang, ChartData& char
 	try {
 		const bool isTja = ChartFormatOf(Encoding::ToPath(job.path)) == ChartFormat::Tja;
 		const ChartFormat format = isTja ? ChartFormat::Tja : ChartFormat::Tmg;
-		chart.TJAChartFlag = isTja;
-		chart.TMGChartFlag = !isTja;
+		chart.Format = format;
 		job.resetChartOnError = isTja; // (旧実装どおり .tja の読み込み失敗だけ演奏状態を消す)
 
-		// #INCLUDE はここで展開される (.tmg)
 		// (#INCLUDE は展開せず、パーサーがその行に来たときに読む)
 		auto source = ChartSource::Load(job.path, format, ChartSource::Includes::Defer, job.progress);
 		if (!source) {
@@ -424,8 +426,6 @@ bool ChartLoader::ConfirmConversion(const std::string& path) const {
 }
 
 bool ChartLoader::ConvertToTmg(std::string& path, bool fromDrag) {
-	ctx_.session.chart.NowChartConvert = true;
-
 	TextFileReader reader;
 	if (!reader.Read(path)) {
 		return FailConversion(ChartDiagnosis(ChartError::ReadError, path).Describe(ctx_.lang));
@@ -482,7 +482,6 @@ bool ChartLoader::ConvertToTmg(std::string& path, bool fromDrag) {
 		}
 	}
 	path = tmgPath;
-	ctx_.session.chart.NowChartConvert = false;
 	return true;
 }
 
@@ -492,11 +491,11 @@ bool ChartLoader::ConvertToTmg(std::string& path, bool fromDrag) {
 
 void ChartLoader::Finish(bool loaded) {
 	ChartData& cd = ctx_.session.chart;
-	sys::Log(loaded ? "chart: loaded (" + std::to_string(cd.TJAChartFlag ? cd.TJANoteDatas.size() : cd.TMGNoteDatas.size()) + " notes)" : std::string("chart: not loaded"));
+	sys::Log(loaded ? "chart: loaded (" + std::to_string(cd.IsTja() ? cd.TJANoteDatas.size() : cd.TMGNoteDatas.size()) + " notes)" : std::string("chart: not loaded"));
 	if (loaded) {
 		// 読めたが知らせたいこと (0.6.6α と数式の結果が違うなど)。録画の書き出し中は止めないように出さない
-		if (!cd.LoadWarnings.empty() && ctx_.config.ChartCreateMode && ctx_.editor.IsOpen()) {
-			ctx_.editor.ReportLoadWarnings(cd.LoadWarnings, cd.LoadWarningCount); // (止めずに、エディターの下の行に出す)
+		if (ctx_.config.ChartCreateMode && ctx_.editor.IsOpen()) {
+			ctx_.editor.ReportLoadWarnings(cd.LoadWarnings, cd.LoadWarningCount); // (止めずに、エディターに出す。無ければ、前の知らせを消す)
 		}
 		else if (!cd.LoadWarnings.empty() && !ctx_.record.OverridesSettings()) {
 			std::string text = ctx_.lang.Tr("譜面は読み込めましたが、次の数式は TMG ver0.6.6α と読み方が違います。\n"
@@ -532,9 +531,9 @@ void ChartLoader::PrepareNotes(GameContext& ctx) {
 
 void ChartLoader::AbortToSongSelect(bool resetChart) {
 	ctx_.scene.ChangeTo(SceneId::SongSelect);
-	if (resetChart) {
-		ctx_.session.chart.Reset();
-	}
+	ChartData& cd = ctx_.session.chart;
+	if (resetChart) { cd.Reset(); }
+	else if (!cd.ChartCreateMode) { ChartSetup::ReleaseSong(cd); } // (やり直しのために残した曲を、選曲画面まで持っていかない)
 }
 
 bool ChartLoader::FailConversion(const std::string& message) {

@@ -37,20 +37,15 @@ void NoteInspector::ConsiderNote(int index, double screenX, double screenY, doub
 
 void NoteInspector::Draw(const TMGNoteData& note, const Skin& skin) {
 	constexpr int kVisibleLines = 16;
-	constexpr int kLineHeight = 16;
-	constexpr int kPanelHeight = 256;
+	const int lineHeight = gfx::ConsoleLineHeight();
 
 	scroll_ -= wheelDelta_;
 	if (scroll_ < 0) { scroll_ = 0; }
 	if (scroll_ > lineCount_ - kVisibleLines) { scroll_ = lineCount_ - kVisibleLines; }
 
-	if (!labelWidth_) {
-		const char* sample = "AbsTime        : 10000.0000";
-		labelWidth_ = gfx::ConsoleStringWidth(sample);
-	}
 	// 画面からはみ出さないように寄せる
-	if (mouseX_ > skin.ScreenX - *labelWidth_) { mouseX_ = skin.ScreenX - *labelWidth_; }
-	if (mouseY_ > skin.ScreenY - kPanelHeight) { mouseY_ = skin.ScreenY - kPanelHeight; }
+	mouseX_ = (std::min)(mouseX_, skin.ScreenX - gfx::ConsoleStringWidth("AbsTime        : 10000.0000"));
+	mouseY_ = (std::min)(mouseY_, skin.ScreenY - lineHeight * kVisibleLines);
 
 	int line = 0;
 	// 1 行: 「名前 : 値」 (毎フレーム描くので文字列はスタック上で組み立てる)
@@ -63,7 +58,7 @@ void NoteInspector::Draw(const TMGNoteData& note, const Skin& skin) {
 		if constexpr (std::is_same_v<V, char>) { text.Format("%s%c", label, value); }
 		else if constexpr (std::is_integral_v<V>) { text.Format("%s%lld", label, (long long)value); }
 		else { text.Format("%s%f", label, (double)value); }
-		LabelText::Console((float)mouseX_, (float)(mouseY_ + row * kLineHeight), Rgb(255, 255, 255), Rgb(16, 16, 32), 192, text.c_str());
+		LabelText::Console((float)mouseX_, (float)(mouseY_ + row * lineHeight), Rgb(255, 255, 255), Rgb(16, 16, 32), 192, text.c_str());
 	};
 
 	print("AbsTime        : ", note.AbsTime);
@@ -85,7 +80,6 @@ void NoteInspector::Draw(const TMGNoteData& note, const Skin& skin) {
 	print("BMFlag         : ", (int)note.BMFlag);
 	print("Beat           : ", note.Beat);
 
-	print("DrawBranch     : ", (int)note.DrawBranch);
 	print("IsBranch       : ", (int)note.IsBranch);
 	print("BranchStart    : ", (int)note.BranchStart);
 	print("Section        : ", (int)note.Section);

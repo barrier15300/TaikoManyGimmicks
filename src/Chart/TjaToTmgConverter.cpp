@@ -310,11 +310,8 @@ std::optional<TjaToTmgConverter::Assignment> TjaToTmgConverter::ReadAssignment(c
 	Assignment result;
 	result.values = now_;
 	Values& v = result.values;
-	auto setAll = [&result](std::initializer_list<P> params) {
-		for (P p : params) {
-			result.sets[(int)p] = true;
-			result.flags[(int)p] = true;
-		}
+	auto mark = [&result](std::initializer_list<P> params) {
+		for (P p : params) { result.flags[(int)p] = true; }
 	};
 
 	if (Text::StartsWith(line, "#SCROLL")) {
@@ -350,7 +347,7 @@ std::optional<TjaToTmgConverter::Assignment> TjaToTmgConverter::ReadAssignment(c
 				}
 				assigned = true;
 			}
-			if (assigned) { setAll({ P::Scroll, P::Scrolli }); }
+			if (assigned) { mark({ P::Scroll, P::Scrolli }); }
 			else {
 				// 実部と虚部の区切りが無いと旧版は値を変えなかった (GRADATION の対象にはなる)
 				result.flags[(int)P::Scroll] = true;
@@ -367,12 +364,12 @@ std::optional<TjaToTmgConverter::Assignment> TjaToTmgConverter::ReadAssignment(c
 			const double angle = oldPi / (ParseFloat(a.at(1)) / 2) * ParseFloat(a.at(2));
 			v.scroll = (float)(radius * std::cos(angle));
 			v.scrolli = (float)(radius * std::sin(-angle));
-			setAll({ P::Scroll, P::Scrolli });
+			mark({ P::Scroll, P::Scrolli });
 		}
 		else {
 			v.scroll = TryFloat(text);
 			v.scrolli = 0;
-			setAll({ P::Scroll, P::Scrolli });
+			mark({ P::Scroll, P::Scrolli });
 		}
 		return result;
 	}
@@ -383,25 +380,20 @@ std::optional<TjaToTmgConverter::Assignment> TjaToTmgConverter::ReadAssignment(c
 		if (text.empty()) { return std::nullopt; }
 		const auto a = OldSplit(text, ' ');
 		const auto mode = TryInt(a.at(0));
-		auto mark = [&result](std::initializer_list<P> sets, std::initializer_list<P> flags) {
-			for (P p : sets) { result.sets[(int)p] = true; }
-			for (P p : flags) { result.flags[(int)p] = true; }
-		};
 		if (mode == 0) {
 			v.judgeSec = 0; v.judgeX = 0; v.judgeY = 0;
-			mark({ P::JudgeDelaySec, P::JudgeDelayX, P::JudgeDelayY }, {});
 		}
 		if (mode == 1) {
 			v.judgeSec = TryFloat(a.at(1)); v.judgeX = 0; v.judgeY = 0;
-			mark({ P::JudgeDelaySec, P::JudgeDelayX, P::JudgeDelayY }, { P::JudgeDelaySec });
+			mark({ P::JudgeDelaySec });
 		}
 		if (mode == 2) {
 			v.judgeSec = 0; v.judgeX = TryFloat(a.at(1)); v.judgeY = TryFloat(a.at(2));
-			mark({ P::JudgeDelaySec, P::JudgeDelayX, P::JudgeDelayY }, { P::JudgeDelayX, P::JudgeDelayY });
+			mark({ P::JudgeDelayX, P::JudgeDelayY });
 		}
 		if (mode == 3) {
 			v.judgeSec = TryFloat(a.at(1)); v.judgeX = TryFloat(a.at(2)); v.judgeY = TryFloat(a.at(3));
-			mark({ P::JudgeDelaySec, P::JudgeDelayX, P::JudgeDelayY }, { P::JudgeDelaySec, P::JudgeDelayX, P::JudgeDelayY });
+			mark({ P::JudgeDelaySec, P::JudgeDelayX, P::JudgeDelayY });
 		}
 		return result;
 	}
@@ -411,7 +403,7 @@ std::optional<TjaToTmgConverter::Assignment> TjaToTmgConverter::ReadAssignment(c
 		const std::string text = OldArgument(line, 5);
 		if (text.empty()) { return std::nullopt; }
 		v.size = TryFloat(text);
-		setAll({ P::Size });
+		mark({ P::Size });
 		return result;
 	}
 
@@ -424,7 +416,7 @@ std::optional<TjaToTmgConverter::Assignment> TjaToTmgConverter::ReadAssignment(c
 		v.g = TryFloat(a.at(1));
 		v.b = TryFloat(a.at(2));
 		v.a = TryFloat(a.at(3));
-		setAll({ P::ColorR, P::ColorG, P::ColorB, P::Alpha });
+		mark({ P::ColorR, P::ColorG, P::ColorB, P::Alpha });
 		return result;
 	}
 
@@ -433,7 +425,7 @@ std::optional<TjaToTmgConverter::Assignment> TjaToTmgConverter::ReadAssignment(c
 		const std::string text = OldArgument(line, 6);
 		if (text.empty()) { return std::nullopt; }
 		v.angle = TryFloat(text);
-		setAll({ P::Angle });
+		mark({ P::Angle });
 		return result;
 	}
 	return std::nullopt;

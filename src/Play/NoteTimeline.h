@@ -41,7 +41,6 @@ public:
 	// UpdateTmg では「範囲ごとの今の値」だけを計算し、ノーツへの書き込みは読む直前にここで行う。
 	// 書き込む値は旧実装と同じ (同じ範囲の同じパラメータに、最後に計算した値) なので、読んだ結果は変わらない。
 	void Materialize(int note);
-	void MaterializeAll(); // 全ノーツに反映する (確認用)
 
 	// 演奏の進みで書き換わる状態 (SUDDEN・JPOSSCROLL・NOTESPAWN・ゴーゴーなど) を、読み込んだときの値に戻す。
 	// 譜面制作モードの停止中に、譜面を差し替える前に呼ぶ (差し替えた譜面を後で戻せるように)
@@ -52,7 +51,7 @@ public:
 
 	// BMSCROLL/HBSCROLL (.tja): 今の BPM で流れたとした場合の時刻 (BMTime) を作り直す。UpdateTja の後、位置を求める前に毎フレーム呼ぶ。
 	//   通過したノーツ (BMFlag) から流れの順 (NoteIndex::Flow) に「次のノーツまでの間隔 × そのノーツの BPM / 今の BPM」を足していく。
-	//   太鼓さん次郎の環境で読んだ譜面 (JiroScrollRounding) なら、区間ごとの切り捨てによる位置のずれ (JiroOffsetX/Y) も求める:
+	//   太鼓さん次郎の環境で読んだ譜面 (ChartData::JiroScrollRounding) なら、区間ごとの切り捨てによる位置のずれ (JiroOffsetX/Y) も求める:
 	//   通過したノーツから見て、間にある区切り (BPMCHANGE) で終わる区間の分だけ (JiroEnvironment::ScrollRounding)
 	void RebuildBmTime();
 
@@ -77,12 +76,15 @@ private:
 	// 分岐が決まって今の流れが変わったとき、今の流れの、最後に通過した変化点をもう一度処理する
 	void RefreshBpmSpawn(std::vector<TJANoteData>& notes);
 	template<class Note> void CollectStoppedSudden(const std::vector<Note>& notes);
-	void ApplyNoteSpawn(TMGNoteData& item, int index);
-	// 旧実装の 1 範囲分の処理。値を書き込んだうえで「変化の途中か」(次のフレームも計算が要るか) を返す
-	bool ApplyGradation(TMGNoteData& item, int index, int slot);
+	void ApplyNoteSpawn(int index, int which, double now);
+	// time (秒) までに、index より前の JPOSSCROLL (TMG) が動かす量の合計を打ち消す移動量 (x, y)
+	std::pair<double, double> JposTakenBack(int index, double time) const;
+	// 譜面制作モードの停止中で、時刻・譜面・段が、前に進めたときのままか (そのままなら、進め直しても同じになる)
+	bool SameStop(double drawTime);
 	void EnsureGradationState();
-	// このフレームに計算が要る範囲だけを ApplyGradation する
-	void UpdateGradations(std::vector<TMGNoteData>& notes);
+	// 時刻と段を進める。範囲の値は、その範囲の音符を読むとき (Materialize) に計算する
+	void UpdateGradations(const std::vector<TMGNoteData>& notes);
+	void ComputeGradation(int slot);
 	// BPM・歌詞・LEVELHOLD・ゴーゴー (TJA/TMG 共通部分)
 	template<class Note> void ApplyPassedEvents(std::vector<Note>& notes);
 
@@ -114,6 +116,19 @@ private:
 	std::vector<GOGOTime> initialGogo_;       // EventNotes の順
 	std::vector<NoteSpawnType> initialSpawn_; // SpawnNotes の NOTESPAWN を順に並べたもの (TMG)
 	std::vector<char> initialDisplay_;        // 全ノーツの DisplayFlag (TMG。NOTESPAWN があるときだけ)
+	std::vector<NoteIndex::Step> spawnSteps_; // NOTESPAWN (TMG) を、効く順に
+	double spawnTime_ = -std::numeric_limits<double>::infinity(); // 前に進めたときの描画の時刻
+	int spawnBranchRevision_ = -1;
+	// 前に進めたときの様子 (SameStop)
+	class StopPoint {
+	public:
+		bool stopped = false;
+		double drawTime = 0, nowTime = 0;
+		int build = -1, branchRevision = -1;
+		BranchType branch = BranchType::Null;
+		bool operator==(const StopPoint&) const = default;
+	};
+	StopPoint stop_;
 	double initialBpm_ = 0;
 	double initialHiSpeed_ = 0;
 	int initialLyric_ = 0;
@@ -168,25 +183,35 @@ private:
 	JiroOffsetSums& JiroPrefix(double scroll);
 	static inline constexpr size_t kMaxJiroPrefix = 64;
 
-	// GRADATION の値 (範囲ごと) と、各ノーツに反映済みかどうか
-	int gradationRevision_ = -1;                                       // NoteIndex::BuildRevision (譜面が変わったら作り直す)
-	// 範囲ごとの今の値: 範囲 slot の開始ノーツの GradationData::Tracks の k 番目の値は slotValues_[slotValueFirst_[slot] + k]
-	// (変える値の分だけ持つ。範囲は何十万にもなるので、16 種類分の置き場は持たない)
-	std::vector<double> slotValues_;
-	std::vector<int> slotValueFirst_;
-	std::vector<unsigned int> slotStamp_;                              // 範囲ごとの値の版 (計算するたびに増える)
-	std::vector<unsigned int> noteStamp_;                              // ノーツごとに反映した版
-
-	// GRADATION の計算が要る範囲の見つけ方:
-	// 範囲の状態 (開始前・変化中・終了) が変わるのは、現在時刻が開始時刻 (時刻 - 開始前の秒) か終了時刻 (開始時刻 + 変化の時間) を
-	// またいだときだけ。変化の途中のもの (毎フレーム値が変わる) と、前のフレームから今までに開始・終了時刻をまたいだものだけを計算する
-	NoteIndex::TimeList gradationStarts_;   // 開始時刻順 (ノーツ番号の代わりに範囲の番号を持つ)
-	NoteIndex::TimeList gradationEnds_;     // 終了時刻順
-	std::vector<char> gradationActive_;     // 範囲ごと: 変化の途中か
-	std::vector<int> activeGradations_;     // 変化の途中の範囲
-	std::vector<int> gradationWork_;        // このフレームに計算する範囲 (使い回す)
-	bool gradationFullPass_ = true;         // 次は全範囲を計算する (最初・分岐が決まった後・譜面制作モードとの切り替え)
-	double gradationTime_ = 0;              // 前に計算したときの現在時刻
+	// GRADATION の範囲 1 つ (NoteIndex::GradationNotes の順)。
+	// 今の値は、その範囲のノーツをそのフレームで初めて読むときに計算する (描かない範囲は計算しない)。
+	// 計算したかどうかは描き方で変わるので、変化が始まったかどうか (reached) は、それとは別に覚える
+	class GradationSlot {
+	public:
+		double start = 0;       // 変化の始まり (演奏の時刻。秒)
+		int firstValue = 0;     // 今の値: 開始ノーツの GradationData::Tracks の k 番目は gradationValues_[firstValue + k]
+		unsigned int stamp = 0; // 値の版 (計算するたびに増える)
+		int frame = 0;          // 計算したフレーム (gradationFrame_)
+		bool playable = false;  // 開始ノーツが、今の段で叩ける
+		bool reached = false;   // 叩ける間に変化が始まった (その後で叩けない段になっても、終わりまで進める:
+		                        // 範囲の後ろの、ほかの段・分岐の外のノーツにも効いている)
+		bool waiting = true;    // まだ始まっていないときの値 (ノーツは読み込んだときのまま)
+		bool done = false;      // 終わりの値を計算した (時刻が戻るまで変わらない)
+	};
+	int gradationRevision_ = -1; // NoteIndex::BuildRevision (譜面が変わったら作り直す)
+	std::vector<GradationSlot> gradationSlots_;
+	std::vector<double> gradationValues_;
+	std::vector<unsigned int> noteStamp_; // ノーツごとに反映した版
+	// 範囲の始めの値と違う値を書いてあるノーツ (範囲の間に書いた命令。ノーツの順)。始まる前に戻したときに使う
+	class WrittenValue {
+	public:
+		int note = 0;
+		GradationParamType param = {};
+		double value = 0;
+	};
+	std::vector<WrittenValue> gradationWritten_;
+	int gradationFrame_ = 0;
+	double gradationTime_ = 0; // 今の時刻 (UpdateGradations)
 	bool gradationEditing_ = false;
 	int gradationBranchRevision_ = -1;
 	BranchType gradationBranch_ = BranchType::Null;

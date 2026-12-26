@@ -16,17 +16,18 @@ class PlaySession;
 // (NoteIndex の時刻順の一覧で、前のティックから今までに時刻を過ぎたもの・判定幅を過ぎたもの + 連打・風船すべて)。
 // 集めたノーツは配列の順に並べ直してから、旧実装と同じ 1 ノーツ分の処理 (AdvanceNote) を行う。
 // それ以外のノーツは旧実装でも何も変わらない (同じ処理を全ノーツに行った場合と結果が一致する)。
-// 次のときは旧実装どおり全ノーツを処理し直す: 演奏を始めた最初のティック、分岐が決まった後、譜面制作モードから再生したとき。
+// 次のときは旧実装どおり全ノーツを処理し直す: 演奏を始めた (途中から再生した) 最初のティック、分岐が決まった後。
 class NoteProgress {
 public:
-	NoteProgress(PlaySession& session, const GameConfig& config) : session_(session), config_(config) {}
+	// 演奏を始めるたびに作る (chart.NowTime から始まる。最初の演奏のティックで全ノーツを処理し直す)
+	NoteProgress(PlaySession& session, const GameConfig& config);
 
 	// editMode: 譜面制作モードで停止中か
 	//   停止中は判定 (見逃しの不可など) を行わず、ノーツの状態を毎回はじめから決め直す (カーソルを戻せば元に戻る):
 	//     - 判定済みかどうか: カーソルの小節 (cursorTime) より前のノーツは判定済み、以降は未判定
 	//     - BMSCROLL/HBSCROLL の見え方: 表示している時刻 (chart.NowTime) まで通過したものとして作り直す。
 	//       表示時刻ちょうどのノーツも通過済みにする (小節の頭の BPM 変化が、その小節を表示した時点で効くように)
-	// 演奏中は、同じ時刻でもう 1 度呼んでもよい (段が変わった後に、連打・風船の始まりを決め直す。PlayingScene::AdvanceStep)
+	// 演奏中は、同じ時刻でもう 1 度呼んでもよい (段が変わった後に、連打・風船の始まりを決め直す。PlayLogic::Step)
 	void Update(bool editMode, double cursorTime = 0);
 
 	// 演奏中: これから進める分を、オートが叩くか (ゲーム処理ごとに、Update より先に呼ぶ)。
@@ -35,9 +36,6 @@ public:
 
 	// 精度 (Rate / BranchRate) を再計算する (分岐を決める前に呼ぶ)
 	void UpdateRates();
-
-	// 次の演奏のティックで全ノーツを処理し直す (演奏画面に入ったとき・譜面制作モードから再生するとき。chart.NowTime から始まる)
-	void Restart();
 
 private:
 	template<class Note> void UpdatePlay(std::vector<Note>& notes, int& activeRolls, int& activeBalloons);

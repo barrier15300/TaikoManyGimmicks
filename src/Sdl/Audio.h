@@ -58,6 +58,7 @@ public:
 	// 再生位置 (元のデータでのサンプル)
 	void SetPositionSample(long long sample) const;
 	// 再生位置 (元のデータでのサンプル)。取れなければ -1
+	// (出力の装置が音を取りに来るのは 10 ms などの区切りごとだが、その間も時刻で進めて答える。ストリーミングの音は、区切りごとの値)
 	long long PositionSample() const;
 	// 全体の長さ (サンプル)。分からなければ -1
 	long long TotalSamples() const;
@@ -84,8 +85,23 @@ bool DecodeMono(const std::string& path, Pcm& out, const std::atomic<bool>* canc
 
 // 音の出力を開けているか
 bool Available();
+// 開いている音の出力の、本当の細かさ (SDL が混ぜた音を取りに来る 1 回分)
+class OutputFormat {
+public:
+	int rate = 0;   // 装置の周波数 (Hz)
+	int frames = 0; // 1 回分の長さ (装置の周波数でのフレーム数。分からなければ 0)
+	double Milliseconds() const { return rate > 0 ? frames * 1000.0 / rate : 0; }
+};
+OutputFormat CurrentOutput();
 // 全体の音量 0..255 (鳴らす音ぜんぶに掛ける。Sound::SetVolume255 と同じ曲線。鳴っている間に変えてもよい)
 void SetMasterVolume255(int volume255);
+
+// 音量 0..255 (Sound::SetVolume255) の、振幅の倍率
+// (DxLib の ChangeVolumeSoundMem と同じ: 10 × log10(volume / 255) dB にするので、振幅は sqrt(volume / 255) 倍)
+float GainOf(int volume255);
+// 混ぜた値を -1..1 に収める。0.8 までは変えず、それを超えた分だけをなめらかに抑える
+// (そのまま切ると、曲の大きいところに叩いた音が重なったときに音が割れる)
+float Limit(float value);
 
 } // namespace audio
 } // namespace tmg

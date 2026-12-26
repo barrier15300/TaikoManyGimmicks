@@ -3,19 +3,6 @@
 
 namespace tmg {
 
-void SongSync::Reset() {
-	sinceCheck_.Start();
-	started_ = false;
-	ended_ = false;
-	failed_ = false;
-	settling_ = false;
-	measured_ = false;
-	drift_ = 0;
-	lastCorrection_ = 0;
-	corrections_ = 0;
-	startDelay_ = 0;
-}
-
 bool SongSync::Playable(const ChartData& chart) {
 	return chart.Song.sound.IsValid() && chart.Song.frequency > 0 && chart.Song.sound.TotalSamples() > 0;
 }
@@ -75,7 +62,13 @@ void SongSync::Update(ChartData& chart, double playSpeed, double threshold) {
 	const double songTime = chart.BlankTime + position / (double)frequency;
 	drift_ = (chart.NowTime - songTime) / playSpeed;
 	measured_ = true;
-	if (threshold <= 0 || !(std::abs(drift_) > threshold)) { return; }
+	if (threshold <= 0 || !(std::abs(drift_) > threshold)) {
+		suspected_ = false;
+		return;
+	}
+	// 音の装置が一瞬遅れただけのことがあるので、続けて 2 回ずれていたら合わせる
+	if (!std::exchange(suspected_, true)) { return; }
+	suspected_ = false;
 
 	// 時計の位置へ曲を動かす
 	lastCorrection_ = drift_;

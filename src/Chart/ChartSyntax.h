@@ -40,6 +40,16 @@ public:
 		return Head(line, [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; });
 	}
 
+	// 譜面エディターが行の命令を見分けるときの名前: 前の空白を飛ばし、読み込みと同じ所で切る ("#BPMCHANGE180" なら "#BPMCHANGE")。
+	// '#' の後ろが英大文字・'_' でなければ、小文字も含めたところ (書きかけの命令など)。命令の行でなければ空
+	static std::string_view LineCommand(std::string_view line) {
+		const size_t start = line.find_first_not_of(" \t");
+		if (start == std::string_view::npos) { return {}; }
+		line.remove_prefix(start);
+		const std::string_view name = CommandName(line);
+		return name.size() > 1 ? name : CommandLetters(line);
+	}
+
 	// TMG 形式 "#CMD(a, b(c, d), e)" の括弧内をトップレベルの ',' で分割する (旧 GetStringData)
 	static std::vector<std::string> Arguments(const std::string& line);
 

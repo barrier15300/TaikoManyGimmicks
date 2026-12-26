@@ -271,7 +271,6 @@ int Ask(const std::string& text, const std::string& title, MessageKind kind, con
 class Notice {
 public:
 	std::string title;
-	std::vector<std::string> lines; // 折り返す前の文 (描くときに折り返す)
 	std::string text;
 	MessageKind kind = MessageKind::Information;
 	std::int64_t shownNs = 0; // 最初に描いた時刻 (まだなら 0)

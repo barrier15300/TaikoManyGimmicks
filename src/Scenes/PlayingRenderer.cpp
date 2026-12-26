@@ -62,12 +62,12 @@ void PlayingRenderer::Draw() {
 	ctx_.session.perf.skin.Add((Clock::NowNs() - skinStartNs - drawNotesNs_) / 1e9);
 
 	// 譜面制作モードの表示・譜面エディターの絵
-	if (cd.TMGChartFlag && ctx_.config.DebugScreen && inspector_.IsOpen()) {
+	if (cd.IsTmg() && ctx_.config.DebugScreen && inspector_.IsOpen()) {
 		auto& notes = cd.TMGNoteDatas;
 		timeline_.Materialize(inspector_.SelectedIndex((int)notes.size()));
 		inspector_.Draw(notes[inspector_.SelectedIndex((int)notes.size())], ctx_.skin);
 	}
-	if (cd.ChartCreateMode && (cd.TJAChartFlag || cd.TMGChartFlag)) { DrawEditPosition(); }
+	if (cd.ChartCreateMode && (cd.IsTja() || cd.IsTmg())) { DrawEditPosition(); }
 	DrawNotesLayer(ox, oy);
 	AnswerNearbyQuery(ox, oy);
 
@@ -125,13 +125,13 @@ void PlayingRenderer::AnswerNearbyQuery(double ox, double oy) {
 		query->items.push_back({ index, distance, std::binary_search(drawn.begin(), drawn.end(), index) });
 	};
 	// (出ていないものも含めて、位置が近いものを番号の順 = 記述順に)
-	for (int i = 0; cd.TJAChartFlag && i < (int)cd.TJANoteDatas.size(); ++i) {
+	for (int i = 0; cd.IsTja() && i < (int)cd.TJANoteDatas.size(); ++i) {
 		const TJANoteData& note = cd.TJANoteDatas[(size_t)i];
 		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.Shows(note)) { continue; }
 		const auto [x, y] = ctx_.field.NoteOffsets(note, cd, timeline_.TjaDrawTime(now), cd.NowBPM);
 		consider(i, x, y);
 	}
-	for (int i = 0; cd.TMGChartFlag && i < (int)cd.TMGNoteDatas.size(); ++i) {
+	for (int i = 0; cd.IsTmg() && i < (int)cd.TMGNoteDatas.size(); ++i) {
 		const TMGNoteData& note = cd.TMGNoteDatas[(size_t)i];
 		if (!(note.Barline || (note.Type >= '1' && note.Type <= '9')) || !cd.OnPlayableBranch(note)) { continue; }
 		timeline_.Materialize(i);
@@ -149,7 +149,9 @@ void PlayingRenderer::SetScrollFieldClip() const {
 
 // カリングに使う寸法 (ノーツ位置の倍率・ノーツ画像の大きさ・分岐アニメのずれの最大)
 NoteCuller::Metrics PlayingRenderer::CullMetrics() const {
-	return NoteCuller::MetricsFor(ctx_.skin, ctx_.field);
+	NoteCuller::Metrics metrics = NoteCuller::MetricsFor(ctx_.skin, ctx_.field);
+	metrics.keepBounds = ctx_.config.DebugCullCheck;
+	return metrics;
 }
 
 // (x, y) から画面のいちばん遠い角までの距離
@@ -175,17 +177,17 @@ void PlayingRenderer::RunCullCheck(const std::vector<int>& candidates, int noteC
 void PlayingRenderer::SyncTimeline() {
 	const ChartData& cd = ctx_.session.chart;
 	ctx_.session.index.Refresh(cd);
-	if (cd.TJAChartFlag) { timeline_.UpdateTja(timeline_.TjaDrawTime(NoteClock())); }
-	if (cd.TMGChartFlag) { timeline_.UpdateTmg(NoteClock()); }
+	if (cd.IsTja()) { timeline_.UpdateTja(timeline_.TjaDrawTime(NoteClock())); }
+	if (cd.IsTmg()) { timeline_.UpdateTmg(NoteClock()); }
 }
 
 int PlayingRenderer::VisibleNoteCount(double ox, double oy) const {
 	const double w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
 	return (int)std::count_if(plannedNotes_.begin(), plannedNotes_.end(), [&](const NoteSprite& sprite) {
 		if (!sprite.IsNote()) { return false; }
-		// 音符の大きさの分だけ広げて見る。連打・風船・くす玉は始点から終点まで
+		// 音符の大きさの分だけ広げて見る。連打は始点から終点まで
 		const double margin = kVisibleNoteMargin * sprite.size;
-		const bool roll = sprite.type == '5' || sprite.type == '6' || sprite.type == '7' || sprite.type == '9';
+		const bool roll = IsRollType(sprite.type);
 		const double x1 = roll ? (std::min)({ sprite.x, sprite.rollStartX, sprite.rollEndX }) : sprite.x;
 		const double x2 = roll ? (std::max)({ sprite.x, sprite.rollStartX, sprite.rollEndX }) : sprite.x;
 		const double y1 = roll ? (std::min)({ sprite.y, sprite.rollStartY, sprite.rollEndY }) : sprite.y;
@@ -422,8 +424,8 @@ void PlayingRenderer::PlanNotes() {
 	plannedNotes_.clear();
 	covered_.reset();
 	firstVisible_ = 0;
-	if (cd.TJAChartFlag) { PlanTjaNotes(); }
-	if (cd.TMGChartFlag) { PlanTmgNotes(); }
+	if (cd.IsTja()) { PlanTjaNotes(); }
+	if (cd.IsTmg()) { PlanTmgNotes(); }
 }
 
 void PlayingRenderer::DrawNotes(const NoteLook& look) {
@@ -550,7 +552,7 @@ std::optional<CullCheck::Planned> PlayingRenderer::PlanTmgNote(int index, double
 	}
 
 	double slideY = 0;
-	if (auto slide = BranchSlideOffset(item.DrawBranch)) {
+	if (auto slide = BranchSlideOffset(item.IsBranch)) {
 		onBranch = true;
 		slideY = *slide;
 		y += slideY;
@@ -697,12 +699,12 @@ void PlayingRenderer::PlanTmgNotes() {
 		[&](int i) { return PlanTmgNote(i, nowTime, ox, oy); },
 		[&](int i, const CullCheck::Planned&, FixedText<512>& text) {
 			const TMGNoteData& n = notes[i];
-			text.Format("abs=%s delay=(%sms, %s, %s) bpm=%s scroll=(%s, %s) polar=%d(%s, %s, %s) size=%s sudden=%d grad=%d branch=%d/%d origin=(%s, %s)",
+			text.Format("abs=%s delay=(%sms, %s, %s) bpm=%s scroll=(%s, %s) polar=%d(%s, %s, %s) size=%s sudden=%d grad=%d branch=%d origin=(%s, %s)",
 				Fixed(n.AbsTime, 3).c_str(), Shortest(n.JudgeDelaySec).c_str(), Shortest(n.JudgeDelayX).c_str(), Shortest(n.JudgeDelayY).c_str(),
 				Shortest(n.BPM).c_str(), Shortest(n.Scroll).c_str(), Shortest(n.Scrolli).c_str(),
 				n.ScrollPolarFlag ? 1 : 0, Shortest(n.ScrollRadius).c_str(), Shortest(n.ScrollDivValue).c_str(), Shortest(n.ScrollTheta).c_str(),
 				Shortest(n.Size).c_str(), n.SuddenFlag,
-				(int)ctx_.session.chart.GradationFlagOf(n), (int)n.IsBranch, (int)n.DrawBranch, Fixed(ox, 1).c_str(), Fixed(oy, 1).c_str());
+				(int)ctx_.session.chart.GradationFlagOf(n), (int)n.IsBranch, Fixed(ox, 1).c_str(), Fixed(oy, 1).c_str());
 			if (const NoteCuller::NoteBound* bound = ctx_.culler.BoundOf(i)) {
 				text.Append(" bound: screen=%d time=%s±%s k=%s margin=%s", bound->screen ? 1 : 0, Fixed(bound->time, 3).c_str(),
 					Fixed(bound->halfWidth, 3).c_str(), Shortest(bound->k).c_str(), Shortest(bound->margin).c_str());
@@ -774,14 +776,14 @@ void PlayingRenderer::DrawDebugInfo() {
 		default: return "-";
 		}
 	};
-	lines[11].Format("Chart: %s env %s, blank %ss, branch %s", cd.TJAChartFlag ? "TJA" : "TMG", GameConfig::EnvironmentName(cd.Environment),
+	lines[11].Format("Chart: %s env %s, blank %ss, branch %s", cd.IsTja() ? "TJA" : "TMG", GameConfig::EnvironmentName(cd.Environment),
 		Fixed(cd.BlankTime, 3).c_str(), branchName(cd.NowBranchFlag));
 	// カリングの確認 (DebugCullCheck のときだけ)
 	const int count = ctx_.config.DebugCullCheck ? 13 : 12;
 	if (ctx_.config.DebugCullCheck) { cullCheck_.Status(lines[12]); }
 	for (int row = 0; row < count; ++row) {
 		const bool alert = row == 12 && cullCheck_.HasMisses();
-		LabelText::Console(0, (float)(row * 16), alert ? Rgb(255, 96, 96) : white, gray, 128, debugPadder_.Pad(row, lines[row].c_str()).c_str());
+		LabelText::Console(0, (float)(row * gfx::ConsoleLineHeight()), alert ? Rgb(255, 96, 96) : white, gray, 128, debugPadder_.Pad(row, lines[row].c_str()).c_str());
 	}
 }
 

@@ -359,7 +359,7 @@ void ChartEditor::DrawPropertiesPanel() {
 		ui_->End();
 		return;
 	}
-	const bool tmg = cd.TMGChartFlag;
+	const bool tmg = cd.IsTmg();
 	// 選んでいるもの
 	const std::string name = lang.Format("小節 {0} の {1} 文字目", primary->key.barline, primary->key.slot + 1);
 	ui_->TextWrapped(t.picks.size() > 1 ? lang.Format("{0} 個を選んでいます (値は {1})", (int)t.picks.size(), name) : name);
@@ -420,7 +420,7 @@ void ChartEditor::DrawScrollProperties() {
 	TransformState& t = transform_;
 	TransformSettings& s = t.settings;
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	if (ctx_.session.chart.ScrollType == SCROLLType::BMScroll) {
 		EditorDraw::Note(*ui_, lang.Tr("(#BMSCROLL の譜面は、スクロールが効きません)"));
 		return;
@@ -476,7 +476,7 @@ void ChartEditor::DrawScrollProperties() {
 void ChartEditor::DrawLookProperties(const TransformEntry& primary) {
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	const bool bar = primary.barline || primary.head;
 	// 小節線: 出す・太さ・長さ (小節線だけのものは、大きさ・角度・色もここに)
 	const bool only = primary.OnlyBarline();
@@ -530,7 +530,7 @@ void ChartEditor::DrawLookProperties(const TransformEntry& primary) {
 }
 
 TransformField ChartEditor::SpanField(std::optional<double> VisibleSpan::* member) {
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	// (いくつもの音符に同じ秒数を書くなら SUDDEN の方が短い。時刻をそろえるなら NOTESPAWN の方が短い)
 	const bool many = transform_.picks.size() > 1 && !transform_.settings.spanByTime;
 	TransformField field;
@@ -545,7 +545,7 @@ TransformField ChartEditor::SpanField(std::optional<double> VisibleSpan::* membe
 }
 
 void ChartEditor::SetSpan(std::optional<double> VisibleSpan::* member, std::optional<double> value) {
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	const TransformField field = SpanField(member);
 	for (TransformEntry* entry : PickedEntries()) {
 		if (value) {
@@ -568,7 +568,7 @@ bool ChartEditor::DrawUnknownToDaijiro(const char* command) {
 void ChartEditor::DrawSpanProperties() {
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	const TransformEntry* primary = PrimaryEntry();
 	if (DrawUnknownToDaijiro("#SUDDEN") || primary == nullptr || !BeginProperties(*ui_, "##span")) { return; }
 	const VisibleSpan span = VisibleSpan::Of(primary->desired);
@@ -717,7 +717,7 @@ void ChartEditor::TypeTestValue(const std::string& name, const std::string& text
 
 void ChartEditor::DrawJposProperties(const TransformEntry& primary) {
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	if (!ui_->CollapsingHeader(EditorUi::Label(lang.Tr("判定枠を動かす"), "jposHeader"), true) || DrawUnknownToDaijiro("#JPOSSCROLL") || !BeginProperties(*ui_, "##jpos")) { return; }
 	PropertyCheck(lang.Tr("この音符で動かす"), "jpos", Group::Jpos, &NoteTransform::jpos, lang.Tr("この音符の時刻から何秒かけて、判定枠をどれだけ動かすか (#JPOSSCROLL)。画面のひし形をつまんでも決められる。後ろの音符には続かない"));
 	if (primary.desired.jpos) {
@@ -813,7 +813,7 @@ void ChartEditor::DrawGradationProperties() {
 			g.motionSec = (std::max)(g.motionSec, 0.001);
 			TouchTransform();
 		}
-		if (t.settings.polar) {
+		if (grad->polar) { // (選んでいる #GRADATION の書く形。全体の設定とは別)
 			name(lang.Tr("回る数 (反時計回り)"));
 			if (ui_->InputInt("##gradTurns", &g.polarTurns, 1, 1)) { TouchTransform(); }
 		}
@@ -936,7 +936,7 @@ void ChartEditor::RemoveGradationKey(GradationEdit& grad, int key) {
 
 void ChartEditor::DrawTempoProperties(const TransformEntry& primary) {
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	const bool changed = GroupChanged(Group::Bpm) || GroupChanged(Group::HiSpeed) || GroupChanged(Group::Measure);
 	if (!ui_->CollapsingHeader(EditorUi::Label(lang.Tr("BPM・拍子"), "tempoHeader"), true) || !BeginProperties(*ui_, "##tempo")) { return; }
 	PropertyStyle style;
@@ -1001,7 +1001,16 @@ constexpr LerpTemplate kLerpTemplates[] = {
 	{ TrKey("#NOTESPAWN (Spawn)"), true, [](const NoteTransform& a, const NoteTransform& b, const TransformWriter& writer) { return Line(writer, "#NOTESPAWN", { "Spawn", Pair(a.spawnSec, b.spawnSec) }); } },
 	{ TrKey("#NOTESPAWN (Vanish)"), true, [](const NoteTransform& a, const NoteTransform& b, const TransformWriter& writer) { return Line(writer, "#NOTESPAWN", { "Vanish", Pair(a.vanishSec, b.vanishSec) }); } },
 	{ TrKey("#JPOSSCROLL"), false, [](const NoteTransform& a, const NoteTransform& b, const TransformWriter& writer) {
-		if (!writer.tmg) { return Line(writer, "#JPOSSCROLL", { Pair(a.jposSec, b.jposSec), Pair(std::abs(a.jposX), std::abs(b.jposX)), "1" }); }
+		if (!writer.tmg) {
+			// (.tja: 秒・距離・向き。左へだけ動くなら、距離は正で、向きが 0。縦にも動くときと、左右が混ざるときは、向きを 1 にして符号のまま書く)
+			const std::string sec = Pair(a.jposSec, b.jposSec);
+			if (a.jposY != 0 || b.jposY != 0) {
+				const std::string vertical = Pair(a.jposY, b.jposY);
+				return Line(writer, "#JPOSSCROLL", { sec, Pair(a.jposX, b.jposX) + (vertical.starts_with('-') ? "" : "+") + vertical + "i", "1" });
+			}
+			if (a.jposX <= 0 && b.jposX <= 0) { return Line(writer, "#JPOSSCROLL", { sec, Pair(std::abs(a.jposX), std::abs(b.jposX)), "0" }); }
+			return Line(writer, "#JPOSSCROLL", { sec, Pair(a.jposX, b.jposX), "1" });
+		}
 		return Line(writer, "#JPOSSCROLL", { Pair(a.jposSec, b.jposSec), Pair(a.jposX, b.jposX), Pair(a.jposY, b.jposY) });
 	} },
 	{ TrKey("#BPMCHANGE"), false, [](const NoteTransform& a, const NoteTransform& b, const TransformWriter& writer) { return Line(writer, "#BPMCHANGE", { Pair(a.bpm, b.bpm) }); } },
@@ -1030,7 +1039,7 @@ void ChartEditor::DrawLerpProperties() {
 	TransformState& t = transform_;
 	TransformSettings& s = t.settings;
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	const std::vector<TransformEntry*> picked = PickedEntries();
 	// (1 つだけ選んでいるときは、変える相手が無いので出さない)
 	if (picked.size() < 2 && ActiveGradation() == nullptr) { return; }

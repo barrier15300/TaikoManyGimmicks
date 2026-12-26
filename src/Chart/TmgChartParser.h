@@ -7,6 +7,7 @@
 #include "Chart/ChartParseCommon.h"
 #include "Chart/ChartReadOptions.h"
 #include "Util/Formula.h"
+#include <deque>
 
 namespace tmg {
 
@@ -107,7 +108,10 @@ private:
 	//   今の読み方で読めて 0.6.6α と値が違う → 今の値を使い、知らせを残す
 	//   今の読み方では読めず 0.6.6α では読める → 0.6.6α の値を使い、知らせを残す (0.6.6α で動いていた譜面を読めるように)
 	//   どちらでも読めない → FormulaError (今までどおり読み込みのエラー)
+	// 値が文だけで決まる式は、前に計算した値を使う (#INCLUDE・#LOOP でくり返す命令は、同じ式が何十万回も出てくる)
 	double Evaluate(const std::string& expression);
+	double Compute(const std::string& expression);
+	std::unordered_map<std::string, double> values_; // 計算した式 (定数を置き換えた後の文) の値
 
 	// ---- 読んでいる場所 ----
 	// ファイル (ChartSource::FilePath の番号。0 は譜面のファイル) と行 (0 から)
@@ -115,6 +119,7 @@ private:
 	public:
 		int file = 0;
 		int line = 0;
+		int include = 0; // 取り込んだ所 (ChartContent::Includes の番号)
 	};
 	// 読んでいるファイル 1 つ: 次に読む行と、読み終わりの行 (その手前まで)
 	class Frame {
@@ -122,9 +127,14 @@ private:
 		int file = 0;
 		int line = 0;
 		int end = 0;
+		int include = 0;
 	};
+	std::map<IncludeSite, int> includeSites_; // 取り込んだ所の番号 (同じ行から同じファイルを何回取り込んでも、同じ番号)
 	std::vector<Frame> frames_;   // [0] が譜面のファイル (コースの範囲)。#INCLUDE で取り込むファイルを積む
 	std::vector<Frame> ahead_;    // 小節の先読みに使う、読む場所の写し (ReadNoteLine。器を使い回す)
+	// 先読みで決めた、小節の途中の #INCLUDE のファイル名 (書いてある順)。その行に来たときも同じファイルを取り込む (式を計算し直すと、
+	// 乱数などで違うファイルになって、数えた音符の数と合わなくなる)
+	std::deque<std::string> includesAhead_;
 	Position position_;           // 今読んでいる行 (知らせ・エラーの場所)
 	long long includeCount_ = 0;  // #INCLUDE で取り込んだ回数 (多すぎれば止める)
 	std::vector<bool> includeChecked_; // 取り込むファイルとして確かめたファイル (CheckIncluded。ファイルの番号ごと)
@@ -304,11 +314,24 @@ private:
 	public:
 		enum class Kind { Gradation, NoteSpawn };
 		Kind kind = Kind::Gradation;
-		size_t index = 0;  // ChartData::Gradations・NoteSpawns の番号
+		size_t index = 0;  // NoteSpawn: ChartData::NoteSpawns の番号 (Gradation は、音符が指すもの)
 		int note = 0;      // 付いている音符
 		int origin = 0;    // 元の命令の付いた音符
 	};
 	std::vector<ContinuedEvent> continued_;
+
+	// 置いた #GRADATION の一覧に、同じ内容のものは 1 つだけ入れる (#LOOP などで、同じ命令が何十万回も効く譜面がある)
+	class GradationPool {
+	public:
+		explicit GradationPool(std::vector<GradationData>& all) : all_(all) {}
+		// gradation と同じ内容のものの番号 (all の添字。無ければ足す)
+		int Put(GradationData gradation);
+
+	private:
+		static size_t HashOf(const GradationData& gradation);
+		std::vector<GradationData>& all_;
+		std::unordered_map<size_t, int> latest_; // 内容のハッシュ → 最後に足した番号
+	};
 
 	TMGNoteData& LastNote() { return chart_.TMGNoteDatas.back(); }
 	std::string line_; // 読んでいる行 (定数を置き換えた後)
@@ -327,6 +350,7 @@ private:
 
 	const ChartReadOptions& options_;
 	ChartData& chart_;
+	GradationPool gradationPool_{ chart_.Gradations }; // (chart_ を使うので、chart_ より後ろに書く)
 	CommandTable<TmgChartParser> commands_;
 
 	// ---- 解析中の状態 (範囲ごとに分かれるものは TmgChartFlow) ----
@@ -336,7 +360,7 @@ private:
 
 	int barlinecount_[2]{ 0,0 };
 	int barlinenote_ = 0;
-	Position noteSource_;        // 今読んでいる音符の行 (小節線の SourceFile・SourceLine にする)
+	Position noteSource_;        // 今読んでいる音符の行 (小節線の Include・SourceLine にする)
 	ChartParseCommon::SlotSpanRecorder slotSpans_; // (譜面エディター用: 小節の中の文字ごとの時刻)
 	double offset_ = 0;
 	double headerBpm_ = 0;     // ヘッダの BPM: (#RESETCOMMAND で戻す値)

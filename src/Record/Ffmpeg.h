@@ -55,7 +55,6 @@ public:
 	static const char* VideoExtension(const std::string& videoEncoder);
 	// 止める (映像・まとめる処理の ffmpeg を終わらせ、これから始める Mux もすぐ失敗させる)
 	void Abort();
-	bool Aborted() const { return aborted_; }
 
 	// video と audio をまとめて output にする (終わるまで待つ)。Abort されたら false
 	bool Mux(const std::filesystem::path& video, const std::filesystem::path& audio, const std::filesystem::path& output, std::string& error);

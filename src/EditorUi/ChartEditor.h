@@ -31,7 +31,8 @@ namespace tmg {
 class GameContext;
 class TimeAxisView; // EditorUi/ChartEditorDraw.h
 class NoteLocator;
-class EditorKeymap; // Editor/EditorKeys.h
+class EditorKeymap;   // Editor/EditorKeys.h
+enum class EditorKey;
 
 // 譜面エディター (試作。ゲームとは別のウィンドウ「TMG Editor」。Sdl/EditorWindow)
 //
@@ -132,7 +133,7 @@ public:
 	// 難易度 (コース) を選び直した: そのコースで読み直してほしい (PlayingScene・読めなかった譜面を直している ChartLoader が受け取る)
 	bool TakeCourseRequest(int& course);
 	// 読めたが知らせたいこと (0.6.6α と数式の結果が違うなど。止めずにエディターに出す)
-	void ReportLoadWarnings(const std::vector<std::string>& warnings, size_t total);
+	void ReportLoadWarnings(const std::vector<std::string>& warnings, size_t total); // (無ければ、前の知らせを消す)
 	// その譜面を読み込んでほしい (SceneDirector が TakeLoadRequest で受け取る。/MakeChart)
 	void RequestLoad(const std::string& path) { loadRequest_ = path; }
 
@@ -162,6 +163,7 @@ private:
 		int editVersion = 0;                    // 文を書き換えるたびに増える (書き方の確かめが、どの文のものか)
 		Stopwatch sinceEdit;                    // 最後に書き換えてからの時間 (書き方の確かめは、少し止まってから)
 		int lintedVersion = -1;                 // 書き方を確かめた文 (editVersion)
+		bool lintStale = false;                 // 確かめた後に、一緒に読むかもしれないほかのファイルの文が変わった (確かめ直す)
 		// 書き方の確かめの結果 (エラーがあれば。line は 1 から)
 		bool lintError = false;
 		int lintLine = 0;
@@ -222,6 +224,7 @@ private:
 	class SpectrumTiles {
 	public:
 		std::shared_ptr<const Spectrogram> source; // 作った元
+		double floor = 0, gamma = 1;               // 作ったときの濃淡 (toneFloor_・toneGamma_)
 		std::vector<Texture> level, flux;          // タイルごとの画像 (まだ作っていなければ無効)
 	};
 	static inline constexpr int TileColumns = 2048; // 画像 1 枚の列の数
@@ -259,6 +262,7 @@ private:
 	void SyncWithChart();   // 読み込んでいる譜面・曲が変わったら、開くファイル・波形を合わせる
 	void CheckDiskChange(); // ファイルが外で書き換えられたか (1 秒ごと)
 	void SetStatus(std::string text, bool error = false);
+	std::string KeyHint(EditorKey key, const char* sentence) const; // 文の後ろに足す、割り当てているキーの説明 " (sentence の {0} にキーの名前)"。割り当てが無ければ空
 	void UpdateFont();      // 設定の EditorFont・EditorFontSize を反映する
 	void UpdateSourceMap(); // 譜面を読み直したら、文と時刻の対応を作り直す
 	bool MapUsable(const Document& doc) const; // doc の行が、読み込んだ譜面と対応しているか
@@ -402,6 +406,7 @@ private:
 	DraftModel draft_;
 	void UpdateDraft();      // 読み込んでいる譜面のタブに未保存の変更があれば、その文を裏で読む (毎フレーム)
 	void JoinDraft();
+	void ResetDraft();       // 下書きを捨てる (読み直した回数は減らさない: ノーツエディターの写しが、前のものと同じに見えないように)
 	// 別の譜面に移った: 前の譜面で選んでいた・変えていた音符 (トランスフォーム) と、ノーツエディターの下書きを捨てる
 	void ForgetPreviousChart();
 	// 今の文を読み終えている (読み込んでいる譜面のタブに未保存の変更があり、その文を読めた)
@@ -529,7 +534,6 @@ private:
 	void DumpTransformTest();
 	std::vector<TestCanvasStep> testCanvas_;
 	size_t testCanvasAt_ = 0;
-	bool testCanvasParsed_ = false;
 	int testCanvasDelay_ = 0;
 	int testStopFrames_ = 0; // (再生を止めるまでのフレーム)
 	int testCanvasDump_ = 0; // (マウスを全部動かした後、書いた文を書き出すまでのフレーム)
@@ -778,11 +782,14 @@ private:
 	Spectrogram::Settings spectrum_; // スペクトログラムの作り方 (editor_layout.ini に保存)
 	Spectrogram::Settings spectrumInput_; // 欄で変えている途中の値 (決めたら spectrum_ に入れて作り直す)
 	double toneFloor_ = 0, toneGamma_ = 1; // スペクトログラムの濃淡 (暗いところを切る・濃淡。editor_layout.ini に保存)
-	double tilesFloor_ = 0, tilesGamma_ = 1; // 今の画像を作ったときの濃淡
 	Spectrogram::PeakSettings peakSettings_; // 立ち上がりの目印の見つけ方 (editor_layout.ini に保存。変えてもすぐ出し直す)
-	std::vector<double> peaks_;     // 見つけた目印 (peaksFor_・peaksSettings_ が変わったら見つけ直す)
-	std::shared_ptr<const Spectrogram> peaksFor_; // (目印を見つけた元。持っておき、作り直したものと見分ける)
-	Spectrogram::PeakSettings peaksSettings_;
+	class Peaks {                   // 見つけた目印 (of・settings が変わったら見つけ直す)
+	public:
+		std::vector<double> times;
+		std::shared_ptr<const Spectrogram> of; // (目印を見つけた元。持っておき、作り直したものと見分ける)
+		Spectrogram::PeakSettings settings;
+	};
+	Peaks peaks_;
 	ui::EditorWindowPlacement window_; // ウィンドウの位置と大きさ (editor_layout.ini に保存)
 	std::string loadRequest_;       // 読み込んでほしい譜面 (TakeLoadRequest)
 	bool loadTestDone_ = false;     // 動作確認用 (TMG_EDITOR_TEST_LOAD)
@@ -856,12 +863,9 @@ private:
 		double time = 0;     // 効く時刻 (譜面の時刻)
 		std::string text;    // 命令の行 (前後の空白を除いたもの)
 		unsigned int color = 0;
-		int line = 0;        // 行 (#INCLUDE を展開した行の、0 から)
 		std::string label;   // 行の番号 (取り込み先なら "ファイル:行")
 		BranchType branch = BranchType::Null; // 分岐の段の中なら、その分岐
 	};
-	std::vector<SnapNote> snapNotes_;
-	std::vector<SnapMarker> snapMarkers_;
 	class CommandListState { // ノーツエディターの命令の印にマウスを乗せると出す一覧 (マウスに付いて動かない。入りきらなければ、一覧の中へマウスを動かしてスクロールできる)
 	public:
 		std::vector<SnapMarker> items; // 並べる命令 (印から写したもの。空なら出していない)
@@ -872,17 +876,13 @@ private:
 		bool fresh = false;            // 出したばかり (スクロールを始めに戻す)
 	};
 	CommandListState commandList_;
-	// 命令の印 (snapMarkers_ の first から count 個。書き換える分岐のもの) の一覧を出す
+	// 命令の印 (snap_.markers の first から count 個。書き換える分岐のもの) の一覧を出す
 	void ShowCommandList(size_t first, size_t count, BranchType branch, float x, float above, float below);
 	void DrawCommandList();
-	std::vector<std::pair<double, double>> snapBpm_; // 今の分岐の BPM の変わるところ (曲の時刻, BPM)
-	std::vector<TempoEstimate::NoteAnchor> snapTempoNotes_; // 今の分岐の叩く音符 (ダミーを除く) の曲の時刻と拍の位置 (BPM 推定に渡す。時刻の順)
 	bool notesBpmFlow_ = false;     // ノーツエディターを BPM で流す (BPM が速いところほど音符の間を広く。editor_layout.ini に保存)
-	TimeWarp notesWarp_;            // その伸び縮み (snapBpm_ から作る)
 	const TimeWarp* axisWarp_ = nullptr;  // 今描いている時間軸の伸び縮み (ノーツエディターを描く間だけ)
 	double AxisNow() const;         // 今の時刻 (伸び縮みした時間軸の上の。追いかけに使う)
-	std::vector<ChartSourceMap::Measure> snapMeasures_;
-	int snapGeneration_ = -1;
+	void UpdateSnapshotTempo(); // 今の分岐の BPM と叩く音符を写す (写しを作り直したときと、今の分岐が変わったとき)
 	// 時間の範囲が重なった小節を並べる段 (分岐ごと。UpdateNotesSnapshot で作る)。
 	// 小節は文の順に、空いている一番上の段へ (長さ 0 の小節は段を増やさず一番上)。音符は、その小節の段。
 	// #LAYERSTART で重ねた範囲は、範囲ごとに 1 つの段にまとめる (元の流れの下に)。
@@ -891,10 +891,23 @@ private:
 	public:
 		int count = 1;                        // 段の数
 		std::vector<unsigned char> ofBarline; // 小節 (小節線の番号) の段
-		std::vector<unsigned char> ofNote;    // 音符 (snapNotes_ の番号) の段
+		std::vector<unsigned char> ofNote;    // 音符 (NotesSnapshot::notes の番号) の段
 		int LaneOf(int barline) const { return barline >= 0 && barline < (int)ofBarline.size() ? ofBarline[(size_t)barline] : 0; }
 	};
-	std::array<NoteLanes, 4> snapLanes_;      // (BranchType の値ごと)
+	class NotesSnapshot {
+	public:
+		std::vector<SnapNote> notes;
+		std::vector<SnapMarker> markers;
+		std::vector<ChartSourceMap::Measure> measures;
+		std::array<NoteLanes, 4> lanes;       // (BranchType の値ごと)
+		int generation = -1;                  // 写した譜面の版 (UpdateNotesSnapshot)
+		// 今の分岐のもの (UpdateSnapshotTempo)
+		BranchType branch = BranchType::Null; // 作ったときの、今の分岐
+		std::vector<std::pair<double, double>> bpm; // BPM の変わるところ (曲の時刻, BPM)
+		std::vector<TempoEstimate::NoteAnchor> tempoNotes; // 叩く音符 (ダミーを除く) の曲の時刻と拍の位置 (BPM 推定に渡す。時刻の順)
+		TimeWarp warp;                        // BPM で流すときの、時間軸の伸び縮み (bpm から作る)
+	};
+	NotesSnapshot snap_;
 	static inline constexpr int MaxNoteLanes = 8;
 	static inline constexpr int VisibleNoteLanes = 3; // 1 つの段に一度に出す、重なった小節の段の数 (多ければ Alt + ホイールで縦に送る)
 	std::array<float, 4> laneScroll_{};       // 重なった小節の段を縦に送った量 (段の数。BranchType の値ごと)
@@ -906,10 +919,13 @@ private:
 	const ChartSourceMap::Measure* MeasureForEdit(double chartTime) const;
 
 	// 連打・風船: 1 回目に置いた端 (2 回目に置いた位置との間が連打になる)
-	bool rollPending_ = false;
-	int rollBarline_ = 0;           // 小節 (小節線の番号)
-	int rollGrid_ = 1;              // その小節を何等分した
-	int rollPosition_ = 0;          //   何番目か
+	class RollStart {
+	public:
+		int barline = 0;            // 小節 (小節線の番号)
+		int grid = 1;               // その小節を何等分した
+		int position = 0;           //   何番目か
+	};
+	std::optional<RollStart> rollStart_;
 
 	// エクスプローラー・インスペクター
 	std::string explorerFile_;      // エクスプローラーのフォルダを決めたときの、開いているファイル
@@ -978,6 +994,7 @@ private:
 	std::map<std::string, std::vector<FolderEntry>> folders_;
 	bool inspectorFollowsTimeline_ = false; // インスペクターをタイムラインの小節に合わせる (false ならテキストのカーソル)
 	int inspectorCenter_ = -1;      // インスペクターの真ん中の行 (変わったら、その行が見えるように送る)
+	std::pair<std::string, int> inspectorShape_; // インスペクターの時刻が今の文と合っていたときの、ファイルと行の数
 
 	static inline constexpr double MinPxPerSec = 4;
 	static inline constexpr double MaxPxPerSec = 4000;

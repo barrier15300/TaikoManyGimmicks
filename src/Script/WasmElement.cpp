@@ -219,10 +219,24 @@ std::int32_t FontSize(Host& h, std::int32_t handle) {
 	return font != nullptr ? font->size : 0;
 }
 
+const ScriptShader* ShaderArg(Host& h, std::int32_t handle) {
+	const ScriptShader* shader = h.element.Shaders().At(handle);
+	if (shader == nullptr) { h.Fail(h.lang.Format("シェーダーの番号 {0} はありません (tmg_load_shader の戻り値を使ってください)", (int)handle)); }
+	return shader;
+}
 const ScriptVertexShader* VertexShaderArg(Host& h, std::int32_t handle) {
 	const ScriptVertexShader* shader = h.element.VertexShaders().At(handle);
 	if (shader == nullptr) { h.Fail(h.lang.Format("頂点シェーダーの番号 {0} はありません (tmg_load_vertex_shader の戻り値を使ってください)", (int)handle)); }
 	return shader;
+}
+// 読めたか (1・0)
+std::int32_t ShaderValid(Host& h, std::int32_t handle) {
+	const ScriptShader* shader = ShaderArg(h, handle);
+	return shader != nullptr && shader->shader.IsValid() ? 1 : 0;
+}
+std::int32_t VertexShaderValid(Host& h, std::int32_t handle) {
+	const ScriptVertexShader* shader = VertexShaderArg(h, handle);
+	return shader != nullptr && shader->shader.IsValid() ? 1 : 0;
 }
 const ScriptModel* ModelArg(Host& h, std::int32_t handle) {
 	const ScriptModel* model = h.element.Models().At(handle);
@@ -417,11 +431,6 @@ void Blend(Host& h, std::int32_t blend) {
 	if (!h.failed) { SkinDraw::SetBlend(mode.value_or(gfx::Blend::Normal)); }
 }
 
-const ScriptShader* ShaderArg(Host& h, std::int32_t handle) {
-	const ScriptShader* shader = h.element.Shaders().At(handle);
-	if (shader == nullptr) { h.Fail(h.lang.Format("シェーダーの番号 {0} はありません (tmg_load_shader の戻り値を使ってください)", (int)handle)); }
-	return shader;
-}
 
 // tmg_effect: kind color shader flags (i32) v[4] padding (f64) params[16] (f32)。v の意味は種類ごと (NaN は既定)
 // (params は 16 個のまま。シェーダーには 64 個まで渡せるが、残りは 0)
@@ -775,16 +784,15 @@ void Clickable(Host& h, double x1, double y1, double x2, double y2, std::int32_t
 
 // ---- 読む ----
 
-void NotesBegin(Host& h, double x1, double y1, double x2, double y2) { h.element.Notes() = WasmElement::NoteCursor{ 0, x1, y1, x2, y2 }; }
-
 // tmg_note: x y size end_x end_y (f64。連打でなければ end_x・end_y は NaN) type(i32。'1' など) name(i32。無ければ -1)
 constexpr std::uint32_t kNoteSize = 48;
-std::int32_t NotesNext(Host& h, std::uint32_t at, std::int32_t size) {
+// 範囲の中の音符を、from 番目から探して書く。続きを探す番号を返す (無ければ -1)。どこまで見たかは呼ぶ側が持つ (入れ子に使えるように)
+std::int32_t NotesFrom(Host& h, std::int32_t from, double x1, double y1, double x2, double y2, std::uint32_t at, std::int32_t size) {
 	std::uint8_t* out = h.Struct(at, size, kNoteSize, "tmg_note");
-	if (out == nullptr) { return 0; }
-	WasmElement::NoteCursor& cursor = h.element.Notes();
-	const std::optional<ScriptNote> note = SkinDraw::NextNote(h.Elements(), cursor.next, cursor.x1, cursor.y1, cursor.x2, cursor.y2);
-	if (!note) { return 0; }
+	if (out == nullptr || from < 0) { return -1; }
+	size_t next = (size_t)from;
+	const std::optional<ScriptNote> note = SkinDraw::NextNote(h.Elements(), next, x1, y1, x2, y2);
+	if (!note) { return -1; }
 	constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
 	Write(out, 0, note->x);
 	Write(out, 8, note->y);
@@ -793,7 +801,14 @@ std::int32_t NotesNext(Host& h, std::uint32_t at, std::int32_t size) {
 	Write(out, 32, note->endY.value_or(kNone));
 	Write(out, 40, (std::int32_t)(unsigned char)note->type);
 	Write(out, 44, (std::int32_t)note->name.value_or(-1));
-	return 1;
+	return (std::int32_t)next;
+}
+// 前の形 (どこまで見たかを本体が 1 つだけ持つ)。前のヘッダーで作った .wasm のために残す
+void NotesBegin(Host& h, double x1, double y1, double x2, double y2) { h.element.Notes() = WasmElement::NoteCursor{ 0, x1, y1, x2, y2 }; }
+std::int32_t NotesNext(Host& h, std::uint32_t at, std::int32_t size) {
+	WasmElement::NoteCursor& cursor = h.element.Notes();
+	cursor.next = NotesFrom(h, cursor.next, cursor.x1, cursor.y1, cursor.x2, cursor.y2, at, size);
+	return cursor.next >= 0 ? 1 : 0;
 }
 
 std::optional<ScriptBox> BoxAt(Host& h, std::int32_t index) {
@@ -992,6 +1007,7 @@ void Print(Host& h, std::uint32_t text, std::uint32_t size) {
 constexpr std::int32_t kWasiSuccess = 0;
 constexpr std::int32_t kWasiBadFile = 8;   // EBADF
 constexpr std::int32_t kWasiFault = 21;    // EFAULT
+constexpr std::int32_t kWasiNotSupported = 58; // ENOTSUP
 constexpr std::int32_t kWasiNoSeek = 70;   // ESPIPE
 
 bool IsStdout(std::int32_t fd) { return fd == 1 || fd == 2; }
@@ -1026,6 +1042,10 @@ std::int32_t WasiFdFdstatGet(Host& h, std::int32_t fd, std::uint32_t at) {
 	return kWasiSuccess;
 }
 std::int32_t WasiFdPrestatGet(Host&, std::int32_t, std::uint32_t) { return kWasiBadFile; } // (開けるフォルダは無い)
+std::int32_t WasiFdPrestatDirName(Host&, std::int32_t, std::uint32_t, std::uint32_t) { return kWasiBadFile; }
+// poll_oneoff(待つもの, 起きたことの置き場, 数, 起きた数の置き場): 眠る・待つ処理。要素は待てない (ゲームごと止まる) ので、できないと答える (すぐ続きへ進む)
+// (WASI SDK 35 の標準ライブラリは、printf・std::string などを使うだけで、これを求める)
+std::int32_t WasiPollOneoff(Host&, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { return kWasiNotSupported; }
 // clock_time_get(時計の種類, 細かさ, 置き場): 本体の時計 (ナノ秒)
 std::int32_t WasiClockTimeGet(Host& h, std::int32_t, std::int64_t, std::uint32_t at) {
 	std::uint8_t* out = h.element.Memory(at, 8);
@@ -1116,7 +1136,8 @@ bool DefineAll(wasmtime::Linker& l) {
 		Define<LoadSound>(l, t, "tmg_load_sound") && Define<SoundPlay>(l, t, "tmg_sound_play") && Define<SoundStop>(l, t, "tmg_sound_stop") &&
 		Define<SoundPlaying>(l, t, "tmg_sound_playing") && Define<SoundLength>(l, t, "tmg_sound_length") &&
 		Define<Begin3D>(l, t, "tmg_begin_3d") && Define<End3D>(l, t, "tmg_end_3d") &&
-		Define<NotesBegin>(l, t, "tmg_notes_begin") && Define<NotesNext>(l, t, "tmg_notes_next") &&
+		Define<NotesFrom>(l, t, "tmg_notes_from") && Define<NotesBegin>(l, t, "tmg_notes_begin") && Define<NotesNext>(l, t, "tmg_notes_next") &&
+		Define<ShaderValid>(l, t, "tmg_shader_valid") && Define<VertexShaderValid>(l, t, "tmg_vertex_shader_valid") &&
 		Define<Box>(l, t, "tmg_box") && Define<BoxText>(l, t, "tmg_box_text") &&
 		Define<ValueId>(l, t, "tmg_value") && Define<ValueKind>(l, t, "tmg_value_kind") &&
 		Define<ValueNumber>(l, t, "tmg_value_number") && Define<ValueString>(l, t, "tmg_value_string") &&
@@ -1127,6 +1148,7 @@ bool DefineAll(wasmtime::Linker& l) {
 		Define<HideCursor>(l, t, "tmg_hide_cursor") && Define<KeyIs>(l, t, "tmg_key") && Define<MouseIs>(l, t, "tmg_mouse") &&
 		Define<WasiFdWrite>(l, w, "fd_write") && Define<WasiFdRead>(l, w, "fd_read") && Define<WasiFdClose>(l, w, "fd_close") &&
 		Define<WasiFdSeek>(l, w, "fd_seek") && Define<WasiFdFdstatGet>(l, w, "fd_fdstat_get") && Define<WasiFdPrestatGet>(l, w, "fd_prestat_get") &&
+		Define<WasiFdPrestatDirName>(l, w, "fd_prestat_dir_name") && Define<WasiPollOneoff>(l, w, "poll_oneoff") &&
 		Define<WasiClockTimeGet>(l, w, "clock_time_get") && Define<WasiRandomGet>(l, w, "random_get") && Define<WasiProcExit>(l, w, "proc_exit") &&
 		Define<WasiSizesGet>(l, w, "args_sizes_get") && Define<WasiGet>(l, w, "args_get") &&
 		Define<WasiSizesGet>(l, w, "environ_sizes_get") && Define<WasiGet>(l, w, "environ_get") &&

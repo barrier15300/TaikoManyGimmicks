@@ -25,7 +25,7 @@ namespace tmg {
 //   - くっきりさせる (Settings::sharpen): 窓が長いので、音の頭も窓の長さだけ時間方向にぼやける (列の値は、本当の強さを
 //     窓どうしの重なりの重みで畳み込んだもの)。段ごとに、その重み (ハン窓の 2 乗どうしの重なり) で Richardson-Lucy 法の逆畳み込みを
 //     sharpen 回繰り返して、ぼやけを戻す (強さ (パワー) で行い、dB に戻す。目印・立ち上がりもこの値から)
-//   - 目印の見つけ方 (PeakSettings) は作った後に変えられる (FindPeaks。作り直さない)
+//   - 目印の見つけ方 (PeakSettings) は後から変えられる (FindPeaks。作り直さない)
 // 音の頭を目で探す目安で、拍や音符の位置を決めるものではない
 class Spectrogram {
 public:
@@ -67,7 +67,6 @@ public:
 	std::vector<std::uint8_t> level;  // [列 * Rows + 段] (段 0 が一番低い音)。0〜255 (dB)
 	std::vector<std::uint8_t> flux;   // [列 * Rows + 段] 立ち上がり (0〜255)
 	std::vector<float> strength;      // [列] 立ち上がりの強さ (0〜1)
-	std::vector<double> peaks;        // 立ち上がりの目印の時刻 (秒。早い順)
 	bool computedOnGpu = false;       // FFT を GPU で行った
 	double fftSeconds = 0;            // FFT (と段にまとめる) にかかった時間 (秒)
 

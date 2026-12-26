@@ -102,6 +102,8 @@ const std::vector<std::string>& DefaultFontPaths();
 const std::string& FixedFontPath();
 // 今のコンソール風のフォントのファイル (Font.cpp。gfx::SetConsoleFont で決めたもの。"パス|番号"。既定のフォントなら空)
 const std::string& ConsoleFontPath();
+// UI の文書 (RmlUi) の文字を作り直す (コンソール風のフォントを変えたとき。UiView.cpp)
+void ReloadUiFonts();
 // フォントの指定 (フォントの名前 (ファミリー名・フルネーム。どの言語の名前でも) か、フォントファイルのパス。前後の空白は無視) から、
 // 使うファイル ("パス|番号"。番号は .ttc の何番目か) を探す (Font.cpp。名前で探すときはフォントのフォルダを調べるので遅い)。
 // 見つからない・空なら空。コンソールのフォント (gfx::SetConsoleFont) と譜面エディターのフォント (EditorWindow.cpp) で使う

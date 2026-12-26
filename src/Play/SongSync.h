@@ -20,7 +20,7 @@ class ChartData;
 //    ウィンドウのドラッグで処理が止まっていた、などで鳴らし損ねると、曲が鳴らないまま演奏が終わっていた)
 //   譜面制作モードで途中の小節から再生するときも同じ (時計の位置から鳴る)。
 // ずれの補正: ずれるのは、処理が長く止まったとき・音の出力が詰まったときなど。毎ティックは調べず kCheckInterval ごとに調べる。
-//   鳴らし始めた直後・合わせた直後は再生位置が落ち着くまで調べない。
+//   鳴らし始めた直後・合わせた直後は再生位置が落ち着くまで調べない。音の装置が一瞬遅れただけで合わせないように、2 回続けてずれていたら合わせる。
 // 曲の終わり (Finished): 曲を鳴らし始めた後、曲の終わりまで鳴って止まったら (「曲が鳴っていない」だけでは決めない)。
 //   - 曲を鳴らせない (曲が無い・読めない・長さが分からない・鳴らそうとしても鳴らない) なら、譜面の時刻
 //     (最後のノーツ・小節線の後。ChartData::SilentEndTime) で終わる
@@ -29,8 +29,8 @@ class ChartData;
 //   - 曲が終わりの前に止まった (音声の出力が途切れたなど) ら、時計の位置から鳴らし直す
 class SongSync {
 public:
-	// 演奏を始める・譜面制作モードで再生し直すときに呼ぶ (曲はまだ鳴らしていないことにする)
-	void Reset();
+	// (演奏を始める・一時停止から続けるたびに、作り直す。まだ曲を鳴らしていない)
+	SongSync() { sinceCheck_.Start(); }
 	// 演奏中に毎ティック呼ぶ。threshold: 実時間で何秒ずれたら合わせるか (0 以下なら合わせない。ずれは測る)
 	void Update(ChartData& chart, double playSpeed, double threshold);
 	// 演奏が終わったか。silentEndTime: 曲を鳴らせないときに終わる譜面上の時刻
@@ -39,7 +39,6 @@ public:
 	// 曲を鳴らせるか (曲が読めていて、周波数と長さが分かる)
 	static bool Playable(const ChartData& chart);
 
-	bool Started() const { return started_; }
 	bool Measured() const { return measured_; }
 	double Drift() const { return drift_; }      // 最後に測ったずれ (実時間の秒。正なら曲が遅れている)
 	double LastCorrection() const { return lastCorrection_; } // 最後に合わせたときのずれ
@@ -62,6 +61,7 @@ private:
 	bool failed_ = false;    // 鳴らそうとしても鳴らなかった
 	bool settling_ = false;
 	bool measured_ = false;
+	bool suspected_ = false; // 前に調べたとき、しきい値より大きくずれていた
 	double playSpeed_ = 1;
 	double drift_ = 0;
 	double lastCorrection_ = 0;

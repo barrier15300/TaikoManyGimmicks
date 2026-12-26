@@ -98,7 +98,6 @@ constexpr KeyMap kOtherKeys[] = { // 英語配列など
 struct InputState {
 	std::array<SDL_Scancode, Key::Count> scancodeOf{}; // キーコード → スキャンコード (SDL_SCANCODE_UNKNOWN なら無し)
 	std::array<int, SDL_SCANCODE_COUNT> keyOf{};      // スキャンコード → キーコード
-	bool japanese = false;
 	bool mapped = false;
 	std::array<bool, SDL_SCANCODE_COUNT> tapped{}; // 前に KeyboardState を読んでから、ゲームのウィンドウで押したキー
 	int clicked = 0;          // 前に MouseButtons(true) を読んでから、ゲームのウィンドウで押したボタン
@@ -116,7 +115,7 @@ InputState& I() {
 void BuildKeyMap() {
 	InputState& in = I();
 	// 「P の右のキー」が @ なら日本語配列
-	in.japanese = SDL_GetKeyFromScancode(SDL_SCANCODE_LEFTBRACKET, SDL_KMOD_NONE, false) == (SDL_Keycode)'@';
+	const bool japanese = SDL_GetKeyFromScancode(SDL_SCANCODE_LEFTBRACKET, SDL_KMOD_NONE, false) == (SDL_Keycode)'@';
 	in.scancodeOf.fill(SDL_SCANCODE_UNKNOWN);
 	in.keyOf.fill(Key::None);
 	auto add = [&](const KeyMap& map) {
@@ -124,7 +123,7 @@ void BuildKeyMap() {
 		if (in.scancodeOf[(size_t)map.key] == SDL_SCANCODE_UNKNOWN) { in.scancodeOf[(size_t)map.key] = map.scancode; }
 	};
 	for (const auto& map : kCommonKeys) { add(map); }
-	if (in.japanese) { for (const auto& map : kJapaneseKeys) { add(map); } }
+	if (japanese) { for (const auto& map : kJapaneseKeys) { add(map); } }
 	else { for (const auto& map : kOtherKeys) { add(map); } }
 	in.mapped = true;
 }
@@ -321,7 +320,10 @@ void KeyboardState(std::array<char, Key::Count>& state) {
 	const InputState& in = Mapped();
 	const auto& test = TestInputState().keys;
 	for (int scancode = 0; scancode < count && scancode < (int)in.keyOf.size(); ++scancode) {
-		if ((pressed[scancode] || tapped[(size_t)scancode] || test[(size_t)scancode]) && in.keyOf[(size_t)scancode] != Key::None) { state[(size_t)in.keyOf[(size_t)scancode]] = 1; }
+		if (in.keyOf[(size_t)scancode] == Key::None) { continue; }
+		char& key = state[(size_t)in.keyOf[(size_t)scancode]];
+		if (tapped[(size_t)scancode]) { key = KeyTapped; }
+		else if ((pressed[scancode] || test[(size_t)scancode]) && key == 0) { key = 1; }
 	}
 }
 
@@ -478,25 +480,21 @@ void TextInput::SetText(const std::string& text) const {
 
 bool TextInput::IsComposing() const { return box_ && !box_->composition.empty(); }
 
-void TextInput::Draw(int x, int y, const Font* font, int height) const {
-	if (!box_) { return; }
-	const Color white = Rgb(255, 255, 255);
-	const std::string before = box_->text.substr(0, box_->cursor);
-	const std::string after = box_->text.substr(box_->cursor);
-	auto width = [font](const std::string& text) { return font != nullptr ? font->Width(text) : gfx::StringWidth(text); };
-	if (font != nullptr) { font->Draw((float)x, (float)y, before + box_->composition + after, white); }
-	else { gfx::DrawString((float)x, (float)y, before + box_->composition + after, white); }
+std::string TextInput::ShownText() const {
+	return box_ ? std::string(box_->text).insert(box_->cursor, box_->composition) : std::string();
+}
+
+void TextInput::DrawConsoleCaret(float x, float y) const {
 	if (!IsActive()) { return; }
-	const int cursorX = x + width(before + box_->composition);
-	const int line = (std::max)(1, height / 16); // (下線とカーソルの太さ)
-	if (!box_->composition.empty()) {
-		// 変換中の文字に下線
-		const int startX = x + width(before);
-		gfx::DrawBox(startX, y + height, cursorX, y + height + line, white);
-	}
+	const Color white = Rgb(255, 255, 255);
+	const int height = gfx::ConsoleLineHeight(), line = height / 16; // (下線とカーソルの太さ)
+	const std::string before = box_->text.substr(0, box_->cursor);
+	const int left = (int)x, top = (int)y;
+	const int start = left + gfx::ConsoleStringWidth(before), cursor = left + gfx::ConsoleStringWidth(before + box_->composition);
+	if (cursor > start) { gfx::DrawBox(start, top + height - line, cursor, top + height, white); } // 変換中の文字に下線
 	// カーソルは 0.5 秒ごとに点滅
-	if ((NowNs() / 500000000LL) % 2 == 0) { gfx::DrawBox(cursorX, y, cursorX + 2 * line, y + height, white); }
-	SetImeArea(x, y, height, cursorX - x); // (IME の候補の窓をカーソルの近くに出す)
+	if ((NowNs() / 500000000LL) % 2 == 0) { gfx::DrawBox(cursor, top, cursor + 2 * line, top + height, white); }
+	SetImeArea(x, y, height, cursor - left); // (IME の候補の窓をカーソルの近くに出す)
 }
 
 bool TextInput::AnyActive() { return !I().active.expired() || UiTextActive(); }

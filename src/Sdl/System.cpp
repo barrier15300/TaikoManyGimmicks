@@ -1,5 +1,6 @@
 ﻿// SDL3 のラッパー: 初期化・ウィンドウ・イベント・時刻・メッセージボックス
 #include "Sdl/System.h"
+#include "Sdl/Audio.h"
 #include "Sdl/Internal.h"
 
 #ifdef _WIN32
@@ -21,6 +22,7 @@
 #include <ctime>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <fstream>
 #include <iostream>
@@ -33,8 +35,34 @@
 namespace tmg::sdl {
 namespace {
 
+#ifdef _WIN32
+// 細かい時刻まで待てるタイマー (ふつうのタイマーは、15.6 ms の刻みで起きることがある)
+class FineTimer {
+public:
+	FineTimer() : handle_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)) {}
+	~FineTimer() { if (handle_ != nullptr) { CloseHandle(handle_); } }
+	FineTimer(const FineTimer&) = delete;
+	FineTimer& operator=(const FineTimer&) = delete;
+
+	// ns たつか、ウィンドウへの合図 (キー・マウスなど) が来るまで眠る
+	void WaitWithMessages(std::int64_t ns) const {
+		if (handle_ == nullptr) { return; }
+		LARGE_INTEGER due{};
+		due.QuadPart = -(std::max)(ns / 100, std::int64_t{ 1 }); // (100ns 単位。負なら今から)
+		if (!SetWaitableTimerEx(handle_, &due, 0, nullptr, nullptr, nullptr, 0)) { return; }
+		MsgWaitForMultipleObjectsEx(1, &handle_, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+	}
+
+private:
+	HANDLE handle_ = nullptr;
+};
+#endif
+
 struct SystemState {
 	bool initialized = false;
+#ifdef _WIN32
+	FineTimer waitTimer; // WaitForEvents
+#endif
 	std::thread::id mainThread; // Initialize を呼んだスレッド (画面に描けるスレッド)
 	bool quitRequested = false; // ウィンドウを閉じる操作があった (ClearQuitRequest まで覚えている)
 	// ウィンドウをつかんで動かしている間 (Windows のモーダルループ) に 1 フレーム進める処理 (sys::SetModalFrame)
@@ -303,7 +331,9 @@ bool OpenAudio(const std::string& driver, int bufferFrames) {
 	}
 	const char* name = SDL_GetCurrentAudioDriver();
 	const char* hint = SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
-	Log(std::string("audio driver: ") + (name != nullptr ? name : "?") + " (buffer " + (hint != nullptr ? hint : "?") + " frames)");
+	// 頼んだ大きさは約束ではない (WASAPI では、装置の決めた 10 ms ごとになることがある) ので、本当の値も出す
+	const audio::OutputFormat output = audio::CurrentOutput();
+	Log(std::format("audio driver: {} (buffer: {} frames requested; device: {} Hz, {} frames = {:.1f} ms)", name != nullptr ? name : "?", hint != nullptr ? hint : "?", output.rate, output.frames, output.Milliseconds()));
 	return true;
 }
 
@@ -435,6 +465,19 @@ bool PumpEvents(bool mainLoop) {
 	// (終わる操作は覚えておく: ゲームの中のダイアログがイベントを処理している間に閉じられても、メインループが気づけるように)
 	if (!keepRunning) { sys.quitRequested = true; }
 	return !sys.quitRequested;
+}
+
+void WaitForEvents(std::int64_t untilNs) {
+	const std::int64_t left = untilNs - NowNs();
+	if (left <= 0) { return; }
+#ifdef _WIN32
+	Sys().waitTimer.WaitWithMessages(left);
+#else
+	// (SDL が待てるのはミリ秒きざみ。端数は眠るだけ)
+	constexpr std::int64_t kMs = 1'000'000;
+	if (left >= kMs) { SDL_WaitEventTimeout(nullptr, (Sint32)(std::min<std::int64_t>)(left / kMs, 1000)); }
+	else { SDL_DelayNS((Uint64)left); }
+#endif
 }
 
 void SetModalFrame(std::function<void()> frame) { Sys().modalFrame = std::move(frame); }

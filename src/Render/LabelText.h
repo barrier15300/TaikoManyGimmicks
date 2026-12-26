@@ -8,9 +8,9 @@ class LabelText {
 public:
 	LabelText() = delete;
 
-	// コンソール風の等幅のフォント (gfx::DrawConsoleString)
+	// コンソール風の等幅のフォント (gfx::DrawConsoleString。1 行の高さは gfx::ConsoleLineHeight)
 	static void Console(float x, float y, unsigned int textColor, unsigned int backColor, int backAlpha, const std::string& text);
-	// 既定のフォント
+	// 既定のフォント (高さ 16 px)
 	static void Draw(float x, float y, unsigned int textColor, unsigned int backColor, int backAlpha, const std::string& text);
 };
 

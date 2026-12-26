@@ -1,11 +1,26 @@
 #include "Script/ScriptResources.h"
 #include "Render/TextureSheet.h"
 #include "Script/ShaderCompiler.h"
+#include "Util/Encoding.h"
 
 namespace tmg {
 
+namespace {
+
+// 前に読んだもの previous の key が、今のファイル (印 stamp) と同じなら取り出す (無ければ nullptr)
+template<class T>
+std::unique_ptr<T> TakeUnchanged(std::map<std::string, std::unique_ptr<T>>& previous, const std::string& key, const std::optional<FileIo::Stamp>& stamp) {
+	const auto it = previous.find(key);
+	return it != previous.end() && it->second != nullptr && stamp && it->second->stamp == stamp ? std::move(it->second) : nullptr;
+}
+
+} // namespace
+
 const ScriptImage& ScriptResources::Image(const std::string& path, int dx, int dy, std::optional<double> width, std::optional<double> height, bool& loaded) {
-	std::unique_ptr<ScriptImage>& image = images_[std::format("file|{}|{}|{}|{}|{}", path, dx, dy, width.value_or(-1), height.value_or(-1))];
+	const std::string key = std::format("file|{}|{}|{}|{}|{}", path, dx, dy, width.value_or(-1), height.value_or(-1));
+	std::unique_ptr<ScriptImage>& image = images_[key];
+	const auto stamp = image == nullptr ? FileIo::StampOf(Encoding::ToPath(path)) : std::nullopt;
+	if (image == nullptr && previous_ != nullptr) { image = TakeUnchanged(previous_->images_, key, stamp); }
 	if (image == nullptr) {
 		image = std::make_unique<ScriptImage>();
 		TextureSheet sheet = TextureSheet::Load(path, dx, dy);
@@ -13,7 +28,7 @@ const ScriptImage& ScriptResources::Image(const std::string& path, int dx, int d
 			image->width = width.value_or((double)sheet.width / dx);
 			image->height = height.value_or((double)sheet.height / dy);
 			image->frames = std::move(sheet.frames);
-			image->atlas = std::move(sheet.atlas);
+			image->stamp = stamp;
 		}
 	}
 	loaded = !image->frames.empty();
@@ -90,7 +105,16 @@ const ScriptModel& ScriptResources::Model(const std::string& path) {
 }
 
 const ScriptSound& ScriptResources::Sound(const std::string& path, int voices, int volume255) {
-	std::unique_ptr<ScriptSound>& sound = sounds_[std::format("{}|{}", path, voices)];
+	const std::string key = std::format("{}|{}", path, voices);
+	std::unique_ptr<ScriptSound>& sound = sounds_[key];
+	const auto stamp = sound == nullptr ? FileIo::StampOf(Encoding::ToPath(path)) : std::nullopt;
+	if (sound == nullptr && previous_ != nullptr) {
+		sound = TakeUnchanged(previous_->sounds_, key, stamp);
+		if (sound != nullptr) {
+			sound->sound.Stop();
+			sound->sound.SetVolume255(volume255);
+		}
+	}
 	if (sound == nullptr) {
 		sound = std::make_unique<ScriptSound>();
 		sound->path = path;
@@ -101,6 +125,7 @@ const ScriptSound& ScriptResources::Sound(const std::string& path, int voices, i
 			const int rate = sound->sound.Frequency();
 			sound->seconds = rate > 0 ? (double)sound->sound.TotalSamples() / rate : 0;
 			sound->loaded = true;
+			sound->stamp = stamp; // (音の出力が無い間に読んだものは、引き継がない: 出力ができたら鳴らせるように)
 		}
 		else if (!audio::Available()) {
 			// 音の出力を開けない (録画の音声には使えるので、読めるかと長さは、変換して調べる)

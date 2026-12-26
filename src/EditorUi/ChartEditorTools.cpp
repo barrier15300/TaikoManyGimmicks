@@ -75,7 +75,11 @@ std::vector<ArgumentSpec> ArgumentsOf(std::string_view name, size_t count, std::
 		return args;
 	}
 	if (name == "#GRADATION") {
-		if (first == "Set") { return { A{ TrKey("操作"), { "Set", "Start", "End" } }, A{ TrKey("進み方"), easeModes }, A{ TrKey("曲線"), easeCurves }, A{ TrKey("始める秒数"), {} }, A{ TrKey("掛ける秒数"), {} } }; }
+		if (first == "Set") {
+			std::vector<A> args{ A{ TrKey("操作"), { "Set", "Start", "End" } }, A{ TrKey("進み方"), easeModes }, A{ TrKey("曲線"), easeCurves }, A{ TrKey("始める秒数"), {} }, A{ TrKey("掛ける秒数"), {} } };
+			if (count > args.size()) { args.push_back(A{ TrKey("キーの時刻"), {} }); } // (書いてあるときだけ)
+			return args;
+		}
 		return { A{ TrKey("操作"), { "Set", "Start", "End" } } };
 	}
 	if (name == "#NOTESPAWN") {
@@ -149,12 +153,10 @@ public:
 	std::string after;  // 値の後ろ (")" とコメント)
 
 	bool Parse(const std::string& line) {
-		size_t p = 0;
-		while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) { ++p; }
-		if (p >= line.size() || line[p] != '#') { return false; }
-		size_t q = p + 1;
-		while (q < line.size() && (std::isalnum((unsigned char)line[q]) != 0 || line[q] == '_')) { ++q; }
-		name = line.substr(p, q - p);
+		const std::string_view found = NoteEditing::CommandNameOf(line);
+		if (found.empty()) { return false; }
+		name = found;
+		const size_t q = (size_t)(found.data() - line.data()) + found.size();
 		const size_t comment = (std::min)(line.find("//", q), line.size());
 		size_t v = q;
 		while (v < comment && (line[v] == ' ' || line[v] == '\t')) { ++v; }
@@ -396,10 +398,10 @@ void ChartEditor::EntryMenuItems(const std::string& path, const std::string& par
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("コピー"), "copyEntry"), keys_->Name(EditorKey::Copy))) { explorerClip_ = ExplorerClip{ path, false }; }
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("貼り付け"), "pasteEntry"), keys_->Name(EditorKey::Paste), false, !explorerClip_.path.empty())) { explorerAction_ = ExplorerAction{ ExplorerAction::Kind::Paste, {}, pasteFolder }; }
 	ui_->Separator();
-	if (ui_->MenuItem(EditorUi::Label(lang.Tr("名前を変える..."), "renameEntry"), "F2")) {
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("名前を変える..."), "renameEntry"), keys_->Name(EditorKey::ExplorerRename))) {
 		rename_ = RenameState{ path, Encoding::FromPath(Encoding::ToPath(path).filename()), {}, true };
 	}
-	if (ui_->MenuItem(EditorUi::Label(lang.Tr("ごみ箱へ移す..."), "trashEntry"), "Delete")) {
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("ごみ箱へ移す..."), "trashEntry"), keys_->Name(EditorKey::ExplorerTrash))) {
 		trashRequest_ = path;
 		trashOpenRequested_ = true;
 	}
@@ -983,7 +985,7 @@ bool ChartEditor::InspectorSetValue(Document& doc, int line, const std::string& 
 	CommandLine command;
 	if (line < 0 || line >= doc.text->GetTotalLines() || !command.Parse(doc.text->GetLineText(line))) { return false; }
 	ReplaceLine(doc, line, command.before + value + command.after);
-	SetStatus(ctx_.lang.Format("{0} 行目を書き換えました (Ctrl+S で保存)", line + 1));
+	SetStatus(ctx_.lang.Format("{0} 行目を書き換えました", line + 1) + KeyHint(EditorKey::Save, TrKey("{0} で保存")));
 	return true;
 }
 
@@ -1005,14 +1007,26 @@ void ChartEditor::DrawInspectorPanel() {
 	ui_->SameLineIfFits(EditorDraw::CheckWidth(*ui_, lang.Tr("今の小節")), 6);
 	if (ui_->RadioButton(EditorUi::Label(lang.Tr("今の小節"), "byBarline"), inspectorFollowsTimeline_)) { inspectorFollowsTimeline_ = true; }
 
+	// 小節と秒を引く譜面: 未保存の変更があれば、その文を裏で読んだもの (ノーツエディターと同じ)。
+	// 今の文をまだ読み終えていなくても、行の数が、読めた文と同じなら、その文の時刻を出しておく (1 文字打つたびに消えないように)
+	const bool dirty = ChartDirty();
+	const ChartSourceMap& map = NotesMap();
+	const ChartLines& source = NotesSource();
+	const std::pair<std::string, int> shape{ doc->path, doc->text->GetTotalLines() };
+	if (MapUsable(*doc) || DraftCurrent()) { inspectorShape_ = shape; }
+	const bool usable = isChart && (dirty ? map.Valid() && inspectorShape_ == shape : MapUsable(*doc));
+
 	// 真ん中の行
 	int center = doc->text->GetCursorPosition().line;
-	if (inspectorFollowsTimeline_ && isChart) {
+	if (inspectorFollowsTimeline_ && usable) {
 		// (今の小節の行が、このファイルの行なら)
-		if (const ChartSourceMap::Measure* m = map_.MeasureOfBarline(cd.BarlineIndex); m != nullptr && MapUsable(*doc) && mapSource_.FileIndex(doc->path) == mapSource_.files[(size_t)m->firstLine]) { center = mapSource_.FileLineOf(m->firstLine); }
+		if (const ChartSourceMap::Measure* m = map.MeasureOfBarline(cd.BarlineIndex); m != nullptr && source.FileIndex(doc->path) == source.files[(size_t)m->firstLine]) { center = source.FileLineOf(m->firstLine); }
 	}
-	const bool usable = isChart && MapUsable(*doc);
-	if (!usable) {
+	if (isChart && dirty) { // (未保存の間はいつも 1 行出す: 読み直すたびに表が上下に動かないように)
+		if (usable) { ui_->TextDisabled(lang.Tr("時刻は、保存していない今の文のものです")); }
+		else { EditorDraw::Note(*ui_, lang.Tr("時刻は、今の文を読めると出ます"), Rgba(255, 178, 102)); }
+	}
+	else if (!usable) {
 		EditorDraw::Note(*ui_, isChart ? lang.Tr("時刻は、保存して読み直した後に出ます") : lang.Tr("時刻は、読み込んでいる譜面のファイルだけに出ます"), Rgba(255, 178, 102));
 	}
 
@@ -1022,6 +1036,7 @@ void ChartEditor::DrawInspectorPanel() {
 	std::vector<std::string> window;
 	for (int i = first; i <= last; ++i) { window.push_back(doc->text->GetLineText(i)); }
 	auto lineAt = [&](int i) -> const std::string& { return window[(size_t)(i - first)]; };
+	const auto textAt = [doc](int i) -> const std::string& { return doc->text->GetLineText(i); };
 	const bool centerChanged = center != inspectorCenter_;
 	inspectorCenter_ = center;
 	int nearest = -1; // 真ん中の行の近くの命令の行
@@ -1048,7 +1063,7 @@ void ChartEditor::DrawInspectorPanel() {
 			if (!command.Parse(lineAt(i))) { continue; }
 			int barline = 0;
 			double time = 0;
-			const bool known = usable && map_.PositionOfLine(mapSource_.lines, mapSource_.IndexOf(doc->path, i), barline, time);
+			const bool known = usable && map.PositionOfLine(source.lines, source.IndexOf(doc->path, i), barline, time);
 			const int key = known ? barline : -1;
 			const bool groupStart = key != groupBarline;
 			if (groupStart) {
@@ -1066,7 +1081,8 @@ void ChartEditor::DrawInspectorPanel() {
 			// 左: 小節 (まとまりの初めだけ。クリックでその小節へ移る)
 			ui_->TableNextColumn();
 			if (groupStart) {
-				if (known) {
+				if (known && dirty) { ui_->Text(lang.Format("小節 {0}", barline)); } // (ゲームが映しているのは、保存した文の譜面)
+				else if (known) {
 					if (ui_->Selectable(lang.Format("小節 {0}", barline), false)) { barMoveRequest_ = barline; }
 					ui_->ItemTooltip(lang.Tr("クリックでその小節へ移る (譜面制作モード)"));
 				}
@@ -1094,6 +1110,13 @@ void ChartEditor::DrawInspectorPanel() {
 				ui_->EndPopup();
 			}
 			ui_->ItemTooltip(lang.Tr("クリックでその行へ (右クリックでメニュー)"));
+			// 行をまたぐ命令は、読むだけ (続きの行の値も出す)。この行だけを書き換えると、続きが音符の行になってしまう
+			if (const int end = ChartSourceMap::CommandEndLine(doc->text->GetTotalLines(), i, textAt); end > i) {
+				for (int next = i + 1; next <= end; ++next) { ui_->TextColored(commandColor, Text::Trim(textAt(next))); }
+				ui_->TextDisabled(lang.Tr("行をまたぐ命令は、テキストで書き換えてください"));
+				ui_->PopID();
+				continue;
+			}
 			// 引数を取らない命令は、値の欄を出さない
 			if (TakesNoArgument(command.name) && Text::Trim(command.value).empty()) {
 				ui_->PopID();

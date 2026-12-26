@@ -1,14 +1,14 @@
 ﻿#include "App/SkinLoading.h"
 #include "App/GameContext.h"
 #include "Chart/ChartInfo.h"
-#include "Chart/ChartSource.h"
 #include "Core/Dialog.h"
 #include "Sdl/System.h"
 #include "Util/Encoding.h"
 
 namespace tmg {
 
-void SkinLoading::Load(GameContext& ctx, const std::string& folder, bool keepScreenSize) {
+void SkinLoading::Load(GameContext& ctx, const std::string& folder, bool keepScreenSize, bool rereadAll) {
+	const double start = Clock::NowSec();
 	gfx::Clear();
 	gfx::DrawString(0, 16, ctx.lang.Tr("スキン読み込み中..."), Rgb(255, 255, 255));
 	gfx::Present();
@@ -27,9 +27,10 @@ void SkinLoading::Load(GameContext& ctx, const std::string& folder, bool keepScr
 		}
 	}
 	skin.LoadSounds(config.SeVolume255());
-	ctx.elements.Load();
+	ctx.elements.Load(false, rereadAll);
 	skin.ApplySePlaySpeed(config.SePlaySpeed());
 	ctx.field.Initialize(skin, config);
+	sys::Log(std::format("skin: read in {:.0f} ms", (Clock::NowSec() - start) * 1000));
 	if (!screenProblem.empty()) { Dialog::Show(screenProblem, "Skin", Dialog::Icon::Warning); }
 }
 
@@ -42,10 +43,7 @@ std::string SkinLoading::OfChart(const GameContext& ctx, const std::string& char
 	const std::filesystem::path path = Encoding::ToPath(chartPath);
 	const std::optional<ChartFormat> format = ChartFormatOf(path);
 	if (!format) { return {}; }
-	// (ヘッダーだけ要るので、#INCLUDE で取り込むファイルは読まない)
-	const auto source = ChartSource::Load(chartPath, *format, ChartSource::Includes::Skip);
-	if (!source) { return {}; }
-	const auto info = ChartInfoReader().Read(*source);
+	const auto info = ChartInfoReader().ReadFile(chartPath, *format);
 	if (!info || info->skin.empty()) { return {}; }
 	const std::string& name = info->skin;
 	std::error_code error;

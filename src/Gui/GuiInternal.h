@@ -233,7 +233,6 @@ public:
 class TextEdit {
 public:
 	Id id = 0;
-	Window* window = nullptr;
 	Rml::ObserverPtr<Rml::Element> input; // <input> か <textarea>
 	std::string initial;  // 入ったときの文 (Esc で戻す)
 	std::string value;    // 今の文
@@ -259,10 +258,9 @@ public:
 	};
 	std::vector<Tab> tabs;
 	Id selected = 0, wanted = 0; // wanted: 次のフレームで選ぶもの
-	float scroll = 0, scrollMax = 0;
-	int frame = -1, flags = 0;
+	float scroll = 0;
+	int flags = 0;
 	Rect bar;
-	Window* window = nullptr;
 	bool reveal = false; // 選んだタブが見えるように送る
 };
 
@@ -334,7 +332,6 @@ public:
 	Id source = 0;
 	std::string type, data;
 	bool active = false;
-	Id over = 0, overNext = 0; // 今、上にある受け取り先
 };
 
 constexpr int kPopupOrder = 1'000'000; // 重なりの順: ポップアップ・説明は、いつも手前

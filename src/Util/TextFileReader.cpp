@@ -1,5 +1,6 @@
 ﻿#include "Util/TextFileReader.h"
 #include "Util/Encoding.h"
+#include "Util/FileIo.h"
 
 namespace tmg {
 
@@ -18,15 +19,10 @@ TextFileReader& TextFileReader::operator=(TextFileReader&& other) noexcept {
 }
 
 bool TextFileReader::Read(const std::string& path, std::optional<TextEncoding> parent) {
-	std::ifstream fs(Encoding::ToPath(path), std::ios::in | std::ios::binary | std::ios::ate);
-	if (!fs.is_open()) { return false; }
-	const std::streamoff size = fs.tellg();
-	if (size < 0) { return false; }
-	fs.seekg(0, std::ios::beg);
-	std::string bytes((size_t)size, '\0');
-	if (size > 0 && !fs.read(bytes.data(), size)) { return false; }
-	detected_ = Encoding::Detect(bytes, parent);
-	Assign(Encoding::Decode(bytes, detected_.encoding));
+	const std::optional<std::string> bytes = FileIo::ReadFileBytes(Encoding::ToPath(path));
+	if (!bytes) { return false; }
+	detected_ = Encoding::Detect(*bytes, parent);
+	Assign(Encoding::Decode(*bytes, detected_.encoding));
 	return true;
 }
 

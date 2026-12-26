@@ -61,6 +61,9 @@ private:
 #endif
 };
 
+// 絵にしない文字か (複数行の欄では、改行の文字も行の終わりに付いてくる)
+bool Invisible(char32_t c) { return c == U'\n' || c == U'\r'; }
+
 } // namespace
 
 RmlFontEngine::RmlFontEngine() = default;
@@ -131,7 +134,10 @@ int RmlFontEngine::GetStringWidth(Rml::FontFaceHandle handle, Rml::StringView te
 	if (!face->font) { return 0; }
 	const std::string_view view(text.begin(), text.size());
 	float width = 0;
-	for (std::size_t i = 0; i < view.size();) { width += GetGlyph(*face->font, NextCodePoint(view, i)).advance + shaping.letter_spacing; }
+	for (std::size_t i = 0; i < view.size();) {
+		const auto c = NextCodePoint(view, i);
+		if (!Invisible(c)) { width += GetGlyph(*face->font, c).advance + shaping.letter_spacing; }
+	}
 	return (int)std::lround(width);
 }
 
@@ -143,7 +149,9 @@ int RmlFontEngine::GenerateString(Rml::RenderManager& renderManager, Rml::FontFa
 	const float baseline = std::round(position.y);
 	float pen = position.x;
 	for (std::size_t i = 0; i < view.size();) {
-		const Glyph& glyph = GetGlyph(*face->font, NextCodePoint(view, i));
+		const auto c = NextCodePoint(view, i);
+		if (Invisible(c)) { continue; }
+		const Glyph& glyph = GetGlyph(*face->font, c);
 		const GlyphImage& image = glyph.fill;
 		if (image.page >= 0) {
 			for (int page = (int)pageTextures_.size(); page <= image.page; ++page) {

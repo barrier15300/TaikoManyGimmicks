@@ -5,6 +5,8 @@
 
 namespace tmg {
 
+class ChartContent;
+
 // 譜面エディター: 譜面の文 (ファイルの行) と、読み込んだ譜面 (ChartData) の小節・時刻の対応
 //
 // 譜面を読むとき、小節線 (BarlineData) にその小節の 1 文字目の行 (SourceLine) を覚えておく (Chart/TjaChartParser・TmgChartParser)。
@@ -45,8 +47,7 @@ public:
 	};
 
 	// 小節線 (読み込んだ譜面) と、読み込んだときの文 (#INCLUDE を展開した行の並び) から作る。
-	// sourceFiles: 小節線の SourceFile の番号のファイル (ChartData::SourceFiles。0 は譜面のファイル)
-	void Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& sourceFiles, const ChartLines& source);
+	void Build(const ChartContent& chart, const ChartLines& source);
 	void Clear() { measures_.clear(); byLine_.clear(); layerLines_.clear(); blockLines_.clear(); }
 	bool Valid() const { return !measures_.empty(); }
 	const std::vector<Measure>& Measures() const { return measures_; }
@@ -78,6 +79,8 @@ public:
 	// 続きの行は命令の一部で、音符の行ではない (読み込みと同じ決まり。ChartSyntax::CommandEndLine)。
 	// 小節の行を前から見ていくときに、命令の行でここまで飛ばす
 	static int CommandEndLine(const std::vector<std::string>& lines, int line);
+	// (行の並びを持たない所から: count は行の数、lineAt(i) は i 行目の文。返す文は、呼んだ後も残っているもの)
+	static int CommandEndLine(int count, int line, const std::function<const std::string&(int)>& lineAt);
 	// 小節 measure の音符の文字の位置 (前から順に。lines は Build と同じ文)
 	static std::vector<Slot> SlotsOf(const std::vector<std::string>& lines, const Measure& measure);
 

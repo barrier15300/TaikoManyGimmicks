@@ -272,7 +272,11 @@ FormulaScope::FormulaScope(const Localization& lang) : impl_(std::make_shared<Im
 FormulaScope::~FormulaScope() = default;
 
 bool FormulaScope::HasDefinitions() const {
-	return !impl_->variables.empty() || !impl_->functions.empty() || !impl_->live.empty();
+	return HasNames() || !impl_->live.empty();
+}
+
+bool FormulaScope::HasNames() const {
+	return !impl_->variables.empty() || !impl_->functions.empty();
 }
 
 void FormulaScope::DefineLiveValue(const std::string& name) {

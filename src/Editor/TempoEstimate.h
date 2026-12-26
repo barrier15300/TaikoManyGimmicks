@@ -129,7 +129,6 @@ public:
 		double time = 0;       // 曲の時刻 (秒。窓の真ん中)
 		double bpm = 0;
 		float confidence = 0;  // 確からしさ (0〜1)
-		float rhythm = 1;      // 選んだ候補の説明のつき方
 		std::array<float, NoteValueCount> shares{}; // 選んだ候補での、音符の長さの割合 (聞き分けた結果)
 		double runnerUp = 0;   // 2 番目に点の高い候補の BPM (選んだものと RunnerUpGap 以上違うもの。詰めていない。無ければ 0)
 		double sharp = 0;      // 逆畳み込みで、窓で均す前に戻した BPM (平らな区間は、区間の見当の中央値)

@@ -1,10 +1,6 @@
 #pragma once
 #include "Platform.h"
 
-#if TMG_EDITOR
-
-#include "Gui/TextEditor.h"
-
 namespace tmg {
 
 // 譜面エディターのキーの割り当てで決める操作
@@ -26,6 +22,14 @@ enum class EditorKey {
 	ExplorerRename, ExplorerTrash,
 	Count
 };
+
+} // namespace tmg
+
+#if TMG_EDITOR
+
+#include "Gui/TextEditor.h"
+
+namespace tmg {
 
 // 割り当ての組 (同じ組か、全体のものとだけ、ぶつかりを確かめる)
 enum class EditorKeyGroup { Global, Text, Transform, Notes, Explorer, Count };

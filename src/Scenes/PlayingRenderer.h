@@ -30,7 +30,7 @@ public:
 	void ResetInspector() { inspector_.Reset(ctx_.mouse); }
 	// ノーツの中身の一覧 (デバッグ表示) が開いていて、ホイールをそのスクロールに使っているか
 	bool InspectorUsesWheel() const {
-		return ctx_.config.DebugScreen && ctx_.session.chart.TMGChartFlag && inspector_.IsOpen();
+		return ctx_.config.DebugScreen && ctx_.session.chart.IsTmg() && inspector_.IsOpen();
 	}
 
 private:

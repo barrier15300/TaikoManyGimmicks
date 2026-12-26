@@ -11,11 +11,13 @@
 #include "Chart/ChartSource.h"
 #include "EditorUi/ChartEditorUi.h"
 #include "Editor/CommandLerp.h"
+#include "Editor/LineFlows.h"
 #include "Editor/NoteLocator.h"
 #include "Chart/ChartSyntax.h"
 #include "Util/Formula.h"
 #include "Util/NumberParse.h"
 #include "Util/Text.h"
+#include "Util/WorkerThread.h"
 
 #if TMG_EDITOR
 
@@ -340,6 +342,9 @@ void ChartEditor::ResolveTransformSelection() {
 			cd.ForEachNoteList([&](const auto& notes) {
 				first = locator.NoteOf(notes, grad.first.barline, grad.first.slot);
 				last = locator.NoteOf(notes, grad.last.barline, grad.last.slot);
+				if (first < 0) { return; }
+				grad.firstTime = notes[(size_t)first].AbsTime;
+				grad.bpm = notes[(size_t)first].BPM;
 			});
 			grad.firstNote = first;
 			grad.lastNote = last;
@@ -527,7 +532,7 @@ void ChartEditor::ReadTransformGradation(const TransformEntry& first) {
 	TransformState& t = transform_;
 	const ChartData& cd = TransformBase();
 	const std::vector<TMGNoteData>& notes = cd.TMGNoteDatas;
-	if (!cd.TMGChartFlag || first.note < 0 || first.note >= (int)notes.size()) { return; }
+	if (!cd.IsTmg() || first.note < 0 || first.note >= (int)notes.size()) { return; }
 	const GradationRead read = GradationRead::Of(cd, (size_t)first.note, first.loaded, ctx_.config.AddSCROLL);
 	if (!read.ok) { return; }
 	GradationEdit grad;
@@ -1053,7 +1058,7 @@ bool ChartEditor::TransformHasChanges() const { return transform_.HasChanges(); 
 TransformWriter ChartEditor::TransformFormat(double noteBpm) const {
 	const TransformSettings& s = transform_.settings;
 	TransformWriter writer;
-	writer.tmg = ctx_.session.chart.TMGChartFlag;
+	writer.tmg = ctx_.session.chart.IsTmg();
 	writer.polar = s.polar;
 	writer.polarDiv = s.polarDiv;
 	writer.imagDown = ctx_.session.chart.Environment == GameEnvironment::TJAPlayer;
@@ -1104,27 +1109,55 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 		if (note < 0 || !locator.SlotOf(notes, (size_t)note, key.barline, key.slot) || !locator.Position(key.barline, key.slot, slot)) { return std::nullopt; }
 		return slot;
 	};
-	// 2 つの文字の間の文が変えるまとまり (そこから後ろは、文に書いてある値になる)
-	auto setBetween = [&](const ChartSourceMap::Slot& a, const ChartSourceMap::Slot& b) {
+	// 2 つの文字の間の文が決め直すまとまり (そこから後ろは、文に書いてある値になる): 続いてくる流れ (重ねる範囲・分岐の段) の中の、
+	// 同じ名前の命令・#RESETCOMMAND と、そのまとまりを動かす #GRADATION (moving(): 間にある #GRADATION で変わるまとまり)
+	const LineFlows flows(mapSource_.lines);
+	class Between {
+	public:
 		NoteTransform::GroupMask set{};
-		for (const std::string_view name : NoteEditing::CommandsBetween(mapSource_.lines, a, b)) {
-			for (int g = 0; g < NoteTransform::GroupCount; ++g) {
-				if (NoteEditing::IsBoundary(name) || name.starts_with(NoteTransform::CommandOf((Group)g))) { set[(size_t)g] = true; }
-			}
-		}
-		return set;
+		// #NOTESPAWN の出る・消えるを決め直すか (片方だけなら、もう片方は前の値が続くので、set には入れない)
+		bool spawn = false, vanish = false;
+
+		bool operator[](Group group) const { return set[(size_t)group]; }
+		bool HalfSpawn() const { return !(*this)[Group::Spawn] && spawn != vanish; }
 	};
-	// 2 つの文字の間に、そのまとまりの命令 (と #RESETCOMMAND) が書いてあるまとまり。元の値に戻す命令を書くかどうかに使う
-	// (setBetween は、効き目が読めなくなる命令 (#GRADATION・#BRANCHSTART など) も「変える」とみなすので、それで決めると、
-	//  間に #GRADATION があるだけで戻す命令が書かれず、変えた値が後ろの音符にずっと残ってしまう)
-	auto writtenBetween = [&](const ChartSourceMap::Slot& a, const ChartSourceMap::Slot& b) {
-		NoteTransform::GroupMask set{};
-		for (const std::string_view name : NoteEditing::CommandsBetween(mapSource_.lines, a, b)) {
+	auto writtenBetween = [&](const ChartSourceMap::Slot& a, const ChartSourceMap::Slot& b, auto&& moving) {
+		Between found;
+		NoteTransform::GroupMask& set = found.set;
+		std::optional<NoteTransform::GroupMask> moved;
+		for (int line = (std::min)(a.line, b.line) + 1; line < (std::max)(a.line, b.line); ++line) {
+			const std::string_view name = NoteEditing::CommandNameOf(mapSource_.lines[(size_t)line]);
+			if (name.empty() || !flows.On(line, a.line, b.line)) { continue; }
+			if (name == "#GRADATION" && !moved) { moved = moving(); }
+			if (name == NoteTransform::CommandOf(Group::Spawn)) {
+				if (NoteTransform::WritesSpawn(mapSource_.lines[(size_t)line])) { found.spawn = true; }
+				else if (NoteTransform::WritesVanish(mapSource_.lines[(size_t)line])) { found.vanish = true; }
+				else { set[(size_t)Group::Spawn] = true; }
+				continue;
+			}
 			for (int g = 0; g < NoteTransform::GroupCount; ++g) {
-				if (name == "#RESETCOMMAND" || name.starts_with(NoteTransform::CommandOf((Group)g))) { set[(size_t)g] = true; }
+				if (name == "#RESETCOMMAND" || name.starts_with(NoteTransform::CommandOf((Group)g)) || (name == "#GRADATION" && (*moved)[(size_t)g])) { set[(size_t)g] = true; }
 			}
 		}
-		return set;
+		if (found.spawn && found.vanish) { set[(size_t)Group::Spawn] = true; }
+		return found;
+	};
+	constexpr auto still = [] { return NoteTransform::GroupMask{}; }; // (#GRADATION を見ない)
+	// 音符の文字 at の前に書く命令 commands は、すぐ上の同じ名前の行を書き換える。そこに #NOTESPAWN(Init) があれば、
+	// 書き換えた後も、前の音符の出る・消えるが続いてこないように、初めに戻してから書く
+	auto keepSpawnInit = [&](const ChartSourceMap::Slot& at, std::vector<std::string>& commands) {
+		const std::string_view name = NoteTransform::CommandOf(Group::Spawn);
+		auto isInit = [&](const std::string& line) { return NoteEditing::CommandNameOf(line) == name && !NoteTransform::WritesSpawn(line) && !NoteTransform::WritesVanish(line); };
+		const auto first = std::find_if(commands.begin(), commands.end(), [&](const std::string& command) { return NoteEditing::CommandNameOf(command) == name; });
+		if (first == commands.end() || isInit(*first)) { return; }
+		for (int line = at.line - 1; line >= 0; --line) {
+			const std::string& text = mapSource_.lines[(size_t)line];
+			const std::string_view command = NoteEditing::CommandNameOf(text);
+			if (command.empty() ? !Text::TrimView(Text::RemoveCommentView(text)).empty() : NoteEditing::IsBoundary(command)) { return; }
+			if (!isInit(text)) { continue; }
+			commands.insert(first, std::string(name) + "(Init)");
+			return;
+		}
 	};
 
 	// 重ねる範囲の境目 (#LAYERSTART・#LAYERAND・#LAYEREND の行): at より後ろで、next (無ければ文の終わり) より前の、最初のもの。
@@ -1148,29 +1181,60 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 		return next < slots.size() ? m->TimeAt((double)next / (double)slots.size()) : m->end;
 	};
 
+	std::vector<int> touched; // 変える音符の番号 (小さい順)
+	for (const auto& [key, entry] : t.draft.entries) {
+		if (entry.Touched()) { touched.push_back(entry.note); }
+	}
+	std::sort(touched.begin(), touched.end());
+
 	cd.ForEachNoteList([&](const auto& notes) {
 		auto valuesAt = [&](int note) { return NoteTransform::Of(notes, (size_t)note, cd); };
+		// 音符 from から to までの間に効く #GRADATION で変わるまとまり (from の所で続いているものと、その後 to までに始まるもの)
+		auto movingBetween = [&](int from, int to) {
+			NoteTransform::GroupMask moving = MovingAt(notes, (size_t)from, cd);
+			if constexpr (std::is_same_v<std::decay_t<decltype(notes.front())>, TMGNoteData>) {
+				for (int i = from + 1; i <= to; ++i) {
+					if (cd.GradationFlagOf(notes[(size_t)i]) != GradationType::Start) { continue; }
+					const NoteTransform::GroupMask more = MovingAt(notes, (size_t)i, cd);
+					for (int g = 0; g < NoteTransform::GroupCount; ++g) { moving[(size_t)g] = moving[(size_t)g] || more[(size_t)g]; }
+				}
+			}
+			return moving;
+		};
 		// ---- 音符ごとの値 ----
 		// 前から順に、その音符の前で効いている値 (state) から、その音符の値 (target) にする命令を前に書く。
 		// 後ろの音符に続けないまとまりは、次の音符を変えないなら、後ろで元の値に戻す
-		const TransformEntry* previous = nullptr; // すぐ前に書いた音符
-		ChartSourceMap::Slot previousSlot;
-		NoteTransform left;                       //   その値
-		NoteTransform::GroupMask carried{};       //   変えた値が、離れた後ろの音符にも続くまとまり
+		class Written { // 書いた音符 1 つ
+		public:
+			const TransformEntry* entry = nullptr;
+			ChartSourceMap::Slot slot;
+			NoteTransform left;                 // その値
+			NoteTransform::GroupMask carried{}; // 変えた値が、離れた後ろの音符にも続くまとまり
+		};
+		std::vector<Written> done;
 		for (const auto& [key, entry] : t.draft.entries) {
 			ChartSourceMap::Slot slot;
 			if (!entry.Touched() || entry.note < 0 || entry.note >= (int)notes.size() || !locator.Position(key.barline, key.slot, slot)) { continue; }
 			const TransformWriter writer = TransformFormat(entry.bpm);
 			NoteTransform state = entry.loaded;
-			if (previous != nullptr) {
+			NoteTransform::GroupMask carried{};
+			// (状態がここへ続いてくる、すぐ前の書いた音符。ほかの重ねる範囲・ほかの段のものは飛ばす)
+			if (const auto from = std::find_if(done.rbegin(), done.rend(), [&](const Written& other) { return flows.Reaches(other.slot.line, slot.line); }); from != done.rend()) {
+				const TransformEntry& previous = *from->entry;
+				carried = from->carried;
 				// 前の音符で変えた値が、そのまま効いている (すぐ前か、後ろに続けるまとまり。間の文が変えるまとまりは除く)
-				const bool adjacent = locator.NextObject(notes, previous->note) == entry.note;
-				const NoteTransform::GroupMask set = setBetween(previousSlot, slot);
-				const NoteTransform later = left.SeenLater(entry.time - previous->time);
+				const bool adjacent = locator.NextObject(notes, previous.note) == entry.note && flows.Same(from->slot.line, slot.line);
+				const Between set = writtenBetween(from->slot, slot, [&] { return movingBetween(previous.note, entry.note); });
+				const NoteTransform later = from->left.SeenLater(entry.time - previous.time);
 				for (int g = 0; g < NoteTransform::GroupCount; ++g) {
-					if (set[(size_t)g]) { carried[(size_t)g] = false; }
-					else if (NoteTransform::Persistent((Group)g) && (adjacent || carried[(size_t)g])) { state.Copy((Group)g, later); }
+					const auto group = (Group)g;
+					// (小節線を出すかは、小節の頭だけのもの。途中の音符が持つのは頭の値なので、変えていなければ、そこで効いている値とは限らない)
+					const bool known = adjacent && (group != Group::BarlineShow || previous.head || previous.Edited(group));
+					if (set[group]) { carried[(size_t)g] = false; }
+					else if (NoteTransform::Persistent(group) && (known || carried[(size_t)g])) { state.Copy(group, later); }
 				}
+				// (文が決め直す側は、文の値)
+				if (set.HalfSpawn()) { state.CopySpawnHalf(set.spawn, entry.loaded); }
 			}
 			NoteTransform target = entry.loaded;
 			for (int g = 0; g < NoteTransform::GroupCount; ++g) {
@@ -1191,28 +1255,30 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 			NoteEditing::CommandInsert& item = itemAt(slot);
 			NoteTransform::GroupMask forced = entry.forced;
 			forced[(size_t)Group::Measure] = false;
-			append(item.before, writer.Commands(state, target, true, &item.removed, forced));
+			std::vector<std::string> commands = writer.Commands(state, target, true, &item.removed, forced);
+			keepSpawnInit(slot, commands);
+			append(item.before, commands);
 			append(item.before, entry.extra);
 			const int next = locator.NextObject(notes, entry.note);
 			const std::optional<ChartSourceMap::Slot> nextSlot = slotOfNote(notes, next);
 			const std::optional<ChartSourceMap::Slot> edge = edgeAfter(slot, nextSlot);
-			const bool nextChanged = next >= 0 && std::any_of(t.draft.entries.begin(), t.draft.entries.end(), [next](const auto& other) { return other.second.note == next && other.second.Touched(); });
+			const bool nextChanged = next >= 0 && std::binary_search(touched.begin(), touched.end(), next) && (!nextSlot || flows.Same(slot.line, nextSlot->line));
 			if (edge ? next >= 0 || opensLayers(edge) : next >= 0 && !nextChanged) {
 				const std::optional<ChartSourceMap::Slot>& until = edge ? edge : nextSlot;
-				const NoteTransform::GroupMask set = until ? writtenBetween(slot, *until) : NoteTransform::GroupMask{};
+				Between set = until ? writtenBetween(slot, *until, still) : Between();
+				// (境目の手前に #NOTESPAWN が書いてあれば、戻す命令がその行を書き換えてしまうので、戻さない)
+				if (edge && set.HalfSpawn()) { set.set[(size_t)Group::Spawn] = true; }
 				const double at = timeAfter(key, slot); // (戻す命令が効き始める時刻)
 				const NoteTransform original = edge ? entry.loaded.SeenLater(at - entry.time) : valuesAt(next).SeenLater(at - notes[(size_t)next].AbsTime);
 				const NoteTransform from = target.SeenLater(at - entry.time);
 				NoteTransform to = from;
 				for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 					const auto group = (Group)g;
-					if (NoteTransform::Persistent(group) && group != Group::Measure && !set[(size_t)g] && !TransformCarries(group) && !entry.loaded.Same(group, target)) { to.Copy(group, original); }
+					if (NoteTransform::Persistent(group) && group != Group::Measure && !set[group] && !TransformCarries(group) && !entry.loaded.Same(group, target)) { to.Copy(group, original); }
 				}
 				restoreAfter(slot, edge ? std::nullopt : nextSlot, RestoreFormat(writer, notes[(size_t)(edge ? entry.note : next)]).Commands(from, to, true));
 			}
-			previous = &entry;
-			previousSlot = slot;
-			left = target;
+			done.push_back(Written{ &entry, slot, target, carried });
 		}
 
 		// ---- 拍子 ----
@@ -1229,7 +1295,8 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 				append(itemAt(at).before, writer.Commands(from, value, true));
 			};
 			// (すぐ前の小節で変えたか、後ろに続けるなら、その拍子が効いている)
-			const bool follows = bar != nullptr && (TransformCarries(Group::Measure) || locator.NextBarline(notes, bar->key.barline) == key.barline) && !setBetween(barSlot, slot)[(size_t)Group::Measure];
+			const bool follows = bar != nullptr && (TransformCarries(Group::Measure) || locator.NextBarline(notes, bar->key.barline) == key.barline) &&
+				!writtenBetween(barSlot, slot, still)[Group::Measure]; // (拍子は #GRADATION では変わらない)
 			if (entry.forced[(size_t)Group::Measure] || !(follows ? bar->desired : entry.loaded).Same(Group::Measure, entry.desired)) { write(slot, entry.desired); }
 			bar = &entry;
 			barSlot = slot;
@@ -1240,12 +1307,12 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 				// (次が #LAYERSTART なら、重ねる範囲にも続かないように、この小節の後ろで戻す)
 				const ChartSourceMap::Measure* m = map_.MeasureOfBarline(key.barline);
 				ChartSourceMap::Slot last;
-				if (!TransformCarries(Group::Measure) && !writtenBetween(slot, *edge)[(size_t)Group::Measure] && locator.Position(key.barline, (std::max)(m->slots - 1, 0), last)) {
+				if (!TransformCarries(Group::Measure) && !writtenBetween(slot, *edge, still)[Group::Measure] && locator.Position(key.barline, (std::max)(m->slots - 1, 0), last)) {
 					append(itemAt(last).after, writer.Commands(entry.desired, entry.loaded, true));
 				}
 				continue;
 			}
-			if (!found || TransformCarries(Group::Measure) || writtenBetween(slot, afterSlot)[(size_t)Group::Measure]) { continue; }
+			if (!found || TransformCarries(Group::Measure) || writtenBetween(slot, afterSlot, still)[Group::Measure]) { continue; }
 			const bool written = std::any_of(t.draft.entries.begin(), t.draft.entries.end(), [after](const auto& other) {
 				return other.first.barline == after && other.second.head && other.second.Edited(Group::Measure);
 			});
@@ -1328,10 +1395,12 @@ std::vector<NoteEditing::CommandInsert> ChartEditor::TransformInserts() const {
 				if (moving[(size_t)g]) { ending.Copy((Group)g, keys.back()); }
 			}
 			const NoteTransform original = !edge ? valuesAt(next) : grad.fromChart ? grad.loadedKeys.back() : valuesAt(grad.lastNote);
+			// (境目の手前に、そのまとまりの命令が書いてあれば、そこから先はその値なので戻さない)
+			const Between set = edge ? writtenBetween(lastSlot, *edge, still) : Between();
 			NoteTransform to = ending;
 			for (int g = 0; g < NoteTransform::GroupCount; ++g) {
 				const auto group = (Group)g;
-				if (TransformWriter::Gradable(group) && !TransformCarries(group)) { to.Copy(group, original); }
+				if (TransformWriter::Gradable(group) && !TransformCarries(group) && !set[group]) { to.Copy(group, original); }
 			}
 			restoreAfter(lastSlot, edge ? std::nullopt : nextSlot, RestoreFormat(writer, notes[(size_t)(edge ? grad.lastNote : next)]).Commands(ending, to, true));
 		}
@@ -1387,7 +1456,6 @@ bool ChartEditor::ApplyTransform() {
 	const TransformOutput output = TransformResult();
 	const TransformPreview& preview = t.preview;
 	const bool adoptable = output.error == NoteEditing::Error::None && preview.active && preview.version == t.version && preview.source.lines == output.lines;
-	const ChartLines adopted = preview.source; // (CommitChartEdit が保存すると、読み直しを頼む)
 	const std::string done = lang.Format("{0} か所に命令を書きました", output.notes);
 	if (!CommitChartEdit(output.error, output.edit, done, lang.Tr("変えた値がありません"))) { return false; }
 	t.dropEdits = true;
@@ -1396,7 +1464,6 @@ bool ChartEditor::ApplyTransform() {
 	// 書いた文の譜面をもう映していれば、読み直さずにそのまま使う
 	const Document* doc = ChartDocument();
 	if (adoptable && doc != nullptr && !ChartDirty() && reloadRequested_) { AdoptTransformPreview(done); }
-	(void)adopted;
 	return true;
 }
 
@@ -1406,14 +1473,10 @@ void ChartEditor::AdoptTransformPreview(const std::string& done) {
 	mapStale_ = false;
 	map_ = std::move(preview.map);
 	mapSource_ = std::move(preview.source);
-	preview.map.Clear();
-	preview.source = ChartLines();
-	preview.base = ChartData();
-	preview.active = preview.ready = false;
-	preview.version = -1;
+	preview.Clear();
 	++preview.serial; // (裏で読んでいるものは、前の文のもの)
 	++mapGeneration_;
-	rollPending_ = false;
+	rollStart_.reset();
 	ResolveTransformSelection();
 	SetStatus(done);
 }
@@ -1429,12 +1492,9 @@ void ChartEditor::JoinTransformPreview() {
 void ChartEditor::OnChartLoaded() {
 	// ゲームが譜面を読み込んだ: 前の譜面に入れ替えるものは捨てる
 	TransformPreview& preview = transform_.preview;
+	preview.Clear();
+	preview.failedVersion = -1;
 	++preview.serial;
-	preview.active = preview.ready = preview.restore = false;
-	preview.version = preview.failedVersion = -1;
-	preview.base = ChartData();
-	preview.source = ChartLines();
-	preview.map.Clear();
 	nearbyQuery_ = NearbyQuery();
 	notesLayer_.sprites.clear(); // (前の譜面の音符の番号)
 }
@@ -1450,13 +1510,7 @@ ChartData* ChartEditor::TakeChartSwap() {
 
 void ChartEditor::FinishChartSwap() {
 	TransformPreview& preview = transform_.preview;
-	if (preview.restore) {
-		preview.restore = preview.ready = preview.active = false;
-		preview.version = -1;
-		preview.base = ChartData();
-		preview.source = ChartLines();
-		preview.map.Clear();
-	}
+	if (preview.restore) { preview.Clear(); }
 	else {
 		// (入れ替えて出てきた譜面: 初めてなら元の譜面。そうでなければ前に映していたもの)
 		if (!preview.active) { preview.base = std::move(preview.jobChart); }
@@ -1482,8 +1536,6 @@ void ChartEditor::UpdateTransformPreview() {
 		preview.worker.join();
 		if (preview.jobSerial == preview.serial) {
 			if (preview.jobOk) {
-				// (曲の前の空白をゲームの譜面に合わせる: ゲームは読み込むときに空白を足すことがある)
-				preview.jobChart.ShiftTimes(cd.BlankTime - preview.jobChart.BlankTime);
 				preview.ready = true;
 			}
 			else {
@@ -1546,13 +1598,21 @@ void ChartEditor::UpdateTransformPreview() {
 	preview.jobOk = false;
 	preview.jobError.clear();
 	preview.done = false;
-	preview.worker = std::thread([this, &preview, path = doc->path, text = std::move(text), texts = std::move(texts), options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, cd.Environment), course = cd.SourceCourse, seed = cd.ParseSeed]() mutable {
+	preview.worker = WorkerThread::Start([this, &preview, path = doc->path, text = std::move(text), texts = std::move(texts), options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, cd.Environment), course = cd.SourceCourse, seed = cd.ParseSeed, blank = cd.BlankTime]() mutable {
 		preview.jobChart = ChartData();
 		preview.jobSource = ChartLines::Expand(path, text, texts);
 		const ChartResult<void> result = ChartLint::ParseCourse(path, std::move(text), options, ctx_.lang, course, preview.jobChart, seed, &texts);
 		preview.jobOk = (bool)result;
-		if (result) { preview.jobMap.Build(preview.jobChart.BarlineDatas, preview.jobChart.SourceFiles, preview.jobSource); }
+		if (result) {
+			// (曲の前の空白をゲームの譜面に合わせる: ゲームは読み込むときに空白を足すことがある。行と時刻の対応は、合わせた時刻で作る)
+			preview.jobChart.ShiftTimes(blank - preview.jobChart.BlankTime);
+			preview.jobMap.Build(preview.jobChart, preview.jobSource);
+		}
 		else { preview.jobError = result.Error().line > 0 ? ctx_.lang.Format("{0} 行目: {1}", result.Error().line, result.Error().Reason(ctx_.lang)) : result.Error().Reason(ctx_.lang); }
+		preview.done.store(true, std::memory_order_release);
+	}, [&preview](const std::string& reason) { // (メモリが足りないときなど: 読めなかったことにする)
+		preview.jobOk = false;
+		preview.jobError = reason;
 		preview.done.store(true, std::memory_order_release);
 	});
 }

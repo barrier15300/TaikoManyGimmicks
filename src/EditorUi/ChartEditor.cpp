@@ -14,6 +14,8 @@
 #include "Chart/ChartSyntax.h"
 #include "Util/NumberParse.h"
 #include "Util/Text.h"
+#include "Util/WorkerThread.h"
+#include "Editor/EditorKeys.h"
 
 #include "EditorUi/ChartEditorUi.h"
 
@@ -21,7 +23,6 @@
 #include "Editor/ChartHighlight.h"
 #include "EditorUi/ChartEditorDraw.h"
 #include "Gui/TextEditor.h"
-#include "Editor/EditorKeys.h"
 #else
 // (エディターの入っていないビルド: unique_ptr を消せるように)
 namespace tmg {
@@ -250,6 +251,7 @@ std::string ChartEditor::Open(bool activate) {
 	if (!ui::OpenEditorWindow(kWindowTitle, window_, activate, error)) {
 		return ctx_.lang.Format("譜面エディターのウィンドウを開けません: {0}", error);
 	}
+	ctx_.EnterCreateModeForEditor(); // (閉じた後に開き直した: 譜面から離れても切らない)
 	LoadLayout();
 	if (cd.SourcePath != syncedChart_) { ForgetPreviousChart(); } // (閉じている間に別の譜面へ移った)
 	syncedChart_ = cd.SourcePath;
@@ -275,15 +277,13 @@ void ChartEditor::Close() {
 	JoinTransformPreview();
 	JoinTempo();
 	ClearScrub();
-	draft_ = DraftModel();
+	ResetDraft();
 	lint_.doc = nullptr;
 	if (IsOpen()) {
 		SaveLayout(true);
-		// (譜面制作モードは、エディターで譜面を作るためのもの。閉じたら切る: 入れたままだと、次の演奏も止まった状態で開き、成績が残らない)
-		if (ctx_.config.ChartCreateMode) {
-			ctx_.config.ChartCreateMode = false;
-			sys::Log("chart editing mode: off (editor closed)");
-		}
+		// (譜面制作モードは、エディターで譜面を作るためのもの。閉じたら、今の譜面から離れるときに切る:
+		// 入れたままだと、次の演奏も止まった状態で開き、成績が残らない)
+		ctx_.LeaveCreateModeLater();
 	}
 	CloseWindow();
 	tiles_ = SpectrumTiles{};
@@ -362,6 +362,7 @@ bool ChartEditor::TakeRetryRequest() {
 void ChartEditor::ReportLoadWarnings(const std::vector<std::string>& warnings, size_t total) {
 	loadWarnings_ = warnings;
 	loadWarningTotal_ = total;
+	if (warnings.empty()) { return; }
 	SetStatus(ctx_.lang.Format("読めましたが、知らせが {0} 件あります (テキストの上に出しています)", (int)total));
 }
 
@@ -421,7 +422,7 @@ void ChartEditor::PlayFromTime(double songTime) {
 	}
 	if (SaveBeforePlay(-1, -1, songTime)) { return; }
 	playTimeRequest_ = (std::max)(0.0, songTime + cd.BlankTime);
-	SetStatus(ctx_.lang.Format("{0} 秒から再生します (F5 で止める)", EditorUi::Seconds(songTime)));
+	SetStatus(ctx_.lang.Format("{0} 秒から再生します", EditorUi::Seconds(songTime)) + KeyHint(EditorKey::Play, TrKey("{0} で止める")));
 }
 
 bool ChartEditor::SaveBeforePlay(int line, int barline, std::optional<double> songTime) {
@@ -514,7 +515,7 @@ void ChartEditor::PlayFromBarline(int barline) {
 	ClearScrub();
 	if (SaveBeforePlay(-1, barline, std::nullopt)) { return; }
 	playRequest_ = std::clamp(barline, 0, (std::max)(0, (int)cd.BarlineDatas.size() - 1));
-	SetStatus(ctx_.lang.Format("小節 {0} から再生します (F5 で止める)", playRequest_));
+	SetStatus(ctx_.lang.Format("小節 {0} から再生します", playRequest_) + KeyHint(EditorKey::Play, TrKey("{0} で止める")));
 }
 
 void ChartEditor::RequestPlayAtLine(const std::string& path, int line) {
@@ -527,7 +528,7 @@ void ChartEditor::RequestPlayAtLine(const std::string& path, int line) {
 		if (map_.PositionOfLine(mapSource_.lines, mapSource_.IndexOf(path, line), found, time)) { barline = found; }
 	}
 	playRequest_ = barline;
-	SetStatus(ctx_.lang.Format("小節 {0} から再生します (F5 で止める)", barline));
+	SetStatus(ctx_.lang.Format("小節 {0} から再生します", barline) + KeyHint(EditorKey::Play, TrKey("{0} で止める")));
 }
 
 void ChartEditor::UpdatePendingPlay() {
@@ -549,6 +550,17 @@ void ChartEditor::SetStatus(std::string text, bool error) {
 	status_ = std::move(text);
 	statusError_ = error;
 	statusTimer_.Start();
+}
+
+std::string ChartEditor::KeyHint(EditorKey key, const char* sentence) const {
+#if TMG_EDITOR
+	const std::string name = keys_->Name(key);
+	return name.empty() ? std::string() : " (" + ctx_.lang.Format(sentence, name) + ")";
+#else
+	(void)key;
+	(void)sentence;
+	return {};
+#endif
 }
 
 std::vector<std::string> ChartEditor::CurrentLines(const Document& doc) const {
@@ -839,6 +851,7 @@ void ChartEditor::CloseDocument(Document& doc) {
 		if (docs_[i].get() != &doc) { continue; }
 		docs_.erase(docs_.begin() + (std::ptrdiff_t)i);
 		++chartTextsVersion_;
+		for (const auto& other : docs_) { other->lintStale = true; } // (保存していない文は、もう読まない)
 		if (activeDoc_ >= (int)docs_.size()) { activeDoc_ = (int)docs_.size() - 1; }
 		selectDoc_ = -1;
 		return;
@@ -847,7 +860,7 @@ void ChartEditor::CloseDocument(Document& doc) {
 
 namespace {
 
-// 譜面の 1 行の音符 (0・8 以外の数字) と小節 (',') の数を足す (inside: #START〜#END の中。命令・ヘッダーの行は数えない)
+// 譜面の 1 行の音符 (0・8 以外の数字) と小節 (',') の数を足す (inside: #START〜#END の中。命令・ヘッダーの行と、',' の後ろは数えない)
 void CountChartLine(std::string_view line, bool inside, int& notes, int& measures) {
 	if (!inside) { return; }
 	const size_t comment = line.find("//");
@@ -855,7 +868,10 @@ void CountChartLine(std::string_view line, bool inside, int& notes, int& measure
 	if (line.find('#') != std::string_view::npos || line.find(':') != std::string_view::npos) { return; }
 	for (char c : line) {
 		if (c >= '1' && c <= '9' && c != '8') { ++notes; }
-		else if (c == ',') { ++measures; }
+		else if (c == ',') {
+			++measures;
+			break;
+		}
 	}
 }
 
@@ -975,7 +991,7 @@ void ChartEditor::UpdateLint() {
 	FinishLint();
 	if (lint_.worker.joinable()) { return; } // (確かめている途中)
 	Document* doc = ActiveDocument();
-	auto checked = [](const Document* item) { return item == nullptr || !ChartFormatOf(Encoding::ToPath(item->path)).has_value() || item->lintedVersion == item->editVersion; };
+	auto checked = [](const Document* item) { return item == nullptr || !ChartFormatOf(Encoding::ToPath(item->path)).has_value() || (item->lintedVersion == item->editVersion && !item->lintStale); };
 	// (読み込んでいる譜面は、ほかのタブを選んでいても 1 度は確かめる: 難易度の一覧に使う)
 	if (Document* chart = CourseDocument(); checked(doc) && chart != nullptr && chart->lintedVersion < 0) { doc = chart; }
 	if (checked(doc)) { return; }
@@ -986,16 +1002,33 @@ void ChartEditor::UpdateLint() {
 	lint_.done = false;
 	lint_.result.reset();
 	lint_.courses.reset();
-	lint_.worker = std::thread([this, path = doc->path, text = CurrentText(*doc), options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, ChartSetup::EnvironmentFor(ctx_.config, doc->path))]() mutable {
-		// (例外がスレッドの外へ出ると落ちる: メモリが足りないときなどは、確かめなかったことにする)
-		try { lint_.result = ChartLint::Check(path, std::move(text), options, ctx_.lang, &lint_.courses); }
-		catch (const std::exception&) { lint_.result.reset(); }
+	doc->lintStale = false;
+	// 読み込んでいる譜面が取り込むファイルは、それだけでは譜面として読めない (#START が無い) ので、取り込む側の譜面を読んで確かめる
+	const Document* chart = ChartDocument();
+	const Document& source = chart != nullptr && IsChartFile(doc->path) && !IsLoadedChart(doc->path) ? *chart : *doc;
+	// (ほかのタブに保存していない変更があれば、取り込むときはその文で読む)
+	std::map<std::string, std::string> texts;
+	for (const auto& other : docs_) {
+		if (other.get() != &source && other->dirty) { texts[ChartSource::PathKey(other->path)] = CurrentText(*other); }
+	}
+	lint_.worker = WorkerThread::Start([this, path = source.path, own = &source == doc, text = CurrentText(source), texts = std::move(texts),
+		options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, ChartSetup::EnvironmentFor(ctx_.config, source.path))]() mutable {
+		lint_.result = ChartLint::Check(path, std::move(text), options, ctx_.lang, own ? &lint_.courses : nullptr, &texts);
+		lint_.done.store(true, std::memory_order_release);
+	}, [this](const std::string&) { // (メモリが足りないときなど: 確かめなかったことにする)
+		lint_.result.reset();
 		lint_.done.store(true, std::memory_order_release);
 	});
 }
 
 void ChartEditor::JoinDraft() {
 	if (draftJob_.worker.joinable()) { draftJob_.worker.join(); }
+}
+
+void ChartEditor::ResetDraft() {
+	const int generation = draft_.generation;
+	draft_ = DraftModel();
+	draft_.generation = generation;
 }
 
 void ChartEditor::JoinTempo() {
@@ -1025,7 +1058,7 @@ void ChartEditor::UpdateDraft() {
 				chart.ShiftTimes(ctx_.session.chart.BlankTime - chart.BlankTime);
 				draft_.chart = std::move(chart);
 				draft_.source = std::move(draftJob_.source);
-				draft_.map.Build(draft_.chart.BarlineDatas, draft_.chart.SourceFiles, draft_.source);
+				draft_.map.Build(draft_.chart, draft_.source);
 				draft_.valid = draft_.map.Valid();
 				draft_.version = draftJob_.version;
 				draft_.error.clear();
@@ -1039,6 +1072,7 @@ void ChartEditor::UpdateDraft() {
 		draftJob_.chart = ChartData();
 	}
 	if (draftJob_.worker.joinable()) { return; } // (読んでいる途中)
+	if (draft_.valid && !ChartDirty()) { ResetDraft(); } // (保存した: もう使わない。大きな譜面では何百 MB にもなる)
 	// 読み込んでいる譜面のタブに未保存の変更があれば、その文を読む (読み込んでいる譜面のコース)
 	const Document* doc = ChartDocument();
 	const ChartData& cd = ctx_.session.chart;
@@ -1055,18 +1089,15 @@ void ChartEditor::UpdateDraft() {
 	draftJob_.done = false;
 	ChartReadOptions options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, cd.Environment);
 	options.RandomRate = 0; // (書いてある音符のまま出す)
-	draftJob_.worker = std::thread([this, path = doc->path, text = std::move(text), texts = std::move(texts), options = std::move(options), course = cd.SourceCourse]() mutable {
-		// (例外がスレッドの外へ出ると落ちる: メモリが足りないときなどは、読めなかったことにする)
-		try {
+	draftJob_.worker = WorkerThread::Start([this, path = doc->path, text = std::move(text), texts = std::move(texts), options = std::move(options), course = cd.SourceCourse]() mutable {
 		draftJob_.source = ChartLines::Expand(path, text, texts);
 		const ChartResult<void> result = ChartLint::ParseCourse(path, std::move(text), options, ctx_.lang, course, draftJob_.chart, 0, &texts);
 		draftJob_.ok = (bool)result;
 		if (!result) { draftJob_.error = result.Error().line > 0 ? ctx_.lang.Format("{0} 行目: {1}", result.Error().line, result.Error().Reason(ctx_.lang)) : result.Error().Reason(ctx_.lang); }
-		}
-		catch (const std::exception& e) {
-			draftJob_.ok = false;
-			draftJob_.error = e.what();
-		}
+		draftJob_.done.store(true, std::memory_order_release);
+	}, [this](const std::string& reason) { // (メモリが足りないときなど: 読めなかったことにする)
+		draftJob_.ok = false;
+		draftJob_.error = reason;
 		draftJob_.done.store(true, std::memory_order_release);
 	});
 #endif
@@ -1077,6 +1108,8 @@ void ChartEditor::AfterProgrammaticEdit(Document& doc) {
 	++doc.editVersion;
 	++chartTextsVersion_;
 	doc.sinceEdit.Start();
+	// (#INCLUDE で一緒に読むファイルかもしれないので、ほかの文書の書き方も確かめ直す。選んだときに確かめる)
+	for (const auto& other : docs_) { other->lintStale = other->lintStale || other.get() != &doc; }
 #if TMG_EDITOR
 	// 1 行ずつ、保存した文 (行を "\n" でつないだもの) と比べながら見る (入力のたびに呼ぶので、大きな譜面で全部の行を写して 1 つの文にすると重い)
 	const std::string& saved = doc.savedText;
@@ -1088,9 +1121,13 @@ void ChartEditor::AfterProgrammaticEdit(Document& doc) {
 	int notes = 0, measures = 0;
 	FoldRegionBuilder folds;
 	const int count = doc.text->GetTotalLines();
+	int commandEnd = -1; // (行をまたぐ命令の、最後の行。続きの行は音符ではない)
 	for (int i = 0; i < count; ++i) {
 		const std::string& line = doc.text->GetLineText(i);
-		CountChartLine(line, inside, notes, measures);
+		if (i > commandEnd) {
+			commandEnd = ChartSourceMap::CommandEndLine(count, i, [&doc](int at) -> const std::string& { return doc.text->GetLineText(at); });
+			CountChartLine(line, inside, notes, measures);
+		}
 		folds.Add(i, line);
 		if (same && i > 0) {
 			same = offset < saved.size() && saved[offset] == '\n';
@@ -1128,18 +1165,14 @@ void ChartEditor::AfterProgrammaticEdit(Document& doc) {
 }
 
 void ChartEditor::ForgetPreviousChart() {
-	// (前の譜面で選んでいた・変えていた音符を、新しい譜面の同じ位置の音符に当てはめて書かないように)
-	transform_.picks.clear();
-	peaksFor_.reset(); // (前の曲の立ち上がりの目印)
-	peaks_.clear();
-	transform_.draft = transform_.committed = TransformDraft();
-	transform_.undo.clear();
-	transform_.redo.clear();
-	transform_.activeGrad = -1;
+	static_cast<TransformEdits&>(transform_) = TransformEdits();
 	ClearScrub();
-	// (ノーツエディターの下書きも、前の譜面のもの)
 	JoinDraft();
-	draft_ = DraftModel();
+	ResetDraft();
+	snap_ = NotesSnapshot();
+	rollStart_.reset();
+	commandList_ = CommandListState();
+	peaks_ = Peaks(); // (前の曲の立ち上がりの目印)
 }
 
 void ChartEditor::SyncWithChart() {
@@ -1192,9 +1225,12 @@ void ChartEditor::UpdateSourceMap() {
 	if (doc == nullptr) { return; }
 	// (読み込んだときのファイルの中身 = 最後に読んだ・保存した文。#INCLUDE は展開する: 小節線の行は、展開した行)
 	mapSource_ = ChartLines::Expand(doc->path, doc->savedText, ChartTexts(true));
-	map_.Build(TransformBase().BarlineDatas, TransformBase().SourceFiles, mapSource_);
+	map_.Build(TransformBase(), mapSource_);
 	++mapGeneration_;
-	rollPending_ = false; // (小節が変わったかもしれないので、置きかけの連打はやめる)
+	if (mapSource_.Included()) { // (取り込むファイルのタブは、取り込む側の譜面で確かめ直す)
+		for (const auto& other : docs_) { other->lintStale = other->lintStale || !IsLoadedChart(other->path); }
+	}
+	rollStart_.reset(); // (小節が変わったかもしれないので、置きかけの連打はやめる)
 }
 
 bool ChartEditor::MapUsable(const Document& doc) const {
@@ -1657,7 +1693,7 @@ void ChartEditor::DrawMenuBar() {
 		const bool playing = ctx_.scene.Is(SceneId::Playing) && ctx_.config.ChartCreateMode && !ctx_.session.chart.ChartCreateMode;
 		const std::string label = playing ? lang.Tr("止める") : lang.Tr("カーソルの小節から再生");
 		if (ui_->MenuItem(EditorUi::Label(label, "playFromCursor"), keys_->Name(EditorKey::Play))) { PlayFromCursor(); }
-		if (ui_->MenuItem(EditorUi::Label(lang.Tr("タイムラインをカーソルの位置へ"), "seekToCursor"), "Shift+F5")) { SeekToTextCursor(); }
+		if (ui_->MenuItem(EditorUi::Label(lang.Tr("タイムラインをカーソルの位置へ"), "seekToCursor"), keys_->Name(EditorKey::SeekToCursor))) { SeekToTextCursor(); }
 		ui_->EndMenu();
 	}
 	if (ui_->BeginMenu(EditorUi::Label(lang.Tr("表示"), "view"))) {
@@ -1848,14 +1884,10 @@ void ChartEditor::DrawStatusBar() {
 						const std::string& text = doc->text->GetLineText(i);
 						if (ChartHighlight::IsBlockBoundary(text)) { inside = NoteEditing::CommandNameOf(text) == "#START"; }
 					}
-					size_t begin = 0;
-					while (begin <= selected.size()) {
-						const size_t end = selected.find('\n', begin);
-						const std::string_view part = std::string_view(selected).substr(begin, end == std::string::npos ? std::string::npos : end - begin);
-						if (ChartHighlight::IsBlockBoundary(part)) { inside = NoteEditing::CommandNameOf(part) == "#START"; }
-						CountChartLine(part, inside, c.notes, c.measures);
-						if (end == std::string::npos) { break; }
-						begin = end + 1;
+					const std::vector<std::string> lines = ChartLines::SplitText(selected);
+					for (int i = 0; i < (int)lines.size(); i = ChartSourceMap::CommandEndLine(lines, i) + 1) { // (行をまたぐ命令の続きは飛ばす)
+						if (ChartHighlight::IsBlockBoundary(lines[(size_t)i])) { inside = NoteEditing::CommandNameOf(lines[(size_t)i]) == "#START"; }
+						CountChartLine(lines[(size_t)i], inside, c.notes, c.measures);
 					}
 				}
 				counts = lang.Format("選択: {0} 文字・音符 {1}・小節 {2}", c.characters, c.notes, c.measures);
@@ -1956,7 +1988,7 @@ void ChartEditor::DrawTextPanel() {
 					ui_->PushTextColor(Rgba(255, 140, 140));
 					ui_->TextWrapped(loadError_.line > 0 ? lang.Format("読み込めませんでした ({0} 行目): {1}", loadError_.line, loadError_.text) : lang.Format("読み込めませんでした: {0}", loadError_.text));
 					ui_->PopTextColor();
-					EditorDraw::Note(*ui_, lang.Tr("直して保存 (Ctrl+S) すると、読み直します (ゲームの読み込み画面で Esc を押すと選曲画面へ)"));
+					EditorDraw::Note(*ui_, lang.Tr("直して保存すると、読み直します (ゲームの読み込み画面で Esc を押すと選曲画面へ)") + KeyHint(EditorKey::Save, TrKey("{0} で保存")));
 				}
 				if (!loadWarnings_.empty() && &doc == chart) {
 					ui_->PushTextColor(Rgba(255, 217, 102));
@@ -2220,10 +2252,10 @@ void ChartEditor::DrawFindBar(Document& doc) {
 	}
 	ui_->SameLine();
 	if (ui_->SmallButton(EditorUi::Label(lang.Tr("次へ"), "findNextButton"))) { FindNext(doc, false); }
-	ui_->ItemTooltip("F3");
+	ui_->ItemTooltip(keys_->Name(EditorKey::FindNext));
 	ui_->SameLine();
 	if (ui_->SmallButton(EditorUi::Label(lang.Tr("前へ"), "findPreviousButton"))) { FindNext(doc, true); }
-	ui_->ItemTooltip("Shift+F3");
+	ui_->ItemTooltip(keys_->Name(EditorKey::FindPrevious));
 	ui_->SameLine();
 	auto close = [&] {
 		findOpen_ = false;

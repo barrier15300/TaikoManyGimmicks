@@ -20,20 +20,6 @@ bool AudioMix::Load(const std::string& path, Clip& out) {
 	return true;
 }
 
-float AudioMix::Limit(float value) {
-	constexpr float kKnee = 0.8f;
-	const float magnitude = std::abs(value);
-	if (!(magnitude > kKnee)) { return std::isfinite(value) ? value : 0.f; }
-	// kKnee を超えた分を tanh で 1 未満に収める (kKnee の前後でなめらかにつながる)
-	const float limited = kKnee + (1 - kKnee) * std::tanh((magnitude - kKnee) / (1 - kKnee));
-	return value < 0 ? -limited : limited;
-}
-
-float AudioMix::GainOf(int volume255) {
-	if (volume255 <= 0) { return 0; }
-	return (float)std::sqrt((std::min)(volume255, 255) / 255.);
-}
-
 // ------------------------------------------------------------
 // WAV に少しずつ混ぜて書く
 // ------------------------------------------------------------
@@ -126,7 +112,7 @@ bool AudioMix::WavWriter::MixUntil(unsigned long long frames, const std::atomic<
 		});
 
 		for (size_t k = 0; k < count * 2; ++k) {
-			pcm_[k] = (int16_t)std::lround(Limit(mix_[k]) * 32767.f);
+			pcm_[k] = (int16_t)std::lround(audio::Limit(mix_[k]) * 32767.f);
 		}
 		out_.write(reinterpret_cast<const char*>(pcm_.data()), (std::streamsize)(count * 4));
 		if (!out_) {
@@ -154,14 +140,6 @@ bool AudioMix::WavWriter::Finish(unsigned long long totalFrames, const std::atom
 		return false;
 	}
 	return true;
-}
-
-bool AudioMix::WriteWav(const std::filesystem::path& path, double durationSec, int rate, const std::vector<Voice>& voices, std::string& error) {
-	WavWriter writer;
-	if (!writer.Open(path, rate, error)) { return false; }
-	for (const Voice& voice : voices) { writer.AddVoice(voice); }
-	const std::atomic<bool> never = false;
-	return writer.Finish(WavWriter::FramesOf(durationSec, rate), never, error);
 }
 
 } // namespace tmg

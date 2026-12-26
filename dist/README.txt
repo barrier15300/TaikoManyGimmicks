@@ -202,7 +202,7 @@ Songs フォルダの中に、曲ごとのフォルダを作って、譜面（.t
     Shift+F3   当たり枠の表示の切り替え
     F4         グリッドの切り替え（譜面制作モード）
     F5         曲の一覧を読み直す
-    F6         スキンを読み直す（画面の大きさ（skinconfig.json の rx・ry）も変わります）
+    F6         スキンを読み直す（画面の大きさ（skinconfig.json の rx・ry）も変わります。続けて 2 回押すと、変わっていない画像と音も読み直します）
     F7         譜面エディターを開く
     F8         config.json を読み直す（/ReloadConfig と同じ）
     F11        フルスクリーンの切り替え（すぐに保存します）
@@ -323,14 +323,16 @@ Shift・Ctrl との組み合わせも割り当てられます。
 - 音を出す仕組み（AudioDriver, Auto）  wasapi・directsound などから選べます。変えるとすぐ、音の出力を開き直します
 - 音のバッファの大きさ（AudioBufferFrames, 0）  先に用意しておく音の長さ（フレーム数）。音がプツプツ途切れるときは大きくします。
                                              0 なら自動（512。WSL では 2048）。変えるとすぐ効きます
+                                             音を出す仕組み（wasapi など）によっては、書いた大きさにならないことがあります。
+                                             本当の大きさは TaikoManyGimmicks.log に出ます。変わらなければ、AudioDriver を directsound にしてみてください
 - 曲の位置合わせ（SongSyncThreshold, 10）  ミリ秒。曲の再生位置がこれ以上ずれたら合わせ直します（0 以下で合わせない）
 - 効果音も再生速度に（SEFollowPlaySpeed, true）  効果音の速さ（音の高さ）も、再生速度に合わせます
 - 譜面の音量指定（ChartHeaderSound, true）  譜面の SONGVOL:・SEVOL: を使うか
 
 表示
 - VSync を待つ（WaitVSyncFlag, true）
-- 高速入力（FastInput, false）  VSync を待たずに、入力と判定を全力で処理し、描画だけを画面の更新に合わせます。
-                                入力の細かさが上がるかわりに、CPU をたくさん使います。「VSync を待つ」が入のときだけ効きます
+- 高速入力（FastInput, false）  画面の更新を待たずに、押したらすぐに入力と判定を処理し、描画だけを画面の更新に合わせます。
+                                判定と打音が、60Hz の画面で平均 8 ミリ秒ほど早くなります。「VSync を待つ」が入のときだけ効きます
 - 描画のタイミング（FastDrawRate, 0.5）  高速入力のとき、画面の更新から何フレームあとに描くか（0〜1）
 - フレーム数で時刻を決める（FrameCountTimer, false）  ノーツの動きを、画面の更新の回数で決めます（前の名前 StableVSyncFlag）
 - ウィンドウの幅・高さ（WindowSizeWidth 1280 / WindowSizeHeight 720）
@@ -608,7 +610,7 @@ ffmpeg が要ります。ffmpeg.exe をゲームのフォルダの tools に置�
 - 再現する環境（太鼓さん次郎・TJAPlayer3・太鼓さん大次郎・OpenTaiko）
 - .tmg の変数・関数・新しい数式・音符を重ねる命令
 - ヘッダー DEMOSTART・TOTAL・WAVEURL・TMGVERSION
-- 高速入力（FastInput）：入力と判定を画面の更新とは別に全力で処理する方式
+- 高速入力（FastInput）：入力と判定を、画面の更新を待たずに、押したらすぐ処理する方式
 - 読み込み画面：進み具合・Esc で止める・失敗したら再試行
 - とても大きな譜面（#INCLUDE で何千ものファイルを読む譜面など）も速く読み、軽く動きます
 
@@ -670,7 +672,7 @@ ffmpeg が要ります。ffmpeg.exe をゲームのフォルダの tools に置�
   → 設定の SongOffset（曲のタイミング）で合わせます。見た目だけずらすなら JudgeOffset です。
 
 - 音が鳴らない
-  → 設定の AudioDriver を変えて、起動し直してください。
+  → 設定の AudioDriver（音を出す仕組み）を変えてみてください。変えるとすぐ開き直します。
 
 - ノーツの動きがカクつく
   → VSync を待つ（WaitVSyncFlag）を入れてください。高速入力（FastInput）を使うときは、

@@ -63,7 +63,7 @@ void BranchDirector::UpdateFor() {
 
 		// 分岐の開始より前のノーツは、今の (直前の) 分岐で確定させる
 		SettleNotesBefore<Note>((int)group);
-		if (next) { branch.Chosen = *next; }
+		branch.Chosen = next.value_or(cd.NowBranchFlag);
 		++cd.BranchRevision; // ノーツの IsBranch が書き換わった
 
 		// 段の切り替えのアニメーション
@@ -72,9 +72,8 @@ void BranchDirector::UpdateFor() {
 			cd.NowBranchFlag = *next;
 		}
 
-		branch.BranchFlag = false;
 		branch.Start = false;
-		session_.anim[Anim::Branch] = session_.anim[Anim::NowTime];
+		session_.anim[Anim::Branch] = cd.NowTime; // (この #BRANCHSTART で区切った時刻。NextStop)
 	}
 }
 
@@ -89,8 +88,8 @@ void BranchDirector::SkipBefore(double time) {
 		BranchData& branch = cd.BranchDatas[group];
 		if (!(branch.AbsTime < time && branch.Start)) { continue; }
 		cd.ForEachNoteList([&]<class Note>(std::vector<Note>&) { SettleNotesBefore<Note>((int)group); });
+		branch.Chosen = cd.NowBranchFlag;
 		++cd.BranchRevision;
-		branch.BranchFlag = false;
 		branch.Start = false;
 	}
 }
@@ -110,10 +109,10 @@ void BranchDirector::SettleNotesBefore(int group) {
 		if (note.AbsTime >= startTime && !closesEarlierBranch(note)) { continue; }
 		if (!cd.OnPlayableBranch(note)) {
 			note.HitFlag = true;
-			note.SetBranch(BranchType::NotDisplay);
+			note.IsBranch = BranchType::NotDisplay;
 		}
 		else if (note.IsBranch == cd.NowBranchFlag) {
-			note.SetBranch(BranchType::Null);
+			note.IsBranch = BranchType::Null;
 		}
 	}
 }

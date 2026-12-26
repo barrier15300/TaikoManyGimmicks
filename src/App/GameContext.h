@@ -76,11 +76,39 @@ public:
 	// 選曲画面で選んでいる箱のジャンルのフォルダ (ジャンルの箱ならそのフォルダ、曲ならその曲を入れたジャンルのフォルダ。
 	// ジャンルの外なら譜面のフォルダ (SongFolders) のもの。/MakeChart が譜面を作るところ。選曲画面が決める)
 	std::filesystem::path selectedGenreFolder;
+
+	// ---- 譜面制作モード (config.ChartCreateMode) を、遊ぶ人が設定で入れたのか、譜面エディターを開くために入れたのか ----
+	// 設定として入れる・切る (F2・設定画面・コマンド)
+	void SetCreateMode(bool on) {
+		config.ChartCreateMode = on;
+		createModeForEditor_ = false;
+		createModeEnding_ = false;
+	}
+	// 譜面エディターを開くために入れる (入っていなければ。config.json には書かない: SettingActions::Save)
+	void EnterCreateModeForEditor() {
+		createModeEnding_ = false;
+		if (config.ChartCreateMode) { return; }
+		config.ChartCreateMode = true;
+		createModeForEditor_ = true;
+	}
+	bool CreateModeForEditor() const { return config.ChartCreateMode && createModeForEditor_; }
+	// 譜面エディターを閉じた: 読み込んだ譜面から離れるとき (EndCreateModeAfterEditor) に切る。
+	// (すぐ切ると、映している譜面が止まったまま、読み直すことも、エディターを開き直すこともできなくなる)
+	void LeaveCreateModeLater() { createModeEnding_ = config.ChartCreateMode; }
+	void EndCreateModeAfterEditor() {
+		if (!createModeEnding_ || editor.IsOpen()) { return; }
+		SetCreateMode(false);
+		sys::Log("chart editing mode: off (editor closed)");
+	}
 	ChartEditor editor{ *this }; // 譜面エディター (別のウィンドウ。ショートカット OpenEditor・/Editor・起動時の --editor)
 	Updater updater;             // 自動更新 (新しい版を確かめ、選んだらダウンロードする。入れ替えは終えるとき: Application::Shutdown)
 
 	// ---- 描画 ----
 	SkinElements elements{ *this }; // 画面に描くものの並び (スキンの elems。Lua のファイル)
+
+private:
+	bool createModeForEditor_ = false; // 譜面制作モードは、譜面エディターを開くために入れたもの
+	bool createModeEnding_ = false;    // 今の譜面から離れたら、譜面制作モードを切る
 };
 
 // 画面 1 つ分

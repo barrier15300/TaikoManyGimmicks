@@ -24,7 +24,6 @@ TextureSheet TextureSheet::Load(const std::string& path, int dx, int dy) {
 			for (int i = 0; i < count; ++i) {
 				sheet.frames.push_back(atlas.Sub((i % dx) * pitchX + Gutter, (i / dx) * pitchY + Gutter, cellWidth, cellHeight));
 			}
-			sheet.atlas = atlas;
 			return sheet;
 		}
 	}

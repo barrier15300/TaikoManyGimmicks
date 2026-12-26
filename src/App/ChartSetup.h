@@ -41,7 +41,7 @@ public:
 	static bool SongLoading(const ChartData& chart) { return chart.Song.sound.IsLoading(); }
 	// path の曲を読み始める (非同期)
 	static void LoadSong(ChartData& chart, const std::string& path);
-	// 譜面制作モードで読み直すときに、前回と同じ曲のファイルならそのまま使い、違えば読み直す
+	// 前に読んだ曲 (ChartLoader が引き継いだもの) と同じファイルで、変わってもいなければそのまま使い、違えば読み直す
 	static void ReuseOrLoadSong(ChartData& chart, const std::string& path);
 	// 曲を外す (前の譜面の曲を鳴らさない)
 	static void ReleaseSong(ChartData& chart);

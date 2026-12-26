@@ -2,6 +2,7 @@
 #include "Util/Encoding.h"
 #include "Util/ExternalTools.h"
 #include "Util/NumberParse.h"
+#include "Util/WorkerThread.h"
 
 namespace tmg {
 
@@ -56,7 +57,10 @@ void AudioFetcher::Start(const std::string& url, const std::string& ytDlpPath, c
 	resultPath_.clear();
 	SetMessage("");
 	state_ = State::Running;
-	worker_ = std::thread([this, url, ytDlpPath, ffmpegPath, &lang] { Run(url, ytDlpPath, ffmpegPath, lang); });
+	worker_ = WorkerThread::Start([this, url, ytDlpPath, ffmpegPath, &lang] { Run(url, ytDlpPath, ffmpegPath, lang); }, [this](const std::string& reason) {
+		SetMessage(reason);
+		state_ = cancel_ ? State::Canceled : State::Failed;
+	});
 }
 
 void AudioFetcher::Cancel() {
@@ -136,6 +140,12 @@ void AudioFetcher::Run(std::string url, std::string ytDlpPath, std::string ffmpe
 		process_ = &process;
 	}
 
+	// (この関数を抜けるときは (例外でも)、process が消える前に process_ を外す)
+	const auto forget = [this](ChildProcess*) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		process_ = nullptr;
+	};
+	std::unique_ptr<ChildProcess, decltype(forget)> running(&process, forget);
 	std::string line;
 	std::string lastError;
 	while (process.ReadLine(line)) {
@@ -154,10 +164,7 @@ void AudioFetcher::Run(std::string url, std::string ytDlpPath, std::string ffmpe
 		if (line.starts_with("[ExtractAudio]")) { SetMessage(lang.Tr("変換中 (ffmpeg)")); }
 	}
 	const unsigned long exitCode = process.Wait();
-	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		process_ = nullptr;
-	}
+	running.reset();
 
 	if (cancel_) {
 		std::filesystem::remove(tempOutput, error);

@@ -83,8 +83,8 @@ public:
 	int RecordPreview = 1;
 	bool WaitVSyncFlag = true;
 	// 高速入力 (WaitVSyncFlag と併用):
-	//   true なら VSync 待ちをせずにロジックを全力で回し、描画だけを 1 フレームに 1 回挟む
-	bool FastInput = false; // (既定は false: 入力を全力で回すので消費電力が増える)
+	//   true なら VSync 待ちをせずに、キーなどが来るたび (来なければ約 2ms ごと) にロジックを回し、描画だけを 1 フレームに 1 回挟む
+	bool FastInput = false;
 	// VSync の合図から何フレーム分 (0..1) 遅らせて描画するか
 	double FastDrawRate = 0.5;
 	int WindowSizeWidth = 1280;

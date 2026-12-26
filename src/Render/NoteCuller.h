@@ -38,10 +38,11 @@ public:
 		double noteRadius = 0;   // ノーツ画像の中心から角までの距離 (拡大率 1)
 		double slideMargin = 0;  // 分岐アニメで小節線がずれる最大 (スクロール枠の高さ)
 		double chartScale = 1;   // PlayField::ChartScale (譜面の px → 画面の px)
+		bool keepBounds = false; // ノーツごとの見積もりを残すか (BoundOf。カリングの確認のときだけ)
 		bool operator==(const Metrics&) const = default;
 	};
 
-	// 一覧に入れたノーツの見積もり (時刻 ± 幅、k の下限、ずれの上限)。確認用
+	// 一覧に入れたノーツの見積もり (時刻 ± 幅、k の下限、ずれの上限)。確認用 (Metrics::keepBounds のときだけ残す)
 	class NoteBound {
 	public:
 		bool listed = false;  // 一覧に入れたか (false なら必ず候補か、描かれないノーツ)
@@ -115,7 +116,7 @@ private:
 	BucketSet rangeSet_;             // 描画範囲で探すもの
 	BucketSet screenSet_;            // 画面で探すもの (TMG の小節線)
 	std::vector<int> candidates_;    // 毎フレームの結果 (使い回す)
-	std::vector<NoteBound> bounds_;  // ノーツごとの見積もり (TMG の一覧に入れたもの。確認用)
+	std::vector<NoteBound> bounds_;  // ノーツごとの見積もり (TMG の一覧に入れたもの。Metrics::keepBounds でなければ空)
 	std::array<std::optional<std::pair<double, double>>, 4 * 16> easeRanges_; // EaseRange の計算結果 (モード × カーブ)
 };
 

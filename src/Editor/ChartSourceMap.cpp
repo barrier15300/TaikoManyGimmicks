@@ -1,7 +1,9 @@
 ﻿#include "Editor/ChartSourceMap.h"
+#include "Chart/ChartData.h"
 #include "Chart/ChartSyntax.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace tmg {
@@ -12,12 +14,8 @@ bool IsDigit(char c) { return c >= '0' && c <= '9'; }
 
 // 行の命令の名前 ('#' の後ろ。命令でなければ空)
 std::string_view CommandName(std::string_view line) {
-	size_t p = 0;
-	while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) { ++p; }
-	if (p >= line.size() || line[p] != '#') { return {}; }
-	size_t q = p + 1;
-	while (q < line.size() && (std::isalnum((unsigned char)line[q]) != 0 || line[q] == '_')) { ++q; }
-	return line.substr(p + 1, q - p - 1);
+	const std::string_view name = ChartSyntax::LineCommand(line);
+	return name.empty() ? name : name.substr(1);
 }
 
 } // namespace
@@ -31,14 +29,18 @@ std::string_view ChartSourceMap::NotePart(std::string_view line) {
 }
 
 int ChartSourceMap::CommandEndLine(const std::vector<std::string>& lines, int line) {
-	if (line < 0 || line >= (int)lines.size()) { return line; }
+	return CommandEndLine((int)lines.size(), line, [&](int i) -> const std::string& { return lines[(size_t)i]; });
+}
+
+int ChartSourceMap::CommandEndLine(int count, int line, const std::function<const std::string&(int)>& lineAt) {
+	if (line < 0 || line >= count) { return line; }
 	// (.tmg の書き方 "#名前(" の命令だけ。.tja の命令 "#名前 値" は 1 行で終わる)
-	const std::string_view text = Text::RemoveCommentView(lines[(size_t)line]);
-	const std::string_view name = CommandName(text);
-	if (name.empty()) { return line; }
-	const size_t after = text.find('#') + 1 + name.size();
+	const std::string_view text = Text::RemoveCommentView(lineAt(line));
+	const std::string_view name = ChartSyntax::LineCommand(text);
+	if (name.size() < 2) { return line; }
+	const size_t after = (size_t)(name.data() - text.data()) + name.size();
 	if (after >= text.size() || text[after] != '(') { return line; }
-	return ChartSyntax::CommandEndLine(text, line, (int)lines.size(), [&](int i) { return Text::RemoveCommentView(lines[(size_t)i]); });
+	return ChartSyntax::CommandEndLine(text, line, count, [&](int i) { return Text::RemoveCommentView(lineAt(i)); });
 }
 
 std::vector<ChartSourceMap::Slot> ChartSourceMap::SlotsOf(const std::vector<std::string>& lines, const Measure& measure) {
@@ -80,19 +82,24 @@ int ChartSourceMap::BlockEndLine(int line) const {
 	return result;
 }
 
-void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::vector<std::string>& sourceFiles, const ChartLines& source) {
+void ChartSourceMap::Build(const ChartContent& chart, const ChartLines& source) {
 	Clear();
+	const std::vector<BarlineData>& barlines = chart.BarlineDatas;
 	const std::vector<std::string>& lines = source.lines;
-	// 小節線のファイル (sourceFiles の番号) → 文の並びのファイル (source.paths の番号)。
-	// 譜面のファイル (0) は、パスを比べずに 0 (読み込んだときと書き方が違っても外れないように)。取り込んだファイルはパスで探す
-	std::vector<int> fileOf(sourceFiles.size(), -1);
-	if (!fileOf.empty()) { fileOf[0] = 0; }
-	for (size_t f = 1; f < sourceFiles.size(); ++f) { fileOf[f] = source.FileIndex(sourceFiles[f]); }
-	auto lineOf = [&](const BarlineData& bar) {
-		if (bar.SourceLine < 0) { return -1; }
-		const int file = bar.SourceFile == 0 ? 0 : bar.SourceFile < (int)fileOf.size() ? fileOf[(size_t)bar.SourceFile] : -1;
-		return source.IndexAt(file, bar.SourceLine);
-	};
+	// 譜面が取り込んだ所 (chart.Includes の番号) → 文の並びの、取り込んだ所 (source.includes の番号)。
+	// 譜面のファイル (0) は、パスを比べずに 0 (読み込んだときと書き方が違っても外れないように)。取り込んだ所は、同じ所の同じ行から、同じパスのファイルを取り込んだもの
+	std::vector<int> fileOf((std::max)(chart.SourceFiles.size(), (size_t)1), 0);
+	for (size_t f = 1; f < fileOf.size(); ++f) { fileOf[f] = source.FileIndex(chart.SourceFiles[f]); }
+	std::map<IncludeSite, int> sites;
+	for (size_t k = 1; k < source.includes.size(); ++k) { sites.emplace(source.includes[k], (int)k); }
+	std::vector<int> siteOf((std::max)(chart.Includes.size(), (size_t)1), -1);
+	siteOf[0] = 0;
+	for (size_t k = 1; k < siteOf.size(); ++k) { // (取り込んだ行のある所は、いつも先に並んでいる)
+		const IncludeSite& site = chart.Includes[k];
+		const auto found = sites.find(IncludeSite{ siteOf[(size_t)site.Parent], site.Line, fileOf[(size_t)site.File] });
+		if (found != sites.end()) { siteOf[k] = found->second; }
+	}
+	auto lineOf = [&](const BarlineData& bar) { return source.IndexIn(siteOf[(size_t)bar.Include], bar.SourceLine); };
 	for (size_t i = 0; i < lines.size(); ++i) {
 		const std::string_view name = CommandName(lines[i]);
 		if (const LayerMark mark = LayerMarkOf(lines[i]); mark != LayerMark::None) { layerLines_.emplace_back((int)i, mark); }
@@ -183,7 +190,9 @@ void ChartSourceMap::Build(const std::vector<BarlineData>& barlines, const std::
 
 double ChartSourceMap::Measure::TimeAt(double fraction) const {
 	if (spans.empty()) { return start + (end - start) * fraction; }
-	const double at = fraction * (double)spans.size();
+	double at = fraction * (double)spans.size();
+	// (文字の番号に戻す: 番号 ÷ 数 × 数 は、数によって番号よりわずかに小さくなり、前の文字の終わりの時刻 (#DELAY の前) になってしまう)
+	if (const double whole = std::round(at); std::abs(at - whole) < 1e-9) { at = whole; }
 	const size_t k = (size_t)std::clamp(std::floor(at), 0.0, (double)spans.size() - 1);
 	const auto& [from, to] = spans[k];
 	return from + (to - from) * (at - (double)k);
@@ -217,6 +226,21 @@ bool ChartSourceMap::PositionOfLine(const std::vector<std::string>& lines, int l
 			for (const Slot& s : SlotsOf(lines, m)) {
 				if (s.line >= line) { break; }
 				++slot;
+			}
+			// 最後の文字と ',' の間に書いた命令は、次の小節の頭から効く
+			// (次の小節が別の流れ (ほかの段・#LAYERSTART の範囲) なら、この小節の終わりで表す)
+			if (m.slots > 0 && slot >= m.slots && it != byLine_.end()) {
+				const Measure& next = measures_[(size_t)*it];
+				bool same = NextLayerLine(line, next.firstLine) < 0;
+				for (int i = line + 1; i < next.firstLine && same; ++i) {
+					const std::string_view name = CommandName(lines[(size_t)i]);
+					same = name != "N" && name != "E" && name != "M";
+				}
+				if (same) {
+					barline = next.barline;
+					time = next.start;
+					return true;
+				}
 			}
 			barline = m.barline;
 			time = m.TimeAt((double)slot / (std::max)(1, m.slots));

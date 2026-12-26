@@ -18,6 +18,12 @@ constexpr double kEpsilon = 1e-9;
 using Field = double NoteTransform::*;
 using Group = NoteTransform::Group;
 
+// 命令の行の、1 つ目の引数 (無ければ空)
+std::string FirstArgument(std::string_view line) {
+	const std::vector<std::string> args = ChartSyntax::Arguments(std::string(line));
+	return args.empty() ? std::string() : args.front();
+}
+
 // まとまりごとの数の値
 constexpr Field kScrollFields[] = { &NoteTransform::scrollX, &NoteTransform::scrollY };
 constexpr Field kHitFields[] = { &NoteTransform::hitX, &NoteTransform::hitY };
@@ -273,6 +279,27 @@ void NoteTransform::Copy(Group group, const NoteTransform& from) {
 		return;
 	}
 	for (Field field : FieldsOf(group)) { this->*field = from.*field; }
+}
+
+void NoteTransform::CopySpawnHalf(bool spawnHalf, const NoteTransform& from) {
+	if (spawnHalf) {
+		spawn = from.spawn;
+		spawnSec = from.spawnSec;
+	}
+	else {
+		vanish = from.vanish;
+		vanishSec = from.vanishSec;
+	}
+}
+
+bool NoteTransform::WritesSpawn(std::string_view line) {
+	const std::string kind = FirstArgument(line);
+	return kind == "Spawn" || kind == "1";
+}
+
+bool NoteTransform::WritesVanish(std::string_view line) {
+	const std::string kind = FirstArgument(line);
+	return kind == "Vanish" || kind == "2";
 }
 
 // ------------------------------------------------------------
@@ -703,13 +730,14 @@ std::vector<std::string> TransformWriter::Commands(const NoteTransform& from, co
 	if (changed(Group::Color)) { commands.push_back("#COLOR(" + Number(to.colorR) + ", " + Number(to.colorG) + ", " + Number(to.colorB) + ")"); }
 	if (changed(Group::Alpha)) { commands.push_back("#ALPHA(" + Number(to.alpha) + ")"); }
 	if (changed(Group::Spawn)) {
-		// (前の命令は書き換えるので、出る・消えるの今の値をそのまま、起こる順に並べる (初めに出ているかは 1 つ目で決まる)。どちらも無ければ初めに戻す)
+		// (前の命令は書き換えるので、出る・消えるの今の値をそのまま、起こる順に並べる (初めに出ているかは 1 つ目で決まる)。どちらも無ければ初めに戻す。
+		//  片方だけをやめる命令は無いので、前に効いていた片方をやめるなら、初めに戻してから残りを書く)
 		const std::string spawn = "#NOTESPAWN(Spawn, " + SecText(to.spawnSec) + ")", vanish = "#NOTESPAWN(Vanish, " + SecText(to.vanishSec) + ")";
 		const bool vanishFirst = to.spawn && to.vanish && to.vanishSec > to.spawnSec;
+		if ((from.spawn && !to.spawn) || (from.vanish && !to.vanish) || (!to.spawn && !to.vanish)) { commands.push_back("#NOTESPAWN(Init)"); }
 		if (vanishFirst) { commands.push_back(vanish); }
 		if (to.spawn) { commands.push_back(spawn); }
 		if (to.vanish && !vanishFirst) { commands.push_back(vanish); }
-		if (!to.spawn && !to.vanish) { commands.push_back("#NOTESPAWN(Init)"); }
 	}
 	return commands;
 }

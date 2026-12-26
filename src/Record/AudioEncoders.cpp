@@ -4,6 +4,7 @@
 #include "Util/ChildProcess.h"
 #include "Util/Encoding.h"
 #include "Util/Text.h"
+#include "Util/WorkerThread.h"
 
 namespace tmg {
 
@@ -69,7 +70,7 @@ void AudioEncoders::Probe(const std::string& ffmpegPath, const std::string& exte
 	probedPath_ = ffmpegPath;
 	probedExtension_ = extension;
 	const std::string executable = Ffmpeg::Executable(ffmpegPath);
-	worker_ = std::thread([this, executable, extension] {
+	worker_ = WorkerThread::Start([this, executable, extension] {
 		// 書いてみるファイルは一時フォルダに (ほかのゲームと重ならないように、時刻を名前に入れる。終わったら消す)
 		std::error_code error;
 		const std::filesystem::path folder = std::filesystem::temp_directory_path(error) /
@@ -96,6 +97,12 @@ void AudioEncoders::Probe(const std::string& ffmpegPath, const std::string& exte
 		}
 		std::lock_guard<std::mutex> lock(mutex_);
 		result_ = std::move(result);
+	}, [this, extension](const std::string&) { // (調べられなかった: どれも使えないことにする)
+		std::lock_guard<std::mutex> lock(mutex_);
+		result_ = Result();
+		result_.done = true;
+		result_.extension = extension;
+		result_.states.assign(Candidates.size(), State::Missing);
 	});
 }
 

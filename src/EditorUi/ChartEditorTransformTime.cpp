@@ -87,13 +87,13 @@ void ChartEditor::DrawTimeRuler(const TimeAxisView& view, float top, float botto
 
 float ChartEditor::TransformBandsHeight() {
 	if (PrimaryEntry() == nullptr || !ctx_.scene.Is(SceneId::Playing)) { return 0; }
-	return (ctx_.session.chart.TMGChartFlag ? kRow : 0) + kRow + (ActiveGradation() != nullptr ? kGradRow : 0) + 4;
+	return (ctx_.session.chart.IsTmg() ? kRow : 0) + kRow + (ActiveGradation() != nullptr ? kGradRow : 0) + 4;
 }
 
 void ChartEditor::DrawTransformBands(const TimeAxisView& view, float top, float bottom) {
 	TransformState& t = transform_;
 	const Localization& lang = ctx_.lang;
-	const bool tmg = ctx_.session.chart.TMGChartFlag;
+	const bool tmg = ctx_.session.chart.IsTmg();
 	TransformEntry* primary = PrimaryEntry();
 	if (primary == nullptr) { return; }
 	gui::DrawList* draw = view.draw;
@@ -327,7 +327,7 @@ void ChartEditor::UpdateTransformBands(double mouseTime) {
 			for (std::optional<double> VisibleSpan::* member : { &VisibleSpan::appear, &VisibleSpan::move, &VisibleSpan::vanish }) {
 				if (span.*member) { span.*member = *(span.*member) + shift; }
 			}
-			span.Write(entry->desired, ctx_.session.chart.TMGChartFlag, entry->desired.suddenSpawn > 0);
+			span.Write(entry->desired, ctx_.session.chart.IsTmg(), entry->desired.suddenSpawn > 0);
 		}
 		break;
 	}

@@ -1,4 +1,5 @@
 ﻿#include "Editor/ChartHighlight.h"
+#include "Chart/ChartSyntax.h"
 #if TMG_EDITOR
 
 #include <cctype>
@@ -297,8 +298,7 @@ public:
 		if (start >= text_.size()) { return; }
 		// 命令
 		if (text_[start] == '#') {
-			size_t q = start + 1;
-			while (q < text_.size() && IsNameChar(text_[q])) { ++q; }
+			const size_t q = start + ChartSyntax::LineCommand(std::string_view(text_).substr(start)).size();
 			Set(start, q, Paint::Keyword);
 			const size_t comment = CommentStart(q, false);
 			Set(comment, text_.size(), Paint::Comment);

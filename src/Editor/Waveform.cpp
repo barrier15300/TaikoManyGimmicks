@@ -1,4 +1,5 @@
 ﻿#include "Editor/Waveform.h"
+#include "Util/WorkerThread.h"
 
 namespace tmg {
 
@@ -27,10 +28,11 @@ void Waveform::Load(const std::string& path, const Spectrogram::Settings& reques
 		return;
 	}
 	state_ = keep ? State::Ready : State::Loading;
-	worker_ = std::thread([this, path, settings] {
-		// (とても長い曲でメモリが足りないときなど: 例外がスレッドの外へ出ると落ちるので、読めなかったことにする)
-		try { result_ = Build(path, settings, cancel_); }
-		catch (const std::exception&) { result_.reset(); }
+	worker_ = WorkerThread::Start([this, path, settings] {
+		result_ = Build(path, settings, cancel_);
+		done_.store(true, std::memory_order_release);
+	}, [this](const std::string&) { // (とても長い曲でメモリが足りないときなど: 読めなかったことにする)
+		result_.reset();
 		done_.store(true, std::memory_order_release);
 	});
 }
@@ -94,6 +96,8 @@ std::shared_ptr<Waveform::Data> Waveform::Build(const std::string& path, const S
 	for (size_t i = 0; i < samples.size(); ++i) { squares[i + 1] = squares[i] + (double)samples[i] * samples[i]; }
 	if (cancel) { return nullptr; }
 	const size_t frames = samples.size() / hop + 1;
+	const double hopSec = data->rmsHopSec = (double)hop / pcm.rate;
+	const double centerSec = data->rmsCenterSec = (double)window / 2 / pcm.rate; // (窓の真ん中を時刻にする)
 	data->rms.resize(frames);
 	for (size_t k = 0; k < frames; ++k) {
 		const size_t begin = (std::min)(samples.size(), k * hop), end = (std::min)(samples.size(), begin + window);
@@ -109,8 +113,6 @@ std::shared_ptr<Waveform::Data> Waveform::Build(const std::string& path, const S
 	for (size_t k = 0; k < frames; ++k) { riseSum[k + 1] = riseSum[k] + rise[k]; }
 	const auto around = (size_t)std::lround(OnsetAverageSec / RmsHopSec);
 	const double floor = OnsetFloor * data->maxRms;
-	const double hopSec = (double)hop / pcm.rate;
-	const double centerSec = (double)window / 2 / pcm.rate; // 窓の真ん中を時刻にする
 	double lastOnset = -1e9, lastRise = 0;
 	for (size_t k = 1; k + 1 < frames; ++k) {
 		const size_t begin = k > around ? k - around : 0, end = (std::min)(frames, k + around + 1);
@@ -165,7 +167,7 @@ bool Waveform::MinMax(double t0, double t1, float& low, float& high) const {
 float Waveform::Rms(double t) const {
 	if (!data_ || data_->rms.empty() || !(t >= 0)) { return 0; }
 	// (前後の値の間を直線で補う: 拡大したときに段にならない)
-	const double at = t / RmsHopSec;
+	const double at = (std::max)(0.0, (t - data_->rmsCenterSec) / data_->rmsHopSec);
 	const auto k = (size_t)at;
 	if (k + 1 >= data_->rms.size()) { return k < data_->rms.size() ? data_->rms[k] : 0.0f; }
 	const auto f = (float)(at - (double)k);

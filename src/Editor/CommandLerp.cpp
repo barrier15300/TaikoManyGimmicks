@@ -13,10 +13,6 @@ namespace tmg {
 
 namespace {
 
-// 音符ごとに書けない命令 (譜面の構造を変えるもの)
-constexpr std::string_view kRefused[] = { "#START", "#END", "#BRANCHSTART", "#BRANCHEND", "#N", "#E", "#M", "#GRADATION", "#INCLUDE", "#VARIABLE", "#FUNCTION", "#RESETCOMMAND",
-	"#LAYERSTART", "#LAYERAND", "#LAYEREND" };
-
 // 一番外の区切りで分ける (括弧の中の区切りでは分けない)
 std::vector<std::string> SplitTop(std::string_view text, char delimiter) {
 	std::vector<std::string> parts(1);
@@ -53,7 +49,7 @@ std::optional<CommandLerp> CommandLerp::Parse(std::string_view source, bool tmg,
 		error = lang.Format("「{0}」は命令ではありません (#SCROLL のように書いてください)", line);
 		return std::nullopt;
 	}
-	if (std::find(std::begin(kRefused), std::end(kRefused), name) != std::end(kRefused)) {
+	if (NoteEditing::IsBoundary(name)) { // (譜面の構造や、後ろの命令の読み方を変えるもの)
 		error = lang.Format("{0} は、音符ごとに書けません", std::string(name));
 		return std::nullopt;
 	}

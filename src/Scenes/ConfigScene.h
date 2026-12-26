@@ -160,6 +160,7 @@ private:
 	const SettingInfo* editInfo_ = nullptr;
 	std::optional<Capture> capture_; // キー割り当て待ち
 	std::optional<Dropdown> dropdown_; // 開いているプルダウン
+	std::vector<Localization::Available> languages_; // 言語の一覧 (プルダウンを開いたときに読む)
 	const SettingInfo* pickingFor_ = nullptr; // フォルダを選ぶ窓を出している項目
 
 	bool pendingSave_ = false;  // 変えたがまだ保存していない (←→ を押し続けている間)

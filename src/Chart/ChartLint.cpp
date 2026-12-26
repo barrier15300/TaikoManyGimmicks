@@ -27,8 +27,7 @@ std::optional<ChartDiagnosis> ChartLint::Check(const std::string& path, std::str
 		// (コースごとに読む。乱数の種は決めておく)
 		for (const CourseInfo& course : info->courses) {
 			ChartData chart;
-			chart.TJAChartFlag = format == ChartFormat::Tja;
-			chart.TMGChartFlag = format == ChartFormat::Tmg;
+			chart.Format = format;
 			ChartResult<void> result;
 			if (format == ChartFormat::Tja) {
 				TjaChartParser parser(options, chart, 0);
@@ -60,8 +59,7 @@ ChartResult<void> ChartLint::ParseCourse(const std::string& path, std::string te
 		const CourseInfo* selected = info->FindCourse(course);
 		if (selected == nullptr && !info->courses.empty()) { selected = &info->courses.back(); }
 		if (selected == nullptr) { return ChartDiagnosis(ChartError::CourseNotFound, path); }
-		chart.TJAChartFlag = format == ChartFormat::Tja;
-		chart.TMGChartFlag = format == ChartFormat::Tmg;
+		chart.Format = format;
 		if (format == ChartFormat::Tja) {
 			TjaChartParser parser(options, chart, seed);
 			return parser.Parse(*source, *info, *selected);

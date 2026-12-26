@@ -190,7 +190,6 @@ public:
 	vk::PhysicalDevice gpu;
 	uint32_t encodeFamily = 0;
 	uint32_t computeFamily = 0;
-	std::string name;
 };
 
 std::optional<DeviceChoice> ChooseDevice(vk::Instance instance, const Dispatcher& d, std::string& reason) {
@@ -219,7 +218,6 @@ std::optional<DeviceChoice> ChooseDevice(vk::Instance instance, const Dispatcher
 		choice.gpu = gpu;
 		choice.encodeFamily = *encode;
 		choice.computeFamily = *compute;
-		choice.name = props.deviceName.data();
 		return choice;
 	}
 	reason = TrKey("H.264 の Vulkan Video エンコードができる GPU がありません");

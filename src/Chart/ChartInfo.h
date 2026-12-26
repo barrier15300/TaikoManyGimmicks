@@ -66,6 +66,8 @@ public:
 	ChartInfoReader();
 
 	ChartResult<ChartInfo> Read(const ChartSource& source) const;
+	// path のヘッダーだけを読む (曲リスト・譜面が決めるスキン。譜面の本体は文字列にしないので速い)。コースの行の範囲は使えない
+	ChartResult<ChartInfo> ReadFile(const std::string& path, ChartFormat format) const;
 
 	// URL の値 (WAVEURL:)。行のコメント除去は "//" で切るので "https://" も切れてしまう。
 	// 元の行から読み、行頭か空白の直後の "//" だけをコメントとみなす

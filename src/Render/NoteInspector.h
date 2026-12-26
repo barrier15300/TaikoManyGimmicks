@@ -37,7 +37,6 @@ private:
 	int wheelDelta_ = 0;
 	int scroll_ = 0;             // ホイールでの表示開始行
 	int lineCount_ = 0;
-	std::optional<int> labelWidth_;
 };
 
 } // namespace tmg

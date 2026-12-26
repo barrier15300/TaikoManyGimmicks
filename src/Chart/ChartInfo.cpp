@@ -100,6 +100,17 @@ ChartResult<ChartInfo> ChartInfoReader::Read(const ChartSource& source) const {
 	return info;
 }
 
+ChartResult<ChartInfo> ChartInfoReader::ReadFile(const std::string& path, ChartFormat format) const {
+	const auto header = ChartSource::LoadHeader(path, format);
+	if (!header) { return header.Error(); }
+	auto info = Read(*header);
+	if (info) { return info; }
+	// (書き方の間違いは、元のファイルの行の番号で知らせる)
+	const auto whole = ChartSource::Load(path, format, ChartSource::Includes::Skip);
+	if (!whole) { return whole.Error(); }
+	return Read(*whole);
+}
+
 std::string ChartInfoReader::UrlValue(std::string_view rawLine) {
 	const size_t colon = rawLine.find(':');
 	if (colon == std::string_view::npos) { return std::string(); }

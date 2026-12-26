@@ -20,11 +20,9 @@ int PlaySession::AwardHit(HitKind kind, int score, bool countBranch) {
 	const bool good = kind == HitKind::Good;
 	++(good ? chart.Good : chart.Ok);
 	AddCombo();
-	++chart.HitNote;
 	AddScore(chart.Score, score);
 	if (countBranch) {
 		++(good ? chart.BranchGood : chart.BranchOk);
-		++chart.BranchHitNote;
 		AddScore(chart.BranchScore, score); // 分岐条件 (#BRANCHSTART s) 用
 	}
 	chart.SoulProgress += good ? chart.SoulGain() : chart.SoulGain() / 2;
@@ -34,8 +32,7 @@ int PlaySession::AwardHit(HitKind kind, int score, bool countBranch) {
 void PlaySession::AwardBad(bool countBranch) {
 	++chart.Bad;
 	chart.Combo = 0;
-	++chart.HitNote;
-	if (countBranch) { ++chart.BranchBad; ++chart.BranchHitNote; }
+	if (countBranch) { ++chart.BranchBad; }
 	chart.SoulProgress -= chart.SoulAddProgress * 2;
 }
 
@@ -59,7 +56,6 @@ bool BranchSections::Enter(ChartData& chart, double time) {
 }
 
 void BranchSections::ResetBranchScore(ChartData& chart) {
-	chart.BranchHitNote = 0;
 	chart.BranchScore = 0;
 	chart.BranchGood = 0;
 	chart.BranchOk = 0;

@@ -61,6 +61,11 @@ public:
 	bool Same(Group group, const NoteTransform& other) const;
 	bool SameAll(const NoteTransform& other) const; // どのまとまりも同じか
 	void Copy(Group group, const NoteTransform& from);
+	// #NOTESPAWN の値の片方 (spawnHalf なら出る、でなければ消える) だけを写す
+	void CopySpawnHalf(bool spawnHalf, const NoteTransform& from);
+	// #NOTESPAWN の行が決めるのは、出る (Spawn) か・消える (Vanish) か (どちらでもなければ Init)
+	static bool WritesSpawn(std::string_view line);
+	static bool WritesVanish(std::string_view line);
 };
 
 // 見える区間: #SUDDEN と #NOTESPAWN をまとめて、音符が出る・動き出す・消える時刻にしたもの (どれも判定の何秒前か。負なら判定の後)

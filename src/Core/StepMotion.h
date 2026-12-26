@@ -16,9 +16,20 @@ public:
 	// 目標が delta 段動いた
 	void Push(int delta) {
 		if (delta == 0) { return; }
-		const bool idle = remaining_ == 0;
+		const double now = Clock::NowSec();
+		if (remaining_ == 0) {
+			remaining_ = -delta;
+			StartStep(now); // 1 段目の時間は積んだ後の段数で決める (選曲画面と同じ)
+			return;
+		}
+		const int side = remaining_ < 0 ? -1 : 1;
+		const double rate = StepRate(now);
 		remaining_ -= delta;
-		if (idle) { StartStep(Clock::NowSec()); } // 1 段目の時間は積んだ後の段数で決める (選曲画面と同じ)
+		if (remaining_ * side > 0) { return; } // (同じ向き: 今の 1 段はそのまま続ける)
+		// 動いている途中で向きが変わった: 今の 1 段を、来たほうへ戻る段にする (表示の位置は、今の所から続く)
+		remaining_ -= side;
+		StartStep(now);
+		stepStart_ -= (1 - rate) * stepDuration_;
 	}
 
 	// 経過時間に応じて段を消化する。毎ティック呼ぶ
@@ -34,14 +45,15 @@ public:
 	// 表示位置 - 目標位置 (段単位、小数)。0 なら目標に着いている
 	double Offset() const {
 		if (remaining_ == 0) { return 0; }
-		const double t = std::clamp((Clock::NowSec() - stepStart_) / stepDuration_, 0.0, 1.0);
+		const double t = StepRate(Clock::NowSec());
 		return remaining_ - (remaining_ < 0 ? -t : t);
 	}
 
-	bool IsMoving() const { return remaining_ != 0; }
 	void Reset() { remaining_ = 0; }
 
 private:
+	// 今の 1 段の進み (0〜1)
+	double StepRate(double now) const { return std::clamp((now - stepStart_) / stepDuration_, 0.0, 1.0); }
 	void StartStep(double start) {
 		stepStart_ = start;
 		stepDuration_ = 0.1 / std::pow(1.125, (std::max)(std::abs(remaining_), 1) - 1);

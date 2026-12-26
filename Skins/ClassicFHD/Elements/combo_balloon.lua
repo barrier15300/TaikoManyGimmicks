@@ -24,10 +24,10 @@ function M.update()
 	local combo = game.combo
 	if combo >= EVERY and combo // EVERY > last // EVERY then
 		shown, start = combo // EVERY * EVERY, game.now
-	elseif combo == except2 and combo // except2 > last // except2 then
-		shown, start = combo // except2 * except2, game.now
-	elseif combo == except1 and combo // except1 > last // except1 then
-		shown, start = combo // except1 * except1, game.now
+	elseif combo >= except2 and last < except2 then -- (1 フレームに 2 打以上入って、ちょうどの数を飛び越えることもある)
+		shown, start = except2, game.now
+	elseif combo >= except1 and last < except1 then
+		shown, start = except1, game.now
 	end
 	last = combo
 end

@@ -66,7 +66,10 @@ public:
 
 private:
 	void Follow(int index, bool triggered, bool down) {
-		if (triggered) { Set(index, true); }
+		if (triggered) {
+			Set(index, false); // (押したままに見えていても、間で離して押し直している)
+			Set(index, true);
+		}
 		else if (!down) { Set(index, false); }
 	}
 	void Clear() {

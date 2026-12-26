@@ -64,7 +64,6 @@ void State::StartEdit(Id id, const Rect& rect, const std::string& text, bool mul
 	StopEdit();
 	Activate(id, -1);
 	edit.id = id;
-	edit.window = window;
 	edit.initial = edit.value = text;
 	edit.rect = rect;
 	edit.multiline = multiline;
@@ -72,6 +71,7 @@ void State::StartEdit(Id id, const Rect& rect, const std::string& text, bool mul
 	edit.byMouse = byMouse;
 	edit.frame = frame;
 	view->Text().end = ui::UiView::TextEnd::None;
+	view->Text().multiline = multiline; // (複数行の欄では、Enter は改行)
 }
 
 void State::StopEdit() {
@@ -80,6 +80,7 @@ void State::StopEdit() {
 	editEndedFrame = frame;
 	if (Rml::Element* input = edit.input.get()) { input->Blur(); }
 	if (active.id == edit.id) { Deactivate(); }
+	view->Text().multiline = false;
 	edit = {};
 }
 

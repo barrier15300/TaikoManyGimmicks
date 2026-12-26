@@ -62,6 +62,7 @@ SettingActions::Result SettingActions::Change(GameContext& ctx, const SettingInf
 
 std::string SettingActions::Apply(GameContext& ctx, const SettingInfo& info) {
 	GameConfig& config = ctx.config;
+	if (std::string_view(info.name) == "ChartCreateMode") { ctx.SetCreateMode(config.ChartCreateMode); } // (譜面エディターのためではなく、遊ぶ人が決めた)
 	switch (info.effect) {
 	case SettingEffect::None:
 		break;
@@ -143,6 +144,7 @@ std::string SettingActions::Reload(GameContext& ctx) {
 	for (const SettingInfo& info : GameConfig::Settings()) {
 		const std::string value = loaded.ValueOf(info);
 		if (value == ctx.config.ValueOf(info)) { continue; }
+		if (ctx.CreateModeForEditor() && std::string_view(info.name) == "ChartCreateMode") { continue; } // (エディターのために入れている間は、そのまま)
 		if (std::string blocker = Blocker(ctx, info); !blocker.empty()) {
 			notes += "\n" + blocker;
 			continue;
@@ -174,8 +176,10 @@ bool SettingActions::Save(GameContext& ctx, std::string& message) {
 		message = ctx.lang.Tr("録画の書き出し中は保存できません");
 		return false;
 	}
+	GameConfig config = ctx.config;
+	if (ctx.CreateModeForEditor()) { config.ChartCreateMode = false; } // (譜面エディターを開くために入れただけなので、残さない)
 	std::string notice;
-	if (ctx.settings.Save(ctx.config, ctx.keys, ctx.lang, SettingsFile::DefaultPath, &notice)) {
+	if (ctx.settings.Save(config, ctx.keys, ctx.lang, SettingsFile::DefaultPath, &notice)) {
 		message = notice;
 		return true;
 	}

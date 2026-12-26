@@ -576,7 +576,7 @@ std::vector<ConfigScene::ListItem> ConfigScene::ListItems(const SettingInfo& inf
 		return items;
 	case SettingList::Languages:
 		// (直接入力は無し: Languages フォルダにあるものだけ)
-		for (const Localization::Available& language : Localization::List()) { add(language.code, language.name, language.code); }
+		for (const Localization::Available& language : languages_) { add(language.code, language.name, language.code); }
 		return items;
 	case SettingList::VideoEncoderArgs: {
 		// 今のエンコーダ (Auto なら選ぶもの) のおすすめ
@@ -623,6 +623,7 @@ void ConfigScene::OpenDropdown(const SettingInfo& info) {
 	if (info.list == SettingList::AudioEncoders) {
 		ctx_.audioEncoders.Probe(ctx_.config.FfmpegPath, ctx_.config.RecordExtension); // 初めてか、拡張子を変えたなら裏で調べ始める (0.2 秒ほど)
 	}
+	if (info.list == SettingList::Languages) { languages_ = Localization::List(); } // (言葉のファイルを読むので、毎フレームは調べない)
 	Dropdown dropdown;
 	dropdown.info = &info;
 	dropdown.mouseX = ctx_.mouse.X();

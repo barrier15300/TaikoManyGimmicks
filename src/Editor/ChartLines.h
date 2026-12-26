@@ -1,5 +1,6 @@
 #pragma once
 #include "Platform.h"
+#include "Chart/ChartTypes.h"
 
 namespace tmg {
 
@@ -14,6 +15,8 @@ public:
 	std::vector<std::string> paths;  // 読んだファイル (0 は譜面のファイル)
 	std::vector<std::string> keys;   // そのパスを比べる形 (ChartSource::PathKey)
 	std::vector<std::vector<int>> firstIndex; // ファイルの行ごとの、最初の展開した行 (取り込みがあるときだけ。無ければ -1)
+	std::vector<IncludeSite> includes;        // 取り込んだ所 (File は paths の番号。取り込みがあるときだけ)
+	std::vector<std::vector<int>> includeIndex; // 取り込んだ所ごとの、ファイルの行 → 展開した行 (取り込みがあるときだけ。無ければ -1)
 
 	// path の文 text を展開する (.tmg の #INCLUDE。取り込むファイルの文は texts (ChartSource::PathKey ごと) にあればそれ、無ければファイルから)。
 	// 展開できなければ (.tja・取り込むファイルを読めない など)、text の行そのまま
@@ -24,10 +27,12 @@ public:
 	static std::optional<std::vector<std::string>> ReadLines(const std::string& path);
 	// ファイル path の番号 (無ければ -1)
 	int FileIndex(const std::string& path) const;
-	// ファイル path の line 行目の、展開した行 (無ければ -1。何か所でも取り込んでいれば最初)
+	// ファイル path の line 行目の、展開した行 (無ければ -1。何か所でも取り込んでいれば最初。#INCLUDE の行なら、取り込んだ文の初めの行)
 	int IndexOf(const std::string& path, int line) const;
 	// ファイルの番号 file (paths の番号) の line 行目の、展開した行 (無ければ -1。何か所でも取り込んでいれば最初)
 	int IndexAt(int file, int line) const;
+	// 取り込んだ所 include (includes の番号) の line 行目の、展開した行 (無ければ -1)
+	int IndexIn(int include, int line) const;
 	// 展開した行 index の、元のファイルのパスと行
 	const std::string& PathOf(int index) const { return paths[(size_t)files[(size_t)index]]; }
 	int FileLineOf(int index) const { return fileLines[(size_t)index]; }

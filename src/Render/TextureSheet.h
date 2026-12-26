@@ -17,8 +17,7 @@ public:
 	// コマの周りの余白 (px)。補間で読むのはコマの縁の外側 1 画素までなので 2 で足りる (2D の描画はミップマップを使わない)
 	static inline constexpr int Gutter = 2;
 
-	Texture atlas;               // 余白を付けて並べ直した画像 (2 コマ以上のとき。各コマはこの一部)
-	std::vector<Texture> frames; // 各コマ (左上から横へ順に)
+	std::vector<Texture> frames; // 各コマ (左上から横へ順に。2 コマ以上なら、余白を付けて並べ直した 1 枚の画像の一部)
 	int width = 0;               // 元画像の大きさ
 	int height = 0;
 

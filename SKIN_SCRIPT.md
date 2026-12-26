@@ -54,7 +54,7 @@ return M
   ],
 ```
 
-ゲームの中で **F6** を押すと、スキンを読み直します。書き換えたら F6、で確かめられます。
+ゲームの中で **F6** を押すと、スキンを読み直します。書き換えたら F6、で確かめられます。変わっていない画像と音はそのまま使うので、すぐ終わります（ファイルの大きさと更新時刻で見分けます。絵が新しくならないときは、続けてもう一度 F6 を押すと、全部読み直します）。
 
 - 要素はいくつでも並べられます。同じ Lua を 2 回並べると、別々の 2 つとして動きます。
 - `Skins\Default\Elements` の Lua が、そのまま見本になります。
@@ -971,7 +971,7 @@ Lua の表の関数の代わりに、次のマクロで書きます（どれも�
 | `image.draw(x, y, コマ)`・`image.draw(x, y, tmg::DrawParams{…})` | `画像:draw(x, y, コマか描き方の表)` |
 | `image.number(値, x, y, tmg::NumberParams{…})` | `画像:number(…)` |
 | `image.draw_notes(小節線の色, 分岐の小節線の色)` | `gfx.notes(画像, { barline = … })` |
-| `image.width()`・`height()`・`frames()` | `画像.width`・`height`・`frames` |
+| `image.width()`・`height()`・`frames()`・`valid()`（読めたか。`tmg::Shader`・`tmg::VertexShader` にもある） | `画像.width`・`height`・`frames` |
 | `font.draw(文, x, y, 色, 縁の色, そろえ, 濃さ)`・`font.width(文)`・`font.size()` | `フォント:draw(…)`・`width`・`size` |
 | `tmg::text`・`rect`・`line`・`circle`・`bright`・`add_color`・`clip`・`clip_reset` | `gfx.text` など |
 | `tmg::blend(tmg::BlendAdd)` | `gfx.blend("add")` |

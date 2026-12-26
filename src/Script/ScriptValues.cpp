@@ -135,7 +135,7 @@ constexpr ScriptValues::Value kValues[] = {
 		if (song != nullptr && course >= 0 && course < SongData::kCourseCount) { Push(out, song->level[course]); }
 		else { out.Nil(); }
 	} },
-	{ "chart_type", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).TMGChartFlag ? "tmg" : "tja"); } },
+	{ "chart_type", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).IsTmg() ? "tmg" : "tja"); } },
 	{ "environment", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, EnvironmentName(Chart(s).Environment)); } },
 	{ "scroll_type", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, ScrollName(Chart(s).ScrollType)); } },
 	{ "play_speed", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).PlaySpeed); } },
@@ -144,7 +144,7 @@ constexpr ScriptValues::Value kValues[] = {
 	// ---- 進行 ----
 	{ "time", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).NowTime - Chart(s).BlankTime); } },
 	{ "bpm", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).NowBPM); } },
-	{ "hispeed", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).TMGChartFlag ? Chart(s).NowHiSpeed : 1.0); } },
+	{ "hispeed", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, Chart(s).IsTmg() ? Chart(s).NowHiSpeed : 1.0); } },
 	{ "bar", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, s.CurrentBar().index); } },
 	{ "bar_count", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, (std::max)(0, (int)Chart(s).BarlineDatas.size() - 1)); } },
 	{ "bar_progress", Where::Chart, [](ScriptOut& out, const Source& s) { Push(out, s.CurrentBar().progress); } },

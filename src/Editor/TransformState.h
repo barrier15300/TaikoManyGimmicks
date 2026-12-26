@@ -136,6 +136,15 @@ public:
 	int failedVersion = -1;  // 読めなかった版と、その理由
 	std::string error;
 	int serial = 0;          // ゲームが譜面を読み込んだ回数 (裏で読んだものが、前の譜面のものなら捨てる)
+
+	// 変えている値の譜面は、もうゲームに出ていない (元の譜面に戻した・ゲームが読み直した・書いた)
+	void Clear() {
+		ready = restore = active = false;
+		version = -1;
+		base = ChartData();
+		source = ChartLines();
+		map.Clear();
+	}
 };
 
 // 道具
@@ -241,25 +250,19 @@ enum class TransformDrag {
 	Delay, Appear, Motion, Vanish, SpanAll, Key, KeysAll,
 };
 
-class TransformState {
+// 譜面 1 つ分の作業 (選んでいる音符・変えている値)。別の譜面に移ったら、まるごと作り直す (ChartEditor::ForgetPreviousChart):
+// 前の譜面で選んでいた・変えていた音符を、新しい譜面の同じ位置の音符に当てはめて書かないように
+class TransformEdits {
 public:
-	TransformSettings settings;
 	std::vector<TransformKey> picks; // 選んでいる音符 (最後のものが、値を出す・つまむ音符)
 	TransformDraft draft;            // 変えている値
-	int version = 0;                 // draft (と書き方) を変えるたびに増える
-	std::string writeKey;            // 書き方の設定 (変わったら version を増やす)
 	int activeGrad = -1;             // 選んでいる音符の GRADATION (draft.grads の番号。無ければ -1)
 	int editKey = 0;                 // 動かすキー
-	int gradField = 0;               // グラフに出す値 (kGradFields の番号)
-	TransformOutput output;
-	TransformPreview preview;
 	std::vector<std::string> mismatches; // 書いても、決めた値と違う値になるところ
-	int mapGeneration = -1;          // 音符を探したときの mapGeneration_
 	bool dropEdits = false;          // 次に読み直したら、変えている値を捨てる (適用した)
 	// 戻す・やり直す
 	std::vector<TransformDraft> undo, redo;
 	TransformDraft committed;
-	int committedVersion = 0;
 	// つまむ
 	TransformDrag drag = TransformDrag::None;
 	TransformDraft dragStart;        // つまみ始めたときの値
@@ -272,13 +275,30 @@ public:
 	bool grabPending = false;        // 押したまま動かして選んだ音符を、次のフレームからつまむ
 	bool pressed = false;            // 左ボタンを押している (まだ、つまむか選ぶか決めていない)
 	int dragKey = -1;                // つまんでいるキー
+	int hoverLive = -1;              // 近くのものの一覧でマウスを乗せている音符 (live の番号)
+	// 命令を少しずつ変える (プロパティの欄)
+	bool lerpApplied = false;        // 変えた (進み方などを変えたら、変え直す)
+	std::vector<TransformKey> lerpPicks; //   そのとき選んでいた音符
+
+	bool HasChanges() const { return draft.HasChanges(); }
+};
+
+class TransformState : public TransformEdits {
+public:
+	TransformSettings settings;
+	int version = 0;                 // draft (と書き方) を変えるたびに増える
+	int committedVersion = 0;        // committed の版
+	std::string writeKey;            // 書き方の設定 (変わったら version を増やす)
+	int gradField = 0;               // グラフに出す値 (kGradFields の番号)
+	TransformOutput output;
+	TransformPreview preview;
+	int mapGeneration = -1;          // 音符を探したときの mapGeneration_
 	float lastClickX = -1e9f, lastClickY = -1e9f; // 前にクリックした位置 (重なっているものを順に選ぶ)
 	// 画面
 	double zoom = 0;                 // 倍率 (0 なら全体が入る大きさ)
 	double centerX = 0, centerY = 0; // パネルの真ん中に出す、ゲームの画面の座標
 	bool focused = false;            // パネル (トランスフォーム・プロパティなど) が入力を受けている (前のフレーム)
 	bool focusedNow = false;         //   (このフレーム。パネルが描くときに決める)
-	int hoverLive = -1;              // 近くのものの一覧でマウスを乗せている音符 (live の番号)
 	bool confirmOpen = false;        // 書く行を確かめる窓を開く
 	// プロパティの欄
 	std::string fieldId, fieldText;  // 入力している途中の文
@@ -292,10 +312,6 @@ public:
 	// 命令を少しずつ変える (プロパティの欄)
 	std::string lerpText;            // ひな形 (1 行に 1 つの命令)
 	std::string lerpError;           // 読めなかった理由
-	bool lerpApplied = false;        // 変えた (進み方などを変えたら、変え直す)
-	std::vector<TransformKey> lerpPicks; //   そのとき選んでいた音符
-
-	bool HasChanges() const { return draft.HasChanges(); }
 };
 
 } // namespace tmg
