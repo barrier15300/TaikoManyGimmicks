@@ -2,6 +2,7 @@
 
 #if TMG_EDITOR
 
+#include "Chart/ChartCommand.h"
 #include "Chart/ChartInfo.h"
 #include "Chart/ChartLint.h"
 #include "Chart/ChartSource.h"
@@ -36,20 +37,20 @@ public:
 	explicit BlockPlaces(const ChartLines& source) {
 		const int count = (int)source.lines.size();
 		continued_.assign((size_t)count, false);
-		enum class Kind { Course, Layer, Branch, Loop, If };
+		using Block = ChartCommand::Block;
 		class Open {
 		public:
-			Kind kind = Kind::Course;
+			Block kind = Block::Chart;
 			Place place;
 		};
 		std::vector<Open> now;
 		int blocks = 0;
-		const auto inside = [&](Kind kind) { return !now.empty() && now.back().kind == kind; };
-		const auto open = [&](Kind kind, int section) { now.push_back({ kind, { ++blocks, section } }); };
-		const auto close = [&](Kind kind) {
+		const auto inside = [&](Block kind) { return !now.empty() && now.back().kind == kind; };
+		const auto open = [&](Block kind, int section) { now.push_back({ kind, { ++blocks, section } }); };
+		const auto close = [&](Block kind) {
 			if (inside(kind)) { now.pop_back(); }
 		};
-		const auto next = [&](Kind kind) {
+		const auto next = [&](Block kind) {
 			if (inside(kind)) { ++now.back().place.section; }
 		};
 		const auto put = [&](int file) {
@@ -66,25 +67,23 @@ public:
 				continued_[(size_t)i + 1] = true;
 				put(source.files[(size_t)i + 1]);
 			}
-			if (name == "#START") {
-				now.clear();
-				open(Kind::Course, 0);
+			const ChartCommand* command = ChartCommand::Find(name);
+			if (command == nullptr) { continue; }
+			const Block kind = command->block;
+			if (kind == Block::None || kind == Block::Tempo || kind == Block::Jpos) { continue; } // (音符の並びを分けないもの)
+			switch (command->part) {
+			case ChartCommand::Part::Start:
+				if (kind == Block::Chart) { now.clear(); }
+				if (kind == Block::Branch) { close(kind); } // (#BRANCHEND の無い分岐は、次の #BRANCHSTART で閉じる)
+				open(kind, kind == Block::Branch ? kBefore : 0);
+				break;
+			case ChartCommand::Part::Next: next(kind); break;
+			case ChartCommand::Part::End:
+				if (kind == Block::Chart) { now.clear(); }
+				else { close(kind); }
+				break;
+			case ChartCommand::Part::None: break;
 			}
-			else if (name == "#END") { now.clear(); }
-			else if (name == "#LAYERSTART") { open(Kind::Layer, 0); }
-			else if (name == "#LAYERAND") { next(Kind::Layer); }
-			else if (name == "#LAYEREND") { close(Kind::Layer); }
-			else if (name == "#BRANCHSTART") {
-				close(Kind::Branch); // (#BRANCHEND の無い分岐は、次の #BRANCHSTART で閉じる)
-				open(Kind::Branch, kBefore);
-			}
-			else if (name == "#N" || name == "#E" || name == "#M") { next(Kind::Branch); }
-			else if (name == "#BRANCHEND") { close(Kind::Branch); }
-			else if (name == "#LOOP") { open(Kind::Loop, 0); }
-			else if (name == "#LOOPEND") { close(Kind::Loop); }
-			else if (name == "#IF") { open(Kind::If, 0); }
-			else if (name == "#ELSEIF" || name == "#ELSE") { next(Kind::If); }
-			else if (name == "#IFEND") { close(Kind::If); }
 		}
 		put(0);
 	}
@@ -402,8 +401,8 @@ private:
 		}
 		if (close < 0 || reached()) { return ends; }
 		// 囲みを閉じる行の前 (#LOOP・#IF なら、次の音符に付く。ほかは、囲みの最後の音符の終わりに、空白の音符が置かれる)
-		const std::string_view name = ChartSyntax::LineCommand(source_.lines[(size_t)close]);
-		const bool waits = name == "#LOOPEND" || name == "#ELSEIF" || name == "#ELSE" || name == "#IFEND";
+		const ChartCommand::Block block = ChartCommand::BlockOf(ChartSyntax::LineCommand(source_.lines[(size_t)close]));
+		const bool waits = block == ChartCommand::Block::Loop || block == ChartCommand::Block::If;
 		if (const int line = InsertLine(motion, close); line >= 0) { ends.push_back({ waits && k < flow.slots.size() ? flow.slots[k].time : flow.slots[k - 1].end, line, 0 }); }
 		return ends;
 	}

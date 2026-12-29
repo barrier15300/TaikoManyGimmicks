@@ -156,12 +156,6 @@ void NoteIndex::BuildFrom(const std::vector<Note>& notes, const ChartData& chart
 		// JPOSSCROLL の Default は「それまでの移動」を打ち消すので、過ぎる順にする
 		std::stable_sort(jposNotes_.begin(), jposNotes_.end(), [&](int a, int b) { return Before(notes, a, b); });
 	}
-	// ゴーゴーは最後に過ぎたものが効くので、過ぎる順にする (時刻は、書いた順に進むとは限らない)
-	std::vector<Step> events;
-	events.reserve(eventNotes_.size());
-	for (const int i : eventNotes_) { events.push_back({ notes[i].AbsTime, i, 0 }); }
-	SortSteps(events);
-	std::transform(events.begin(), events.end(), eventNotes_.begin(), [](const Step& event) { return event.note; });
 
 	if constexpr (std::is_same_v<Note, TMGNoteData>) {
 		gradationSlotOf_.assign(notes.size(), -1);

@@ -13,7 +13,7 @@ namespace tmg {
 // を持ち、使う側は「処理が起こりうるノーツ」だけを集めてから配列の順に並べ直して、旧実装と同じ処理を行う。
 //
 // #LAYERSTART で重ねた譜面 (.tmg) では、重ねたノーツ (TMGNoteData::Layer) が配列では後ろ、時刻では前になる。
-// 順序が結果に効くもの (叩く相手・JPOSSCROLL) は、重ねた譜面だけ時刻の順にする (Before・JposNotes)。ゴーゴーと歌詞は、いつも時刻の順 (EventNotes・LyricNotes)。
+// 順序が結果に効くもの (叩く相手・JPOSSCROLL) は、重ねた譜面だけ時刻の順にする (Before・JposNotes)。歌詞は、いつも時刻の順 (LyricNotes)。ゴーゴーなどの効く順は EffectList が決める。
 // 太鼓さん大次郎の再現でも、段の中に同じ時間のまとまりを重ねて書けるので、叩く相手とゴーゴーの炎は時刻の順にする (Before・GogoNotes)。
 //
 // 音符 (時刻・種類など) は読み込み後に変わらない。どの段で叩けるか (NoteState::branch) は分岐が決まったとき (BranchDirector) に変わるので、
@@ -118,14 +118,14 @@ public:
 	// 時刻が丸めの差しか違わないものは、それぞれまとめて、書かれた順のままにする
 	static void SortSteps(std::vector<Step>& steps);
 
-	// 種類ごとのノーツ番号 (配列の順。EventNotes は効く順、JposNotes も、重ねた譜面では時刻の順)
+	// 種類ごとのノーツ番号 (配列の順。JposNotes は、重ねた譜面では時刻の順)
 	const std::vector<int>& RollNotes() const { return rollNotes_; }        // 連打・風船 (5, 6, 7, 9)
 	const std::vector<int>& SuddenNotes() const { return suddenNotes_; }    // SUDDEN が付いたもの (とその連打の終点)
 	const std::vector<int>& JposNotes() const { return jposNotes_; }        // JPOSSCROLL
 	const std::vector<int>& SpawnNotes() const { return spawnNotes_; }      // NOTESPAWN (TMG)
 	const std::vector<int>& GradationNotes() const { return gradationNotes_; } // GRADATION の開始 (TMG)
 	// note がどの GRADATION の範囲にあるか (GradationNotes の添字。範囲外なら -1)
-	// 範囲は「開始ノーツから、次の開始・終了ノーツの手前まで」(NoteTimeline::ApplyGradation が書き換える範囲)
+	// 範囲は「開始ノーツから、次の開始・終了ノーツの手前まで」(NoteTimeline::ParamsOf が今の値を重ねる範囲)
 	int GradationSlotOf(int note) const { return note >= 0 && note < (int)gradationSlotOf_.size() ? gradationSlotOf_[note] : -1; }
 	const std::vector<int>& EventNotes() const { return eventNotes_; }      // ゴーゴー・LEVELHOLD
 	const TimeList& LyricNotes() const { return lyricNotes_; }              // 歌詞が変わるノーツ (時刻の順)

@@ -1,4 +1,5 @@
 ﻿#include "Editor/NoteEditing.h"
+#include "Chart/ChartCommand.h"
 #include "Chart/ChartSyntax.h"
 #include "Util/Text.h"
 
@@ -176,11 +177,8 @@ bool NoteEditing::Diff(const std::vector<std::string>& before, const std::vector
 std::string_view NoteEditing::CommandNameOf(std::string_view line) { return ChartSyntax::LineCommand(line); }
 
 bool NoteEditing::IsBoundary(std::string_view name) {
-	constexpr std::string_view names[] = {
-		"#GRADATION", "#RESETCOMMAND", "#INCLUDE", "#VARIABLE", "#FUNCTION", "#BRANCHSTART", "#BRANCHEND", "#N", "#E", "#M", "#START", "#END",
-		"#IF", "#ELSEIF", "#ELSE", "#IFEND", "#LOOP", "#LOOPEND", "#LAYERSTART", "#LAYERAND", "#LAYEREND",
-	};
-	return std::find(std::begin(names), std::end(names), name) != std::end(names);
+	const ChartCommand* command = ChartCommand::Find(name);
+	return command != nullptr && command->boundary;
 }
 
 namespace {

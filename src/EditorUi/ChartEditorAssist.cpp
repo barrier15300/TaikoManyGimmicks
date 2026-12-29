@@ -2,6 +2,7 @@
 #include "EditorUi/ChartEditor.h"
 #include "EditorUi/ChartEditorUi.h"
 #include "App/GameContext.h"
+#include "Chart/ChartCommand.h"
 #include "Chart/ChartSource.h"
 #include "Chart/ChartSyntax.h"
 #include "Chart/TmgChartParser.h"
@@ -181,14 +182,16 @@ void ChartEditor::UpdateCompletion(Document& doc) {
 		key = at.word.substr(1); // ('#' の後)
 		for (const CommandHelp& help : CommandHelp::All()) {
 			if (!tmg && help.tja == nullptr) { continue; } // (.tja では読まない、.tmg だけの命令)
+			const ChartCommand* command = ChartCommand::Find(help.name);
+			const bool bare = command != nullptr && command->noArgument; // (引数を取らないなら、"()" まで入れる)
 			CompletionItem item;
 			item.label = help.name;
 			if (tmg) {
-				item.insert = std::string(help.name) + (help.noArgument ? "()" : "(");
+				item.insert = std::string(help.name) + (bare ? "()" : "(");
 				item.detail = lang.Tr(help.tmg);
 			}
 			else {
-				item.insert = std::string(help.name) + (help.noArgument ? "" : " ");
+				item.insert = std::string(help.name) + (bare ? "" : " ");
 				item.detail = lang.Tr(help.tja);
 			}
 			all.push_back(std::move(item));

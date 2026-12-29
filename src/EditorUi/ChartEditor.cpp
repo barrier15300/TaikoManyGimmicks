@@ -6,6 +6,7 @@
 #include "App/SettingActions.h"
 #include "Scenes/PlayingScene.h"
 #include "App/ChartSetup.h"
+#include "Chart/ChartCommand.h"
 #include "Chart/ChartSource.h"
 #include "Chart/ChartLint.h"
 #include "Sdl/EditorWindow.h"
@@ -192,8 +193,8 @@ ChartEditor::ChartEditor(GameContext& ctx) : ctx_(ctx) {
 
 ChartEditor::~ChartEditor() {
 	if (lint_.worker.joinable()) { lint_.worker.join(); }
-	JoinDraft();
-	JoinTransformPreview();
+	draftJob_.Join();
+	transform_.preview.job.Join();
 	JoinTempo();
 	JoinJposConvert();
 	CloseWindow();
@@ -263,8 +264,8 @@ std::string ChartEditor::Open(bool activate) {
 
 void ChartEditor::Close() {
 	if (lint_.worker.joinable()) { lint_.worker.join(); }
-	JoinDraft();
-	JoinTransformPreview();
+	draftJob_.Join();
+	transform_.preview.job.Join();
 	JoinTempo();
 	JoinJposConvert();
 	ClearScrub();
@@ -517,7 +518,7 @@ void ChartEditor::RequestPlayAtLine(const std::string& path, int line) {
 	if (line >= 0 && chart != nullptr && MapUsable(*chart)) {
 		int found = 0;
 		double time = 0;
-		if (map_.PositionOfLine(mapSource_.lines, mapSource_.IndexOf(path, line), found, time)) { barline = found; }
+		if (loaded_->map.PositionOfLine(loaded_->source.lines, loaded_->source.IndexOf(path, line), found, time)) { barline = found; }
 	}
 	playRequest_ = barline;
 	SetStatus(ctx_.lang.Format("小節 {0} から再生します", barline) + KeyHint(EditorKey::Play, TrKey("{0} で止める")));
@@ -603,7 +604,7 @@ ChartEditor::Document* ChartEditor::FindDocument(const std::string& path) {
 }
 
 bool ChartEditor::IsChartFile(const std::string& path) const {
-	return IsLoadedChart(path) || mapSource_.FileIndex(path) >= 0 || draft_.source.FileIndex(path) >= 0;
+	return IsLoadedChart(path) || loaded_->source.FileIndex(path) >= 0 || (draft_ != nullptr && draft_->text->source.FileIndex(path) >= 0);
 }
 
 bool ChartEditor::IsLoadedChart(const std::string& path) const {
@@ -698,7 +699,7 @@ const ChartEditor::Document* ChartEditor::ChartDocument() const {
 
 ChartEditor::Document* ChartEditor::CourseDocument() { return loadError_.active ? FindDocument(loadError_.chart) : ChartDocument(); }
 
-const ChartData& ChartEditor::NotesChart() const { return NotesUseDraft() ? draft_.chart : ctx_.session.chart; }
+const ChartData& ChartEditor::NotesChart() const { return NotesUseDraft() ? draft_->chart : ctx_.session.chart; }
 
 ChartEditor::Document* ChartEditor::OpenDocument(const std::string& path, bool select, std::string& error) {
 	Document* doc = FindDocument(path);
@@ -883,43 +884,8 @@ public:
 		size_t first = 0;
 		while (first < line.size() && (line[first] == ' ' || line[first] == '\t')) { ++first; }
 		const std::string_view name = NoteEditing::CommandNameOf(line);
-		if (name == "#START") { start_ = index; }
-		else if (name == "#END") {
-			Close(start_, index);
-			start_ = -1;
-			layers_.clear();
-		}
-		else if (name == "#BRANCHSTART") {
-			branch_ = index;
-			section_ = -1;
-		}
-		else if (name == "#N" || name == "#E" || name == "#M") {
-			Close(section_, lastFilled_);
-			section_ = index;
-		}
-		else if (name == "#BRANCHEND") {
-			Close(section_, lastFilled_);
-			Close(branch_, index);
-			section_ = branch_ = -1;
-		}
-		else if (name == "#TEMPOSTART") { tempo_ = index; }
-		else if (name == "#JPOSSTART") { jpos_ = index; }
-		else if (name == "#TEMPOEND" || name == "#JPOSEND") {
-			int& open = name == "#TEMPOEND" ? tempo_ : jpos_;
-			Close(open, index);
-			open = -1;
-		}
-		else if (name == "#LAYERSTART") { layers_.push_back({ index, -1 }); }
-		else if ((name == "#LAYERAND" || name == "#LAYEREND") && !layers_.empty()) {
-			auto& [group, range] = layers_.back();
-			Close(range, lastFilled_);
-			if (name == "#LAYERAND") { range = index; }
-			else {
-				Close(group, index);
-				layers_.pop_back();
-			}
-		}
-		else if (name == "#GRADATION") {
+		if (const ChartCommand* command = ChartCommand::Find(name); command != nullptr) { AddBlock(command->block, command->part, index); }
+		if (name == "#GRADATION") {
 			// (引数の始まり: "#GRADATION(Set, …)" か "#GRADATION Set …")
 			std::string_view args = line.substr(first + name.size());
 			while (!args.empty() && (args.front() == '(' || args.front() == ' ' || args.front() == '\t')) { args.remove_prefix(1); }
@@ -942,6 +908,42 @@ public:
 	}
 
 private:
+	// 囲みを作る命令の行
+	void AddBlock(ChartCommand::Block block, ChartCommand::Part part, int index) {
+		using Block = ChartCommand::Block;
+		using Part = ChartCommand::Part;
+		switch (block) {
+		case Block::Chart:
+			AddPair(start_, part, index);
+			if (part == Part::End) { layers_.clear(); }
+			break;
+		case Block::Branch:
+			if (part != Part::Start) { Close(section_, lastFilled_); }
+			section_ = part == Part::Next ? index : -1;
+			if (part != Part::Next) { AddPair(branch_, part, index); }
+			break;
+		case Block::Tempo: AddPair(tempo_, part, index); break;
+		case Block::Jpos: AddPair(jpos_, part, index); break;
+		case Block::Layer:
+			if (part == Part::Start) { layers_.push_back({ index, -1 }); }
+			else if (!layers_.empty()) {
+				auto& [group, range] = layers_.back();
+				Close(range, lastFilled_);
+				if (part == Part::Next) { range = index; }
+				else {
+					Close(group, index);
+					layers_.pop_back();
+				}
+			}
+			break;
+		case Block::None: case Block::If: case Block::Loop: break; // (畳まない)
+		}
+	}
+	// 始まりと終わりだけの囲み (open: 開いている始まりの行)
+	void AddPair(int& open, ChartCommand::Part part, int index) {
+		if (part == ChartCommand::Part::End) { Close(open, index); }
+		open = part == ChartCommand::Part::Start ? index : -1;
+	}
 	void Close(int from, int to) {
 		if (from >= 0 && to > from) { regions_.emplace_back(from, to); }
 	}
@@ -1033,85 +1035,50 @@ void ChartEditor::UpdateLint() {
 	});
 }
 
-void ChartEditor::JoinDraft() {
-	if (draftJob_.worker.joinable()) { draftJob_.worker.join(); }
-}
-
 void ChartEditor::ResetDraft() {
-	const int generation = draft_.generation;
-	draft_ = DraftModel();
-	draft_.generation = generation;
+	draft_.reset();
+	draftFailed_.reset();
 }
 
 void ChartEditor::JoinTempo() {
 	if (tempo_.worker.joinable()) { tempo_.worker.join(); }
 }
 
-bool ChartEditor::DraftCurrent() const {
-	const Document* doc = ChartDocument();
-	return doc != nullptr && ChartDirty() && draft_.valid && draft_.version == ChartEditVersion();
-}
+bool ChartEditor::DraftCurrent() const { return NotesUseDraft() && draft_->version == ChartEditVersion(); }
 
-bool ChartEditor::NotesUseDraft() const {
-	const Document* doc = ChartDocument();
-	return doc != nullptr && ChartDirty() && draft_.valid;
-}
+bool ChartEditor::DraftFailed() const { return draftFailed_ != nullptr && draftFailed_->version == ChartEditVersion(); }
+
+bool ChartEditor::NotesUseDraft() const { return draft_ != nullptr && draft_->Mapped() && ChartDirty() && ChartDocument() != nullptr; }
 
 void ChartEditor::UpdateDraft() {
 #if TMG_EDITOR
-	// 読み終えたものを受け取る (まだ同じ文なら)
-	if (draftJob_.worker.joinable() && draftJob_.done.load(std::memory_order_acquire)) {
-		draftJob_.worker.join();
-		const Document* doc = ChartDocument();
-		if (doc != nullptr && ChartEditVersion() == draftJob_.version) {
-			if (draftJob_.ok) {
-				ChartData& chart = draftJob_.chart;
-				// (曲の時刻はそのまま、曲の前の空白をゲームの譜面に合わせる: ゲームは読み込むときに空白を足すことがある)
-				chart.ShiftTimes(ctx_.session.chart.BlankTime - chart.BlankTime);
-				draft_.chart = std::move(chart);
-				draft_.source = std::move(draftJob_.source);
-				draft_.map.Build(draft_.chart, draft_.source);
-				draft_.valid = draft_.map.Valid();
-				draft_.version = draftJob_.version;
-				draft_.error.clear();
-				++draft_.generation;
-			}
-			else {
-				draft_.failedVersion = draftJob_.version;
-				draft_.error = draftJob_.error;
-			}
-		}
-		draftJob_.chart = ChartData();
-	}
-	if (draftJob_.worker.joinable()) { return; } // (読んでいる途中)
-	if (draft_.valid && !ChartDirty()) { ResetDraft(); } // (保存した: もう使わない。大きな譜面では何百 MB にもなる)
-	// 読み込んでいる譜面のタブに未保存の変更があれば、その文を読む (読み込んでいる譜面のコース)
 	const Document* doc = ChartDocument();
 	const ChartData& cd = ctx_.session.chart;
-	if (doc == nullptr || !ChartDirty() || !ctx_.scene.Is(SceneId::Playing) || cd.SourcePath.empty()) { return; }
 	const int version = ChartEditVersion();
-	if (draft_.version == version || draft_.failedVersion == version) { return; }
-	std::string text = CurrentText(*doc);
-	// (取り込むファイルも、開いていれば今の文で読む)
-	std::map<std::string, std::string> texts = ChartTexts(false);
-	draftJob_.source = ChartLines(); // (展開は裏で: #INCLUDE の多い譜面では重い)
-	draftJob_.version = version;
-	draftJob_.ok = false;
-	draftJob_.error.clear();
-	draftJob_.done = false;
-	ChartReadOptions options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, cd.Environment);
-	options.RandomRate = 0; // (書いてある音符のまま出す)
-	draftJob_.worker = WorkerThread::Start([this, path = doc->path, text = std::move(text), texts = std::move(texts), options = std::move(options), course = cd.SourceCourse]() mutable {
-		draftJob_.source = ChartLines::Expand(path, text, texts);
-		const ChartResult<void> result = ChartLint::ParseCourse(path, std::move(text), options, ctx_.lang, course, draftJob_.chart, 0, &texts);
-		draftJob_.ok = (bool)result;
-		if (!result) { draftJob_.error = result.Error().line > 0 ? ctx_.lang.Format("{0} 行目: {1}", result.Error().line, result.Error().Reason(ctx_.lang)) : result.Error().Reason(ctx_.lang); }
-		draftJob_.done.store(true, std::memory_order_release);
-	}, [this](const std::string& reason) { // (メモリが足りないときなど: 読めなかったことにする)
-		draftJob_.ok = false;
-		draftJob_.error = reason;
-		draftJob_.done.store(true, std::memory_order_release);
-	});
+	// 読み終えたものを受け取る (まだ同じ文で、読んでいる間にゲームが読み直して、曲の前の空白が変わっていなければ)
+	if (std::unique_ptr<ParsedChart> read = draftJob_.Take(); read != nullptr && doc != nullptr && read->version == version) {
+		constexpr double kSameBlank = 1e-6;
+		if (!read->ok) { draftFailed_ = std::move(read); }
+		else if (std::abs(read->chart.BlankTime - cd.BlankTime) < kSameBlank) {
+			draft_ = std::move(read);
+			++draftGeneration_;
+		}
+	}
+	if (draftJob_.Running()) { return; } // (読んでいる途中)
+	if (draft_ != nullptr && !ChartDirty()) { ResetDraft(); } // (保存した: もう使わない。大きな譜面では何百 MB にもなる)
+	// 読み込んでいる譜面のタブに未保存の変更があれば、その文を読む (読み込んでいる譜面のコース)
+	if (doc == nullptr || !ChartDirty() || !ctx_.scene.Is(SceneId::Playing) || cd.SourcePath.empty()) { return; }
+	if ((draft_ != nullptr && draft_->version == version) || DraftFailed()) { return; }
+	ChartReadJob::Request request;
+	request.version = version;
+	request.path = doc->path;
+	request.text = CurrentText(*doc);
+	request.texts = ChartTexts(false); // (取り込むファイルも、開いていれば今の文で読む)
+	request.options = ChartSetup::ReadOptions(ctx_.config, ctx_.skin, cd.Environment);
+	request.options.RandomRate = 0; // (書いてある音符のまま出す)
+	request.course = cd.SourceCourse;
+	request.blank = cd.BlankTime;
+	draftJob_.Start(std::move(request), ctx_.lang);
 #endif
 }
 
@@ -1179,7 +1146,7 @@ void ChartEditor::AfterProgrammaticEdit(Document& doc) {
 void ChartEditor::ForgetPreviousChart() {
 	static_cast<TransformEdits&>(transform_) = TransformEdits();
 	ClearScrub();
-	JoinDraft();
+	draftJob_.Join();
 	ResetDraft();
 	snap_ = NotesSnapshot();
 	rollStart_.reset();
@@ -1231,22 +1198,23 @@ void ChartEditor::UpdateSourceMap() {
 	if (!mapStale_) { return; }
 	const ProfileScope profile("sourceMap");
 	mapStale_ = false;
-	map_.Clear();
-	mapSource_.lines.clear();
+	loaded_ = std::make_shared<const ChartText>();
 	const Document* doc = ChartDocument();
 	if (doc == nullptr) { return; }
 	// (読み込んだときのファイルの中身 = 最後に読んだ・保存した文。#INCLUDE は展開する: 小節線の行は、展開した行)
-	mapSource_ = ChartLines::Expand(doc->path, doc->savedText, ChartTexts(true));
-	map_.Build(TransformBase(), mapSource_);
+	auto text = std::make_shared<ChartText>();
+	text->source = ChartLines::Expand(doc->path, doc->savedText, ChartTexts(true));
+	text->map.Build(TransformBase(), text->source);
+	loaded_ = std::move(text);
 	++mapGeneration_;
-	if (mapSource_.Included()) { // (取り込むファイルのタブは、取り込む側の譜面で確かめ直す)
+	if (loaded_->source.Included()) { // (取り込むファイルのタブは、取り込む側の譜面で確かめ直す)
 		for (const auto& other : docs_) { other->lintStale = other->lintStale || !IsLoadedChart(other->path); }
 	}
 	rollStart_.reset(); // (小節が変わったかもしれないので、置きかけの連打はやめる)
 }
 
 bool ChartEditor::MapUsable(const Document& doc) const {
-	return map_.Valid() && !mapStale_ && !reloadRequested_ && !ChartDirty() && IsChartFile(doc.path);
+	return loaded_->map.Valid() && !mapStale_ && !reloadRequested_ && !ChartDirty() && IsChartFile(doc.path);
 }
 
 void ChartEditor::UpdateFont() {
@@ -2955,7 +2923,7 @@ void ChartEditor::RunTests() {
 		if (undoTestStage_ == 0) {
 			// ("tf" なら、置く代わりに TMG_EDITOR_TEST_TF を適用する: 取り込むファイルもまとめて書き換えたものを、まとめて戻す)
 			if (const char* script = std::getenv("TMG_EDITOR_TEST_TF"); mode.starts_with("tf") && script != nullptr) { RunTransformTest(script); }
-			else if (const ChartSourceMap::Measure* measure = map_.MeasureOfBarline(1)) { PlaceNote(*measure, 8, 1, '2'); }
+			else if (const ChartSourceMap::Measure* measure = loaded_->map.MeasureOfBarline(1)) { PlaceNote(*measure, 8, 1, '2'); }
 		}
 		else if (undoTestStage_ == 1) { UndoRedo(*chart, false); }
 		else if (undoTestStage_ == 2 && last == 3) { UndoRedo(*chart, true); }
@@ -2991,7 +2959,7 @@ void ChartEditor::RunTests() {
 		return value;
 	};
 	auto measureOf = [&](const std::string& text) {
-		const ChartSourceMap::Measure* measure = map_.MeasureOfBarline(integer(text));
+		const ChartSourceMap::Measure* measure = loaded_->map.MeasureOfBarline(integer(text));
 		if (measure == nullptr) { SetStatus("TMG_EDITOR_TEST: no such measure", true); }
 		return measure;
 	};

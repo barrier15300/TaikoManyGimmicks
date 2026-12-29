@@ -34,11 +34,11 @@ void SongSelectScene::RefreshBoxes() {
 	libraryGeneration_ = ctx_.songs.Generation();
 
 	if (reloaded) {
-		// 同じ曲・同じ名前のジャンルの箱へ。無ければ同じ位置 (範囲に収める) のまま
+		// 同じ曲・同じフォルダのジャンルの箱へ。無ければ同じ位置 (範囲に収める) のまま
 		for (int i = 0; i < (int)boxes_.size(); ++i) {
 			const SongBox& box = *boxes_[i];
 			const bool same = box.IsGenre()
-				? cursorSongPath_.empty() && !cursorGenreName_.empty() && box.genre->name == cursorGenreName_
+				? cursorSongPath_.empty() && !cursorGenreFolder_.empty() && box.genre->folder == cursorGenreFolder_
 				: !cursorSongPath_.empty() && ctx_.songs.Songs()[box.songIndex].path == cursorSongPath_;
 			if (same) {
 				boxIndex_ = i;
@@ -60,25 +60,19 @@ void SongSelectScene::RefreshBoxes() {
 
 void SongSelectScene::RememberCursor() {
 	cursorSongPath_.clear();
-	cursorGenreName_.clear();
+	cursorGenreFolder_.clear();
 	const SongBox* box = CurrentBox();
 	if (box == nullptr) { return; }
-	if (box->IsGenre()) { cursorGenreName_ = box->genre->name; }
+	if (box->IsGenre()) { cursorGenreFolder_ = box->genre->folder; }
 	else if (box->songIndex >= 0 && box->songIndex < (int)ctx_.songs.Songs().size()) { cursorSongPath_ = ctx_.songs.Songs()[box->songIndex].path; }
 }
 
-void SongSelectScene::UpdateSelectedFolder() {
-	if (folderBoxIndex_ == boxIndex_ && folderGeneration_ == ctx_.songs.Generation()) { return; }
-	folderBoxIndex_ = boxIndex_;
-	folderGeneration_ = ctx_.songs.Generation();
+std::filesystem::path SongSelectScene::SelectedFolder() const {
+	// (箱そのものは見ない: 曲の一覧を読み直した後、選曲画面へ戻るまでは、前の箱がもう無い)
+	if (!cursorGenreFolder_.empty()) { return cursorGenreFolder_; }
 	const std::vector<std::filesystem::path> roots = ctx_.config.SongFolderPaths();
-	std::filesystem::path folder = roots.empty() ? std::filesystem::path("Songs") : roots.front();
-	const SongBox* box = CurrentBox();
-	if (box != nullptr && box->IsGenre()) { folder = box->genre->folder; }
-	else if (box != nullptr && box->songIndex >= 0 && box->songIndex < (int)ctx_.songs.Songs().size()) {
-		folder = GenreIni::FolderOf(Encoding::ToPath(ctx_.songs.Songs()[box->songIndex].path), roots);
-	}
-	ctx_.selectedGenreFolder = folder;
+	if (!cursorSongPath_.empty()) { return GenreIni::FolderOf(Encoding::ToPath(cursorSongPath_), roots); }
+	return roots.empty() ? std::filesystem::path("Songs") : roots.front();
 }
 
 const SongBox* SongSelectScene::CurrentBox() const {
@@ -92,7 +86,6 @@ const SongBox* SongSelectScene::CurrentBox() const {
 
 void SongSelectScene::Update() {
 	if (libraryGeneration_ != ctx_.songs.Generation()) { RefreshBoxes(); }
-	UpdateSelectedFolder();
 	AdvanceMotion();
 
 	bool rightClicked = false;

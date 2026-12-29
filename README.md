@@ -31,6 +31,19 @@ You can also clone it from Visual Studio 2026.
 2. Choose the `Windows Debug` or `Windows Release` configuration in the toolbar.
 3. Select `TaikoManyGimmicks.exe` as the startup item, then press F5 to build and run.
 
+To build without opening Visual Studio, run `build_tmg.bat` in the repository folder. It works in a plain Command Prompt or PowerShell:
+```cli
+.\build_tmg.bat
+.\build_tmg.bat debug
+```
+It uses the compiler and the CMake of Visual Studio, and the same build folders as Visual Studio (`out/build/windows-release` and `out/build/windows-debug`). Options after `release` or `debug` go to `cmake --preset`, for example `.\build_tmg.bat release -DTMG_TESTS=ON`.
+
+To run CMake yourself, use the "x64 Native Tools Command Prompt for VS". The game is 64-bit only, and the "Developer Command Prompt for VS" compiles for 32-bit by default. If you configured with a 32-bit compiler once, add `--fresh` to configure again:
+```cli
+cmake --preset windows-release --fresh
+cmake --build --preset windows-release
+```
+
 The first build downloads the sources of SDL3, FreeType, RmlUi and other libraries and builds them into the executable, so it needs an internet connection. The executable is written to `x64/<Configuration>/` (for example, `x64/Debug/`). The build also copies the `Skins` and `Languages` folders next to it.
 
 ### Build the Current Version (Linux)
@@ -50,7 +63,7 @@ cmake --build --preset linux-release -j
 The first build downloads the sources of SDL3, RmlUi and other libraries and builds them into the executable. The executable is written to `x64/Release/TaikoManyGimmicks`. To draw Japanese text, the game needs a Japanese font: it uses one that fontconfig finds (such as `fonts-noto-cjk`), or the font file named by the `TMG_FONT` environment variable.
 
 ### Run the Tests
-The `tests/` folder has component tests for chart parsing, conversion, and text helpers. They need no window, sound device, or chart files. They are off by default. In a developer command prompt (or a shell on Linux, with `linux-release`):
+The `tests/` folder has component tests for chart parsing, conversion, and text helpers. They need no window, sound device, or chart files. They are off by default. In the "x64 Native Tools Command Prompt for VS" (or a shell on Linux, with `linux-release`):
 ```sh
 cmake --preset windows-release -DTMG_TESTS=ON
 cmake --build --preset windows-release --target tmg_tests

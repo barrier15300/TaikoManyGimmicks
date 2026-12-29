@@ -108,7 +108,7 @@ const std::vector<SettingInfo>& GameConfig::Settings() {
 		Def("DrawRangeWidth", &G::DrawRangeWidth, C::Display, "描画範囲 (横)", "動くものを描くとき、画面の中心から左右この範囲 (±px) だけを描く。px はスキンのエミュレート解像度 (ふつうは 1280 × 720) のもので、画面の大きいスキンでは、その割合で広がる (旧 DrawingOperationRangeWidth)").Min(0).Step(100).Unit("px").Effect(E::DrawRange),
 		Def("DrawRangeHeight", &G::DrawRangeHeight, C::Display, "描画範囲 (縦)", "動くものを描くとき、画面の中心から上下この範囲 (±px) だけを描く。px はスキンのエミュレート解像度 (ふつうは 1280 × 720) のもので、画面の大きいスキンでは、その割合で広がる (旧 DrawingOperationRangeHeight)").Min(0).Step(100).Unit("px").Effect(E::DrawRange),
 		Def("RandomRate", &G::RandomRate, C::Game, "ランダム", "譜面のドンとカッを入れ替える確率 (0〜100%)").Range(0, 100).Step(5).Unit("%").Presets({ 0, 25, 50, 100 }).OutsidePlaying(),
-		Def("RollSpeed", &G::RollSpeed, C::Game, "オートの連打の速さ", "オート演奏で連打を叩く速さ (打/秒)").Min(0).Step(1).Unit("打/秒"),
+		Def("RollSpeed", &G::RollSpeed, C::Game, "オートの連打の速さ", "オート演奏で連打を叩く速さ (打/秒)。演奏中は変えられません").Min(0).Step(1).Unit("打/秒").OutsidePlaying(), // (途中で変えると、演奏データから書き出した動画の打数と食い違う)
 		Def("KeyRepeatDelay", &G::KeyRepeatDelay, C::Game, "長押しのくり返しまで (DAS)", "選曲画面・設定画面でキーを押し続けたとき、くり返して動き始めるまでの時間 (ms)").Range(0, 2000).Step(10).Unit("ms"),
 		Def("KeyRepeatInterval", &G::KeyRepeatInterval, C::Game, "長押しのくり返しの間隔 (ARR)", "選曲画面・設定画面でキーを押し続けたとき、くり返して動く間隔 (ms)。0 なら毎フレーム動きます").Range(0, 1000).Step(5).Unit("ms"),
 		Def("ChartCreateMode", &G::ChartCreateMode, C::Game, "譜面制作モード", "譜面を作るためのモード。入れると、譜面が止まった状態で開きます。成績と演奏データは残りません").OutsidePlaying(),

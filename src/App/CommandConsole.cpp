@@ -31,7 +31,7 @@ std::vector<T> Matching(const std::vector<T>& items, std::string_view typed, Nam
 
 } // namespace
 
-CommandConsole::CommandConsole(GameContext& ctx) : ctx_(ctx) {
+CommandConsole::CommandConsole(GameContext& ctx, std::function<std::filesystem::path()> chartFolder) : ctx_(ctx), chartFolder_(std::move(chartFolder)) {
 	BuildCommands();
 }
 
@@ -251,12 +251,7 @@ void CommandConsole::BuildCommands() {
 			if (ctx_.scene.Is(SceneId::ChartLoad) || ctx_.scene.Is(SceneId::Playing)) {
 				return lang.Tr("譜面を作れるのは、選曲画面などにいるときです (演奏画面・読み込み中は作れません)");
 			}
-			std::filesystem::path folder = ctx_.selectedGenreFolder;
-			if (folder.empty()) {
-				const std::vector<std::filesystem::path> roots = ctx_.config.SongFolderPaths();
-				folder = roots.empty() ? std::filesystem::path("Songs") : roots.front();
-			}
-			const std::filesystem::path directory = folder / Encoding::ToPath(name);
+			const std::filesystem::path directory = chartFolder_() / Encoding::ToPath(name);
 			const std::filesystem::path file = directory / Encoding::ToPath(name + "." + extension);
 			std::error_code error;
 			if (std::filesystem::exists(file, error)) { return lang.Format("{0} はもうあります", Encoding::FromPath(file)); }

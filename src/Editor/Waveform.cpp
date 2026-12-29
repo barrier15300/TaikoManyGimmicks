@@ -28,8 +28,8 @@ void Waveform::Load(const std::string& path, const Spectrogram::Settings& reques
 		return;
 	}
 	state_ = keep ? State::Ready : State::Loading;
-	worker_ = WorkerThread::Start([this, path, settings] {
-		result_ = Build(path, settings, cancel_);
+	worker_ = WorkerThread::Start([this, path, settings, previous = data_] {
+		result_ = Build(path, settings, previous, cancel_);
 		done_.store(true, std::memory_order_release);
 	}, [this](const std::string&) { // (とても長い曲でメモリが足りないときなど: 読めなかったことにする)
 		result_.reset();
@@ -52,7 +52,7 @@ void Waveform::Poll() {
 }
 
 // (ワーカースレッド) 曲を 1 チャンネルにして、最小・最大の段・RMS・立ち上がりを作る。読めなければ nullptr
-std::shared_ptr<Waveform::Data> Waveform::Build(const std::string& path, const Spectrogram::Settings& settings, const std::atomic<bool>& cancel) {
+std::shared_ptr<Waveform::Data> Waveform::Build(const std::string& path, const Spectrogram::Settings& settings, const std::shared_ptr<const Data>& previous, const std::atomic<bool>& cancel) {
 	audio::Pcm pcm;
 	if (!audio::DecodeMono(path, pcm, &cancel) || pcm.rate <= 0) { return nullptr; }
 	auto data = std::make_shared<Data>();
@@ -137,6 +137,23 @@ std::shared_ptr<Waveform::Data> Waveform::Build(const std::string& path, const S
 	auto spectrum = std::make_shared<Spectrogram>(Spectrogram::Build(samples, pcm.rate, settings, cancel));
 	if (cancel) { return nullptr; }
 	data->spectrum = std::move(spectrum);
+
+	// BPM の推定用 (既定の作り方。FFT を GPU で行うかだけは、見るほうに合わせる)
+	Spectrogram::Settings standard;
+	standard.gpu = settings.gpu;
+	if (previous && previous->tempoSpectrum && previous->rate == data->rate && previous->frames == data->frames) { data->tempoSpectrum = previous->tempoSpectrum; }
+	else {
+		const Spectrogram built = settings == standard ? Spectrogram() : Spectrogram::Build(samples, pcm.rate, standard, cancel);
+		if (cancel) { return nullptr; }
+		const Spectrogram& source = settings == standard ? *data->spectrum : built;
+		auto tempo = std::make_shared<Spectrogram>();
+		tempo->settings = source.settings;
+		tempo->columns = source.columns;
+		tempo->secPerColumn = source.secPerColumn;
+		tempo->firstColumnSec = source.firstColumnSec;
+		tempo->strength = source.strength;
+		data->tempoSpectrum = std::move(tempo);
+	}
 	return data;
 }
 
@@ -178,6 +195,10 @@ float Waveform::MaxRms() const { return data_ ? data_->maxRms : 0.0f; }
 
 std::shared_ptr<const Spectrogram> Waveform::Spectrum() const {
 	return data_ ? data_->spectrum : nullptr;
+}
+
+std::shared_ptr<const Spectrogram> Waveform::TempoSpectrum() const {
+	return data_ ? data_->tempoSpectrum : nullptr;
 }
 
 const std::vector<double>& Waveform::Onsets() const {

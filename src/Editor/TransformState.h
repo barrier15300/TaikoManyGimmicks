@@ -6,11 +6,11 @@
 #include "Editor/LineDiff.h"
 #include "Editor/NoteEditing.h"
 #include "Editor/NoteTransform.h"
+#include "Editor/ParsedChart.h"
 #include <array>
-#include <atomic>
 #include <functional>
 #include <map>
-#include <thread>
+#include <memory>
 
 namespace tmg {
 
@@ -118,35 +118,25 @@ public:
 // 入れ替えるのは PlayingScene (譜面制作モードで止めているとき)
 class TransformPreview {
 public:
-	// 裏で読んでいるもの
-	std::thread worker;
-	std::atomic<bool> done = false;
-	int jobVersion = -1, jobSerial = -1;
-	bool jobOk = false;
-	std::string jobError;
-	ChartData jobChart;
-	ChartLines jobSource;    // その文 (#INCLUDE を展開した行)
-	ChartSourceMap jobMap;
-	// 入れ替え
-	bool ready = false;      // jobChart と入れ替えるのを待っている
-	bool restore = false;    // 元の譜面に戻すのを待っている
+	ChartReadJob job;                       // 変えた値を書いた文を、裏で読む
+	std::unique_ptr<ParsedChart> ready;     // 読めたもの (ゲームの譜面と入れ替えるのを待っている)
+	bool restore = false;                   // 元の譜面に戻すのを待っている
 	// 入れ替えた後
-	bool active = false;     // ゲームに出ているのは、変えている値の譜面
-	int version = -1;        //   その版 (TransformState::version)
-	ChartData base;          //   入れ替える前の譜面
-	ChartLines source;       //   出ている譜面の文 (#INCLUDE を展開した行) と、その対応
-	ChartSourceMap map;
-	int failedVersion = -1;  // 読めなかった版と、その理由
+	std::shared_ptr<const ChartText> shown; // ゲームに出ている、変えている値の譜面の文と対応 (出ていなければ無い)
+	int version = -1;                       //   その版 (TransformState::version)
+	ChartData base;                         //   入れ替える前の譜面
+	int failedVersion = -1;                 // 読めなかった版と、その理由
 	std::string error;
-	int serial = 0;          // ゲームが譜面を読み込んだ回数 (裏で読んだものが、前の譜面のものなら捨てる)
 
-	// 変えている値の譜面は、もうゲームに出ていない (元の譜面に戻した・ゲームが読み直した・書いた)
+	// ゲームに出ているのは、変えている値の譜面
+	bool Active() const { return shown != nullptr; }
+	// 変えている値の譜面は、もうゲームに出ていない (元の譜面に戻した・ゲームが読み直した・書いた)。待っているものも捨てる
 	void Clear() {
-		ready = restore = active = false;
+		ready.reset();
+		restore = false;
+		shown.reset();
 		version = -1;
 		base = ChartData();
-		source = ChartLines();
-		map.Clear();
 	}
 };
 

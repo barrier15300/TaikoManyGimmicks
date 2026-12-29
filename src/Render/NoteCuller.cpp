@@ -64,7 +64,7 @@ std::pair<double, double> NoteCuller::EaseRange(const GradationEase& ease) {
 
 std::pair<double, double> NoteCuller::ComputeEaseRange(EaseMode mode, EaseCurve curve) {
 	double lo = 0;
-	double hi = 1; // 開始前は 0、終わった後は 1 (NoteTimeline::ApplyGradation)
+	double hi = 1; // 開始前は 0、終わった後は 1 (NoteTimeline::ComputeGradation)
 	constexpr int kSamples = 4096;
 	for (int i = 0; i <= kSamples; ++i) {
 		const double r = Easing::Rate((double)i / kSamples, mode, curve);

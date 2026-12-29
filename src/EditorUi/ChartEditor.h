@@ -349,6 +349,8 @@ private:
 	// ---- 時間軸のパネル (ChartEditorTime.cpp) ----
 	void DrawWaveformPanel();
 	void DrawSpectrogramPanel(bool onset);
+	// ノーツとのずれの線を文にする。off: BPM が違うとみなせるほど、ずれが動いている
+	std::string DriftText(const TempoEstimate::Drift& drift, bool& off) const;
 	// BPM 推定: 曲の時間ごとの BPM の見当 (TempoEstimate) と、譜面の BPM を並べたグラフ
 	void DrawTempoPanel();
 	class TempoCache {
@@ -405,41 +407,24 @@ private:
 	int TicksOf(const ChartSourceMap::Measure& m) const;
 
 	// ---- 保存していない文を裏で読んだもの (ノーツエディターが、保存せずに書き換えを続けるため。UpdateDraft) ----
-	class DraftJob {
-	public:
-		std::thread worker;
-		std::atomic<bool> done = false;
-		int version = -1;                // 読んでいる文 (読み込んでいる譜面のタブの editVersion)
-		ChartLines source;               // その文 (#INCLUDE を展開した行)
-		ChartData chart;
-		bool ok = false;
-		std::string error;
-	};
-	DraftJob draftJob_;
-	class DraftModel {
-	public:
-		bool valid = false;              // 読めたものがある (version の文のもの)
-		int version = -1;                // 読んだ文
-		int failedVersion = -1;          // 読めなかった文
-		std::string error;               // (その理由)
-		int generation = 0;              // 読み直した回数 (ノーツエディターの写しを作り直す)
-		ChartData chart;                 // (曲の前の空白は、ゲームの譜面に合わせてある)
-		ChartLines source;
-		ChartSourceMap map;
-	};
-	DraftModel draft_;
+	// (version は、ChartEditVersion)
+	ChartReadJob draftJob_;
+	std::unique_ptr<const ParsedChart> draft_;       // 最後に読めたもの
+	std::unique_ptr<const ParsedChart> draftFailed_; // 最後に読めなかったもの (その理由)
+	int draftGeneration_ = 0;                        // 読み直した回数 (ノーツエディターの写しを作り直す。減らさない)
 	void UpdateDraft();      // 読み込んでいる譜面のタブに未保存の変更があれば、その文を裏で読む (毎フレーム)
-	void JoinDraft();
-	void ResetDraft();       // 下書きを捨てる (読み直した回数は減らさない: ノーツエディターの写しが、前のものと同じに見えないように)
+	void ResetDraft();       // 下書きを捨てる
 	// 別の譜面に移った: 前の譜面で選んでいた・変えていた音符 (トランスフォーム) と、ノーツエディターの下書きを捨てる
 	void ForgetPreviousChart();
 	// 今の文を読み終えている (読み込んでいる譜面のタブに未保存の変更があり、その文を読めた)
 	bool DraftCurrent() const;
+	bool DraftFailed() const; // 今の文は読めなかった
 	// ノーツエディターが使う譜面: 未保存の変更があれば裏で読んだもの (読めたものがあれば)、無ければゲームが読んだもの
 	bool NotesUseDraft() const;
-	const ChartSourceMap& NotesMap() const { return NotesUseDraft() ? draft_.map : map_; }
+	const ChartSourceMap& NotesMap() const { return NotesText().map; }
 	const std::vector<std::string>& NotesLines() const { return NotesSource().lines; }
-	const ChartLines& NotesSource() const { return NotesUseDraft() ? draft_.source : mapSource_; }
+	const ChartLines& NotesSource() const { return NotesText().source; }
+	const ChartText& NotesText() const { return NotesUseDraft() ? *draft_->text : *loaded_; }
 	const ChartData& NotesChart() const;
 	// songTime に一番近い、小節を division_ 等分した位置
 	bool SnapToGrid(double songTime, const ChartSourceMap::Measure*& measure, int& position, double& snappedSongTime) const;
@@ -517,7 +502,6 @@ private:
 	bool ApplyTransform();
 	void AdoptTransformPreview(const std::string& done);
 	void UpdateTransformPreview();            // 変えた値の譜面を裏で読んで、ゲームに映す (毎フレーム)
-	void JoinTransformPreview();
 	void CheckTransformResult();
 	static const char* TransformGroupName(NoteTransform::Group group);
 	TransformState transform_;
@@ -829,9 +813,8 @@ private:
 	float axisWidth_ = 600;         // 時間軸のパネルの幅 (今の時刻を追いかけるときに使う。一番広いもの)
 	SpectrumTiles tiles_;
 
-	// 文と時刻の対応 (読み込んだ譜面)
-	ChartSourceMap map_;
-	ChartLines mapSource_; // map_ を作ったときの文 (読み込んだ譜面のファイル。#INCLUDE を展開した行)
+	// 読み込んだ譜面の文と、時刻との対応 (作り直している間は空)
+	std::shared_ptr<const ChartText> loaded_ = std::make_shared<const ChartText>();
 	// ---- 譜面のファイル (読み込んでいる譜面と、#INCLUDE で取り込むファイル) ----
 	bool IsChartFile(const std::string& path) const;
 	// path が、読み込んでいる譜面のファイルか (選曲画面の譜面は相対パス、落とした譜面は絶対パスで、同じファイルでも書き方が違うことがある)
@@ -857,7 +840,7 @@ private:
 	std::string includeNotice_; // (書いたときの、何か所でも取り込んでいるファイルの知らせ)
 	bool mapStale_ = true;
 
-	int mapGeneration_ = 0;         // map_ を作り直した回数 (選んでいる音符を探し直すのに使う)
+	int mapGeneration_ = 0;         // loaded_ を作り直した回数 (選んでいる音符を探し直すのに使う)
 
 	// 音符のエディター
 	int division_ = 16;             // 1 小節を何等分した位置に置くか (自由に決められる)

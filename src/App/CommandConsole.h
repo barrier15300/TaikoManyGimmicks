@@ -23,7 +23,8 @@ class SettingInfo;
 // コマンド名の大文字小文字は区別しない。録画の書き出し中は開かない。
 class CommandConsole {
 public:
-	explicit CommandConsole(GameContext& ctx);
+	// chartFolder: 譜面を作るフォルダ (選曲画面で選んでいる箱のジャンル。/MakeChart のたびに呼ぶ)
+	CommandConsole(GameContext& ctx, std::function<std::filesystem::path()> chartFolder);
 
 	// 毎 Update の先頭で呼ぶ。入力中 (= ゲーム側の入力処理を止めるべき) なら true
 	// exporting: 録画の書き出し中 (「/」を押しても開かず、使えないことを知らせる)
@@ -101,6 +102,7 @@ private:
 	void AddAction(const char* name, Availability availability, const char* usage, std::function<std::string(const std::string&)> run);
 
 	GameContext& ctx_;
+	std::function<std::filesystem::path()> chartFolder_;
 	std::vector<Command> commands_;
 
 	TextInput input_;        // 入力欄 (無効なら閉じている)

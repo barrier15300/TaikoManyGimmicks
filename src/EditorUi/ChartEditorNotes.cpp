@@ -5,6 +5,7 @@
 
 #if TMG_EDITOR
 #include "EditorUi/ChartEditorDraw.h"
+#include "Chart/ChartCommand.h"
 #include "Chart/TempoCurve.h"
 #include "Editor/EditorKeys.h"
 #include "Gui/TextEditor.h"
@@ -144,8 +145,8 @@ bool ChartEditor::CanEditChart(std::string& reason, bool draft) const {
 	}
 	if (ChartDirty() && draft) {
 		// (保存していない文: 裏で読み終えていれば、それで書き換える)
-		if (draft_.failedVersion == ChartEditVersion()) {
-			reason = lang.Format("書き方の誤りがあるので書き換えられません (直すと書き換えられます): {0}", draft_.error);
+		if (DraftFailed()) {
+			reason = lang.Format("書き方の誤りがあるので書き換えられません (直すと書き換えられます): {0}", draftFailed_->error);
 			return false;
 		}
 		if (!DraftCurrent()) {
@@ -845,7 +846,7 @@ void ChartEditor::UpdateNotesSnapshot() {
 	int key = 0;
 	if (ChartDirty()) {
 		if (!DraftCurrent()) { return; }
-		key = -(draft_.generation + 2);
+		key = -(draftGeneration_ + 2);
 	}
 	else {
 		const ChartData& game = ctx_.session.chart;
@@ -951,7 +952,8 @@ void ChartEditor::UpdateNotesSnapshot() {
 	while (last >= 0 && last + 1 < (int)lines.size() && !isEnd(last)) { ++last; }
 	for (int i = first; i <= last; ++i) {
 		const std::string_view name = NoteEditing::CommandNameOf(lines[(size_t)i]);
-		if (name.empty() || name == "#START" || name == "#END" || name == "#N" || name == "#E" || name == "#M" || name == "#BRANCHEND") { continue; }
+		const ChartCommand* command = ChartCommand::Find(name);
+		if (name.empty() || (command != nullptr && !command->marker)) { continue; }
 		int barline = 0;
 		double time = 0;
 		if (!map.PositionOfLine(lines, i, barline, time)) { continue; }
@@ -960,7 +962,7 @@ void ChartEditor::UpdateNotesSnapshot() {
 		marker.text = Text::Trim(lines[(size_t)i]);
 		marker.label = ChartLineLabel(source, i);
 		marker.branch = barline >= 0 && barline < (int)branchOf.size() ? branchOf[(size_t)barline] : BranchType::Null;
-		marker.color = name == "#BPMCHANGE" || name.starts_with("#TEMPO") ? Rgba(255, 120, 120) : name == "#MEASURE" ? Rgba(200, 160, 255)
+		marker.color = name == "#BPMCHANGE" || (command != nullptr && command->block == ChartCommand::Block::Tempo) ? Rgba(255, 120, 120) : name == "#MEASURE" ? Rgba(200, 160, 255)
 			: name == "#SCROLL" ? Rgba(120, 220, 120) : Rgba(197, 134, 192);
 		snap_.markers.push_back(std::move(marker));
 	}
@@ -1145,7 +1147,7 @@ void ChartEditor::DrawNotesPanel() {
 	const bool canEdit = CanEditChart(reason, true);
 	// (読み直している・保存していない文を読んでいる間は、理由ではなく使い方を出したまま)
 	const Document* chartDoc = ChartDocument();
-	const bool drafting = chartDoc != nullptr && ChartDirty() && !DraftCurrent() && draft_.failedVersion != ChartEditVersion();
+	const bool drafting = chartDoc != nullptr && ChartDirty() && !DraftCurrent() && !DraftFailed();
 	const bool reloading = reloadRequested_ || mapStale_ || !ctx_.scene.Is(SceneId::Playing) || drafting;
 	UpdateNotesSnapshot();
 	if (parallel) {

@@ -75,9 +75,6 @@ public:
 	bool restartRequested = false;     // ゲームを再起動してほしい (再起動が要る設定の知らせ・/Restart。SceneDirector が設定を保存して終える)
 	bool restartOnExit = false;        // 終えたら起動し直す (SceneDirector が再起動のために終えた。Application::Shutdown が起動する)
 	std::string chartSkin;             // 演奏している譜面が決めたスキン (SKIN:。SkinLoading::OfChart で探したもの)。無ければ空
-	// 選曲画面で選んでいる箱のジャンルのフォルダ (ジャンルの箱ならそのフォルダ、曲ならその曲を入れたジャンルのフォルダ。
-	// ジャンルの外なら譜面のフォルダ (SongFolders) のもの。/MakeChart が譜面を作るところ。選曲画面が決める)
-	std::filesystem::path selectedGenreFolder;
 
 	// ---- 譜面制作モード (config.ChartCreateMode) を、遊ぶ人が設定で入れたのか、譜面エディターを開くために入れたのか ----
 	// 設定として入れる・切る (F2・設定画面・コマンド)

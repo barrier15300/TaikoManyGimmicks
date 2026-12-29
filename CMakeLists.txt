@@ -8,6 +8,7 @@
 #      言語が違うと、ninja がヘッダーの依存関係 (/showIncludes) を読めず、ヘッダーを書き換えてもビルドし直さなくなる。
 #      前の構成が残っているときは cmake --preset <名前> --fresh で構成し直す)
 #     「フォルダーを開く」でプロジェクトの直下を開くと、CMakePresets.json の構成 (windows-debug など) が選べる。
+#     コマンドラインからは build_tmg.bat [release|debug] (64 ビットの環境と、Visual Studio の CMake を選んでから、同じ構成でビルドする)。
 #     SDL3 と FreeType は初めてのビルドのときにソースを取ってきて一緒にビルドする (インターネット接続が要る)。
 #   Linux:
 #     sudo apt install build-essential cmake pkg-config libfreetype-dev fonts-noto-cjk
@@ -24,6 +25,16 @@
 
 cmake_minimum_required(VERSION 3.24)
 project(TaikoManyGimmicks LANGUAGES C CXX)
+
+# 64 ビットだけに対応する (Vulkan の型の比べ方・WebAssembly の実行部などが 64 ビット用)。
+# Visual Studio の「Developer Command Prompt」は、初めの設定が 32 ビットなので、そこで構成すると、後で分かりにくいエラー
+# (vulkan_structs.hpp の「binary '==': no operator found」など) になる。ここで止めて、直し方を出す
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+	message(FATAL_ERROR
+		"32 ビットのコンパイラーが選ばれています (${CMAKE_CXX_COMPILER})。このゲームは 64 ビットだけに対応しています。\n"
+		"Windows では build_tmg.bat を使うか、「x64 Native Tools Command Prompt for VS」で、前の構成を消して (cmake --preset windows-release --fresh) やり直してください。\n"
+		"This game is 64-bit only, but a 32-bit compiler was found. On Windows, run build_tmg.bat, or use the \"x64 Native Tools Command Prompt for VS\" and configure again with --fresh.")
+endif()
 
 # プロジェクトの直下 (math_expr_jit_cpp・Resource.rc・TaikoManyGimmicks.ico・x64 のあるフォルダ)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/math_expr_jit_cpp/CMakeLists.txt")
@@ -345,6 +356,8 @@ endif()
 option(TMG_TESTS "部品の試験 (tests/) を作る" OFF)
 if(TMG_TESTS)
 	file(GLOB TMG_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h")
+	# (演奏の部品 (src/Play) はゲーム本体にあるので、試すものだけを一緒にコンパイルする)
+	list(APPEND TMG_TEST_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/Play/EffectList.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/Play/NoteIndex.cpp")
 	add_executable(tmg_tests ${TMG_TEST_SOURCES})
 	tmg_use_common(tmg_tests)
 	target_link_libraries(tmg_tests PRIVATE tmg_editor tmg_chart)

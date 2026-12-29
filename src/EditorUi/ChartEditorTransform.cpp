@@ -531,7 +531,7 @@ void ChartEditor::DrawTransformPanel() {
 	};
 	if (t.HasChanges()) {
 		const TransformPreview& preview = t.preview;
-		if (!cd.ChartCreateMode) { line(EditorDraw::DimTextColor, preview.active ? lang.Tr("● 変えた値のまま再生しています (まだ書いていません)") : lang.Tr("○ 変えた値は、まだ書いていません")); }
+		if (!cd.ChartCreateMode) { line(EditorDraw::DimTextColor, preview.Active() ? lang.Tr("● 変えた値のまま再生しています (まだ書いていません)") : lang.Tr("○ 変えた値は、まだ書いていません")); }
 		else if (!TransformUsable()) {
 			std::string reason;
 			CanEditChart(reason);
@@ -539,7 +539,7 @@ void ChartEditor::DrawTransformPanel() {
 		}
 		else if (!s.livePreview) { line(EditorDraw::DimTextColor, lang.Tr("変えた値は、適用するまでゲームに映しません (プリファレンスの設定)")); }
 		else if (preview.failedVersion == t.version) { line(Rgba(255, 120, 120), lang.Format("変えた値を読めません: {0}", preview.error)); }
-		else if (preview.active && preview.version == t.version) { line(Rgba(120, 230, 150), lang.Tr("● 変えた値をゲームに映しています (まだ書いていません)")); }
+		else if (preview.Active() && preview.version == t.version) { line(Rgba(120, 230, 150), lang.Tr("● 変えた値をゲームに映しています (まだ書いていません)")); }
 		else { line(EditorDraw::DimTextColor, lang.Tr("○ 変えた値をゲームに映しています...")); }
 		for (size_t i = 0; i < t.mismatches.size() && i < 4; ++i) { line(Rgba(255, 180, 100), lang.Format("※ 決めた値になりません: {0}", t.mismatches[i])); }
 	}

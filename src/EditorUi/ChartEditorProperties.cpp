@@ -406,7 +406,7 @@ void ChartEditor::DrawPropertiesPanel() {
 	ui_->TextWrapped(t.picks.size() > 1 ? lang.Format("{0} 個を選んでいます (値は {1})", (int)t.picks.size(), name) : name);
 	ChartSourceMap::Slot slot;
 	if (Document* doc = ChartDocument(); doc != nullptr && TransformUsable() && BaseLocator().Position(primary->key.barline, primary->key.slot, slot)) {
-		if (ui_->SmallButton(EditorUi::Label(lang.Format("テキストの {0} 行目へ", ChartLineLabel(mapSource_, slot.line)), "jumpTransform"))) { JumpToChartLine(mapSource_, slot.line); }
+		if (ui_->SmallButton(EditorUi::Label(lang.Format("テキストの {0} 行目へ", ChartLineLabel(loaded_->source, slot.line)), "jumpTransform"))) { JumpToChartLine(loaded_->source, slot.line); }
 	}
 	if (GradationEdit* grad = ActiveGradation()) {
 		// 動かすキー
@@ -1360,7 +1360,7 @@ void ChartEditor::DrawNearbyList(float height) {
 			if (!item.drawn) { ui_->PopTextColor(); }
 			ui_->PopID();
 			ui_->TableNextColumn();
-			if (placed && BaseLocator().Position(barline, slot, at)) { ui_->TextDisabled(ChartLineLabel(mapSource_, at.line)); }
+			if (placed && BaseLocator().Position(barline, slot, at)) { ui_->TextDisabled(ChartLineLabel(loaded_->source, at.line)); }
 			ui_->TableNextColumn();
 			ui_->Text(lang.Format("{0} 秒", NumberParse::ToTrimmed(note.AbsTime - cd.NowTime, 3)));
 			ui_->TableNextColumn();
@@ -1453,7 +1453,7 @@ void ChartEditor::DrawDiffRows(const TransformOutput& output) {
 		if (ui_->IsItemClicked()) {
 			int line = row.oldLine;
 			for (size_t k = (size_t)i; line < 0 && k < output.diff.size(); ++k) { line = output.diff[k].oldLine; }
-			if (line >= 0) { JumpToChartLine(mapSource_, line); }
+			if (line >= 0) { JumpToChartLine(loaded_->source, line); }
 		}
 		ui_->PopID();
 		const float y = at.y + (lineHeight - ui_->FontSize()) / 2;

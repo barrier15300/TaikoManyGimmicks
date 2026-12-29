@@ -18,6 +18,7 @@ constexpr Suite kSuites[] = {
 	{ "Util", &UtilTests::Run },
 	{ "Chart", &ChartTests::Run },
 	{ "Convert", &ConvertTests::Run },
+	{ "Play", &PlayTests::Run },
 	{ "Editor", &EditorTests::Run },
 };
 

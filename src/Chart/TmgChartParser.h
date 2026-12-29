@@ -7,7 +7,6 @@
 #include "Chart/ChartParseCommon.h"
 #include "Chart/ChartReadOptions.h"
 #include "Util/Formula.h"
-#include <deque>
 
 namespace tmg {
 
@@ -143,11 +142,21 @@ private:
 	};
 	std::map<IncludeSite, int> includeSites_; // 取り込んだ所の番号 (同じ行から同じファイルを何回取り込んでも、同じ番号)
 	std::vector<Frame> frames_;   // [0] が譜面のファイル (コースの範囲)。#INCLUDE で取り込むファイルを積む
-	std::vector<Frame> ahead_;    // 小節の先読みに使う、読む場所の写し (ReadNoteLine。器を使い回す)
-	// 先読みで決めた、小節の途中の #INCLUDE のファイル名 (書いてある順)。その行に来たときも同じファイルを取り込む (式を計算し直すと、
-	// 乱数などで違うファイルになって、数えた音符の数と合わなくなる)
-	std::deque<std::string> includesAhead_;
-	Position position_;           // 今読んでいる行 (知らせ・エラーの場所)
+	// 譜面の 1 行 (字下げを除き、括弧の中で改行した命令は続きの行をつなげたもの)
+	class Line {
+	public:
+		Position at;                         // (つなげたものは、始めの行)
+		std::string text;
+		std::optional<ChartDiagnosis> error; // この行の #INCLUDE を取り込めなかった (この行の番になったら知らせる)
+	};
+	// 読む場所の行を読んで、次へ進む (取り込むファイルを読み終えたら、取り込んだ所へ戻る)。譜面の終わりなら false
+	bool ReadLine(Line& line);
+	// 次に処理する行を line_ に入れる (小節の頭でためた行があれば、それを先に)。譜面の終わりなら false
+	bool NextLine();
+	Line line_;                       // 処理している行 (命令なら、定数を数に置き換えていく)
+	std::vector<Line> measureLines_;  // 小節の頭で、小節の終わりの ',' までまとめて読んだ行 (ReadMeasure。小節の始めの行は除く)
+	size_t measureNext_ = 0;          // (次に処理するもの)
+	Position position_;           // 今処理している行 (知らせ・エラーの場所)
 	long long includeCount_ = 0;  // #INCLUDE で取り込んだ回数 (多すぎれば止める)
 	std::vector<bool> includeChecked_; // 取り込むファイルとして確かめたファイル (CheckIncluded。ファイルの番号ごと)
 	// #INCLUDE の行: ファイル名 ({式} を計算したもの) のファイルを開いて、読む場所に積む。読めなければエラー
@@ -265,8 +274,10 @@ private:
 	void SetOrGradate(GradationParamType param, const std::string& text, double scale = 1);
 
 	// ---- ノーツ行 ----
-	// 今の行 (position_) の音符を読む。小節の頭なら、小節の終わりの ',' まで先読みする (取り込むファイルの中も)
-	void ReadNoteLine(const std::string& line);
+	// 今の行 (position_) の音符を読む
+	void ReadNoteLine(std::string_view line);
+	// 小節の頭の行 first から、小節の終わりの ',' までの行を読んでためる (取り込むファイルの中も)。音符の数 (barlinenote_) を数える
+	void ReadMeasure(std::string_view first);
 	void CommitNote(char type, bool emptyBar);
 	// current_ と pending_ の命令から、音符を 1 つ置く
 	void PlaceNote();
@@ -408,7 +419,6 @@ private:
 	void AttachRegions(int note);
 
 	TMGNoteData& LastNote() { return chart_.TMGNoteDatas.back(); }
-	std::string line_; // 読んでいる行 (定数を置き換えた後)
 	ChartSource* source_ = nullptr;       // 読んでいる譜面 (Parse の間だけ)
 	const Localization& lang_;
 	FormulaScope scope_{ lang_ };         // #VARIABLE・#FUNCTION で定義した名前

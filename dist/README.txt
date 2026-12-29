@@ -309,7 +309,7 @@ Shift・Ctrl との組み合わせも割り当てられます。
 - 再現する環境（EnvironmentMode, Default）  .tja の読み方をほかのソフトに合わせます（「8. 譜面」）。
   譜面のフォルダの genre.ini に EnvironmentMode が書いてあれば、そちらを使います（「3. はじめかた」の「譜面を置く」）
 - ランダム（RandomRate, 0）  ドンとカッを入れ替える割合（0〜100%）
-- オートの連打の速さ（RollSpeed, 20）  1 秒に叩く数
+- オートの連打の速さ（RollSpeed, 20）  1 秒に叩く数。演奏中は変えられません
 - 譜面制作モード（ChartCreateMode, false）
 
 判定

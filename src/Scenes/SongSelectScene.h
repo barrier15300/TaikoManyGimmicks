@@ -20,6 +20,10 @@ public:
 	void Update() override;
 	void Draw() override;
 
+	// 選んでいる箱のジャンルのフォルダ (ジャンルの箱ならそのフォルダ、曲ならその曲を入れたジャンルのフォルダ)。
+	// ジャンルの外と、まだ選んでいないときは、譜面のフォルダ (SongFolders) のもの。ほかの画面にいるときも、最後に選んでいた箱で答える
+	std::filesystem::path SelectedFolder() const;
+
 private:
 	// ---- 操作 ----
 	void Don();               // 決定 (ジャンルの開閉 / 難易度選択へ / 演奏開始)
@@ -41,9 +45,6 @@ private:
 	// 曲 song で選ぶコース: current があればそれ。無ければ鬼、鬼も無ければある中で一番上 (1 つも無ければ -1)
 	static int PreferredCourse(const SongData& song, int current);
 	void RememberCursor();    // カーソルの曲 (ジャンル) を覚える (曲リストを読み直した後に同じ曲へ戻すため)
-	void UpdateSelectedFolder(); // 選んでいる箱のジャンルのフォルダ (GameContext::selectedGenreFolder) を決める
-	int folderBoxIndex_ = -1;    // selectedGenreFolder を決めたときの箱
-	int folderGeneration_ = -1;
 	void AdvanceMotion();     // スクロール演出を 1 段ずつ進める
 	double StepProgress() const; // 今の 1 段の進み (0..1)
 	void StopMotion();        // スクロール演出の残りを捨てる
@@ -62,7 +63,7 @@ private:
 	int libraryGeneration_ = -1;    // boxes_ を作ったときの SongLibrary::Generation()
 	int boxIndex_ = 0;              // 選択中の箱
 	std::string cursorSongPath_;    // 選択中の曲のファイル (ジャンルの箱なら空)。読み直しても同じ曲を選ぶため
-	std::string cursorGenreName_;   // 選択中のジャンルの名前
+	std::filesystem::path cursorGenreFolder_; // 選択中のジャンルのフォルダ (曲の箱なら空)
 
 	// スクロール演出 (FreedomBarrierStyle の BoxMotion / BoxMotionDirection)
 	int motionDirection_ = 0;       // まだ演出していない移動量 (符号は向き。カッ左で +)

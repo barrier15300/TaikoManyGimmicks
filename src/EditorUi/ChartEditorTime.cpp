@@ -694,6 +694,23 @@ void ChartEditor::DrawFollowControls() {
 	ui_->ItemTooltip(lang.Tr("追いかけるとき、今の時刻の線をパネルのどこに置くか (左端 0%・真ん中 50%・右端 100%)"));
 }
 
+std::string ChartEditor::DriftText(const TempoEstimate::Drift& drift, bool& off) const {
+	constexpr double kNoticeSec = 0.010; // (曲の頭から終わりまでに、ずれがこれより動けば、BPM が違うとみなす。測る誤差は 5ms ほど)
+	const Localization& lang = ctx_.lang;
+	const auto ms = [](double seconds) {
+		const long value = std::lround(seconds * 1000);
+		return (value > 0 ? "+" : "") + std::to_string(value);
+	};
+	off = std::abs(drift.offsetTo - drift.offsetFrom) >= kNoticeSec;
+	std::string text = lang.Format("ノーツと音のずれ: 頭 {0} ms → 終わり {1} ms", ms(drift.offsetFrom), ms(drift.offsetTo));
+	if (!off) { return text + lang.Tr(" (BPM は合っています)"); }
+	// (直した値を書けるのは、BPM が 1 つだけの譜面。途中で変わる譜面では、どの区間の BPM が違うのかまでは分からない)
+	const bool single = !snap_.bpm.empty() && std::ranges::all_of(snap_.bpm, [&](const auto& change) { return std::abs(change.second) == std::abs(snap_.bpm.front().second); });
+	if (single) { text += lang.Format(" (BPM を {0} にすると合います)", NumberParse::ToFixed(std::abs(snap_.bpm.front().second) * drift.BpmFactor(), 3)); }
+	else { text += lang.Tr(drift.slope > 0 ? TrKey(" (譜面の BPM が、音より少し速い)") : TrKey(" (譜面の BPM が、音より少し遅い)")); }
+	return text;
+}
+
 void ChartEditor::DrawTempoPanel() {
 	if (!ui_->Begin(EditorUi::PanelWindowName(ctx_.lang, Panel::Tempo), &panelOpen_[(size_t)Panel::Tempo], EditorDraw::TimePanelFlags)) {
 		ui_->End();
@@ -760,7 +777,7 @@ void ChartEditor::DrawTempoPanel() {
 			}
 		}
 	}
-	const std::shared_ptr<const Spectrogram> spectrum = wave_.Spectrum();
+	const std::shared_ptr<const Spectrogram> spectrum = wave_.TempoSpectrum();
 	// (譜面の BPM を使うとき (目安・特徴の書き出し) は、譜面を読み直したら作り直す)
 	const char* featuresPath = std::getenv("TMG_TEMPO_FEATURES");
 	const int chartKey = tempoGuideChart_ || tempoNotes_ || featuresPath != nullptr ? snap_.generation : 0;
@@ -911,10 +928,19 @@ void ChartEditor::DrawTempoPanel() {
 	std::string header = estimate.Empty() ? std::string(lang.Tr(wave_.GetState() == Waveform::State::Loading ? "曲を読み込み中..." : tempo_.worker.joinable() ? "BPM を推し量っています..." : "スペクトログラムがありません"))
 		: lang.Format("曲全体の見当: 約 {0} BPM", NumberParse::ToFixed(estimate.overall, 1));
 	draw->Text(Vec2(p0.x + 4, p0.y + 2), EditorDraw::TextColor, header);
-	// (色の説明は右に寄せる。全体の見当と重なるほど狭ければ出さない)
+	float headerRight = p0.x + 4 + ui_->TextSize(header).x;
+	// (ノーツとのずれの線: 譜面の BPM のわずかな誤差。TempoEstimate::Drift)
+	if (tempoNotes_ && estimate.drift) {
+		bool off = false;
+		const std::string text = DriftText(*estimate.drift, off);
+		headerRight += 16;
+		draw->Text(Vec2(headerRight, p0.y + 2), off ? Rgba(255, 200, 110) : EditorDraw::TextColor, text);
+		headerRight += ui_->TextSize(text).x;
+	}
+	// (色の説明は右に寄せる。左の文と重なるほど狭ければ出さない)
 	const std::string legend = lang.Tr("━ 音から推し量った BPM (濃いほど確か。緑はノーツに合わせて測ったところ)   ─ 譜面の BPM");
 	const float legendX = p1.x - ui_->TextSize(legend).x - 6;
-	if (legendX >= p0.x + 4 + ui_->TextSize(header).x + 16) { draw->Text(Vec2(legendX, p0.y + 2), EditorDraw::DimTextColor, legend); }
+	if (legendX >= headerRight + 16) { draw->Text(Vec2(legendX, p0.y + 2), EditorDraw::DimTextColor, legend); }
 	draw->PopClip();
 	if (nearest != nullptr) {
 		std::string chartBpm;

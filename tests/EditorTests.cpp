@@ -2,12 +2,14 @@
 #include "Suites.h"
 #include "Editor/ChartLines.h"
 #include "Editor/ChartSourceMap.h"
+#include "Editor/CommandLerp.h"
 #include "Editor/CurveCommand.h"
 #include "Editor/JposScrollConverter.h"
 #include "Editor/LineDiff.h"
 #include "Editor/LineFlows.h"
 #include "Editor/NoteEditing.h"
 #include "Editor/NoteTransform.h"
+#include "Editor/TempoEstimate.h"
 #include "Editor/TimeWarp.h"
 
 namespace tmg::tests {
@@ -263,6 +265,48 @@ void CurveLines(TestRun& run) {
 	run.Check(!loaded.chart.Gradations.empty() && loaded.chart.Gradations.front().Ease.CurveName() == "mine", "#GRADATION の曲線");
 }
 
+// 音符ごとに書ける命令・書けない命令
+void PerNote(TestRun& run) {
+	run.Begin("音符ごとの命令");
+	const Localization lang;
+	const auto writable = [&](std::string_view line) {
+		std::string error;
+		return CommandLerp::Parse(line, true, lang, error).has_value();
+	};
+	for (const char* line : { "#SCROLL(1~2)", "#JUDGEDELAY(Pos, 0~10, 0)", "#BPMCHANGE(120~180)" }) { run.Check(writable(line), line); }
+	for (const char* line : { "#TEMPOSTART(In, Linear, 120~60)", "#TEMPOEND()", "#JPOSSTART(In, Linear, 0~200)", "#CURVE(Define, a, 0, 0, 1, 1)", "#LAYERSTART()", "#GRADATION(Start)" }) {
+		run.Check(!writable(line), line);
+	}
+}
+
+// 譜面の音符と音のずれの線 (BPM 推定)
+void Drift(TestRun& run) {
+	run.Begin("BPM のずれの線");
+	constexpr double kSlope = 0.0005, kStart = 0.01; // (1 秒ごとに 0.5 ミリ秒ずつ遅れる)
+	constexpr float kSixteenth = 0.1f;
+	const auto points = [&](int count, int wrongEvery) {
+		std::vector<TempoEstimate::Point> made;
+		for (int i = 0; i < count; ++i) {
+			TempoEstimate::Point point;
+			point.time = i * TempoEstimate::StepSec;
+			point.fromNotes = true;
+			point.noteOffset = (float)(kStart + kSlope * point.time + (i % 7 - 3) * 0.0005); // (音の頭の読み取りのゆらぎ)
+			if (wrongEvery > 0 && i % wrongEvery == 0) { point.noteOffset += kSixteenth; } // (16 分音符 1 つ分、隣の音に合った点)
+			made.push_back(point);
+		}
+		return made;
+	};
+	const std::vector<TempoEstimate::Point> song = points(1200, 5);
+	const std::optional<TempoEstimate::Drift> drift = TempoEstimate::MeasureDrift(song, 0, 120);
+	if (run.Check(drift.has_value(), "線が引ける")) {
+		run.Near(drift->slope, kSlope, "傾き (隣の音に合った点に引っぱられない)", 1e-5);
+		run.Near(drift->offsetFrom, kStart, "頭のずれ", 1e-3);
+		run.Near(120 * drift->BpmFactor(), 120 / (1 + kSlope), "合う BPM", 1e-2);
+	}
+	run.Check(!TempoEstimate::MeasureDrift(points(200, 0), 0, 120).has_value(), "曲の一部にしか点が無ければ、出さない");
+	run.Check(!TempoEstimate::MeasureDrift(points(1200, 2), 0, 120).has_value(), "点がばらけていれば、出さない");
+}
+
 } // namespace
 
 void EditorTests::Run(TestRun& run) {
@@ -272,6 +316,8 @@ void EditorTests::Run(TestRun& run) {
 	Others(run);
 	JposConvert(run);
 	CurveLines(run);
+	PerNote(run);
+	Drift(run);
 }
 
 } // namespace tmg::tests

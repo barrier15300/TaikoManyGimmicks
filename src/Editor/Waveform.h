@@ -55,6 +55,9 @@ public:
 	const std::vector<double>& Onsets() const;
 	// スペクトログラム (Ready のときだけ中身がある。読み直すと別のものになる)
 	std::shared_ptr<const Spectrogram> Spectrum() const;
+	// BPM の推定 (TempoEstimate) に使うスペクトログラム: いつも既定の作り方 (推定の決まりとモデルは、既定のもので決めてあるため)。
+	// 推定が見る立ち上がりの強さ (strength) だけがある。同じ曲の間は、見るほうの作り方を変えても替わらない
+	std::shared_ptr<const Spectrogram> TempoSpectrum() const;
 
 private:
 	class Data {
@@ -67,8 +70,10 @@ private:
 		float maxRms = 0;
 		std::vector<double> onsets;
 		std::shared_ptr<const Spectrogram> spectrum;
+		std::shared_ptr<const Spectrogram> tempoSpectrum;
 	};
-	static std::shared_ptr<Data> Build(const std::string& path, const Spectrogram::Settings& settings, const std::atomic<bool>& cancel);
+	// previous: 同じ曲を前に読んだもの (推定用のスペクトログラムを引き継ぐ。無ければ nullptr)
+	static std::shared_ptr<Data> Build(const std::string& path, const Spectrogram::Settings& settings, const std::shared_ptr<const Data>& previous, const std::atomic<bool>& cancel);
 	void Stop();
 
 	State state_ = State::Empty;

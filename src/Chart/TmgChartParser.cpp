@@ -1,4 +1,5 @@
 ﻿#include "Chart/TmgChartParser.h"
+#include "Chart/ChartCommand.h"
 #include "Chart/ChartParseCommon.h"
 #include "Chart/ChartHeader.h"
 #include "Util/Formula.h"
@@ -77,24 +78,14 @@ namespace {
 // line (first 行目の命令) に続きの行を足し、つなげた最後の行の番号を返す (つなげなければ first)。
 // どこまでが続きかは ChartSyntax::CommandEndLine (譜面エディターと同じ決まり)。
 // (命令を読むところと、小節の先読み (ReadNoteLine) の両方で使う: 続きの行の数字を音符に数えない)
-// #IF・#ELSEIF・#ELSE・#IFEND・#LOOP・#LOOPEND の名前 (長い名前を先に)
-constexpr std::string_view kControlCommands[] = { "#IFEND", "#IF", "#ELSEIF", "#ELSE", "#LOOPEND", "#LOOP" };
-
-// その命令の名前 (無ければ空)
-std::string_view ControlName(std::string_view line) {
-	for (const std::string_view name : kControlCommands) {
-		if (ChartSyntax::IsCommand(line, name)) { return name; }
-	}
-	return {};
+// 行の命令が、読む所を選ぶ・くり返すもの (#IF・#ELSEIF・#ELSE・#IFEND・#LOOP・#LOOPEND) か
+bool IsControlCommand(std::string_view line) {
+	const ChartCommand::Block block = ChartCommand::BlockOf(ChartSyntax::CommandName(line));
+	return block == ChartCommand::Block::If || block == ChartCommand::Block::Loop;
 }
-
-bool IsControlCommand(std::string_view line) { return !ControlName(line).empty(); }
 
 // 分岐の命令 (小節の途中には書けない)
-bool IsBranchCommand(std::string_view line) {
-	constexpr std::string_view commands[] = { "#BRANCHSTART", "#BRANCHEND", "#N", "#E", "#M" };
-	return std::any_of(std::begin(commands), std::end(commands), [&](std::string_view name) { return ChartSyntax::IsCommand(line, name); });
-}
+bool IsBranchCommand(std::string_view line) { return ChartCommand::BlockOf(ChartSyntax::CommandName(line)) == ChartCommand::Block::Branch; }
 
 // 命令の括弧の中 (最初の '(' から最後の ')' まで。無ければ空)
 std::string InnerArguments(const std::string& line) {
@@ -190,25 +181,15 @@ ChartResult<void> TmgChartParser::ReadCourse(ChartSource& source, const ChartInf
 	frames_.assign(1, Frame{ 0, course.startLine + 1, course.endLine });
 	chart_.Includes.assign(1, IncludeSite());
 	includeChecked_.assign((size_t)source.FileCount(), false);
-	for (;;) {
-		// (読み終えた取り込むファイルから戻る。譜面のファイルを読み終えたら終わり)
-		while (frames_.size() > 1 && frames_.back().line >= frames_.back().end) { frames_.pop_back(); }
-		if (frames_.back().line >= frames_.back().end) { break; }
-		const int file = frames_.back().file, i = frames_.back().line;
-		position_ = Position{ file, i, frames_.back().include };
-		++readLines_;
-		if (progress_ != nullptr && (readLines_ & 4095) == 0) {
+	for (long long count = 1; NextLine(); ++count) {
+		if (line_.error) { return *line_.error; }
+		position_ = line_.at;
+		const int file = position_.file, i = position_.line;
+		if (progress_ != nullptr && (count & 4095) == 0) {
 			progress_->ReportParse((std::min)((long long)frames_.front().line - course.startLine - 1, totalLines), totalLines, (long long)chart_.TMGNoteDatas.size());
 			if (progress_->Canceled()) { return ChartDiagnosis(ChartError::Canceled, ""); }
 		}
-		std::string& line = line_;
-		line.assign(source.FileLine(file, i)); // 行ごとに文字列を作らず、同じ領域を使い回す
-		// 字下げした命令 (行頭の空白の後ろが #) も、命令として読む (空白を残すと、知らない命令として黙って読み飛ばすことになる)
-		if (const size_t first = line.find_first_not_of(" \t"); first != std::string::npos && first > 0 && line[first] == '#') { line.erase(0, first); }
-		// 命令の括弧の中は改行してもよい (括弧が閉じるまで、同じファイルの後ろの行をつなげる)
-		int last = i;
-		if (line.find('#') != std::string::npos) { last = JoinCommandLines(source, file, i, frames_.back().end, line); }
-		frames_.back().line = last + 1; // (次に読む行。#LOOPEND でくり返すとき・#INCLUDE のときは、読む場所が変わる)
+		std::string& line = line_.text;
 		// #IF・#LOOP などは、読まない区間の中でも数える (入れ子の対応を取るため)
 		if (line.starts_with("#") && IsControlCommand(line)) {
 			try {
@@ -229,8 +210,8 @@ ChartResult<void> TmgChartParser::ReadCourse(ChartSource& source, const ChartInf
 		}
 		std::optional<CommandTable<TmgChartParser>::Match> command;
 		try {
-			SubstituteConstants(line);
 			if (line.find('#') != std::string::npos) {
+				SubstituteConstants(line);
 				command = commands_.Find(line);
 				if (command) { (this->*(command->handler))(line); }
 				else if (const std::string_view name = ChartSyntax::LineCommand(line); notices_ != nullptr && name.size() > 1) {
@@ -283,6 +264,30 @@ ChartResult<void> TmgChartParser::ReadCourse(ChartSource& source, const ChartInf
 	return {};
 }
 
+bool TmgChartParser::ReadLine(Line& line) {
+	while (frames_.size() > 1 && frames_.back().line >= frames_.back().end) { frames_.pop_back(); }
+	Frame& frame = frames_.back();
+	if (frame.line >= frame.end) { return false; }
+	++readLines_;
+	line.at = Position{ frame.file, frame.line, frame.include };
+	line.error.reset();
+	std::string& text = line.text;
+	text.assign(source_->FileLine(frame.file, frame.line)); // 行ごとに文字列を作らず、同じ領域を使い回す
+	// 字下げした命令 (行頭の空白の後ろが #) も、命令として読む (空白を残すと、知らない命令として黙って読み飛ばすことになる)
+	if (const size_t first = text.find_first_not_of(" \t"); first != std::string::npos && first > 0 && text[first] == '#') { text.erase(0, first); }
+	// 命令の括弧の中は改行してもよい (括弧が閉じるまで、同じファイルの後ろの行をつなげる)
+	int last = frame.line;
+	if (text.find('#') != std::string::npos) { last = JoinCommandLines(*source_, frame.file, frame.line, frame.end, text); }
+	frame.line = last + 1; // (次に読む行。#LOOPEND でくり返すとき・#INCLUDE のときは、読む場所が変わる)
+	return true;
+}
+
+bool TmgChartParser::NextLine() {
+	if (measureNext_ >= measureLines_.size()) { return ReadLine(line_); }
+	std::swap(line_, measureLines_[measureNext_++]);
+	return true;
+}
+
 void TmgChartParser::AddWarning(const std::string& text) {
 	// 数だけが違う知らせは最初の 1 か所だけ (#INCLUDE で何度も読むファイル・Math.random で数が変わる式で同じ知らせが並ばないように)
 	std::string key;
@@ -305,13 +310,7 @@ std::optional<ChartDiagnosis> TmgChartParser::Include(const std::string& line) {
 	const std::vector<std::string> args = ChartSyntax::Arguments(line);
 	if (args.empty() || Text::Trim(args[0]).empty()) { return fail(ChartError::ParseError, TrKey("#INCLUDE に、取り込むファイルが書かれていません")); }
 	std::string name;
-	try {
-		if (includesAhead_.empty()) { name = IncludeName(Text::Trim(args[0])); }
-		else {
-			name = std::move(includesAhead_.front());
-			includesAhead_.pop_front();
-		}
-	}
+	try { name = IncludeName(Text::Trim(args[0])); }
 	catch (const std::exception& error) {
 		return fail(ChartError::ParseError, TrKey("#INCLUDE のファイル名を読めません: {0}"), { error.what() });
 	}
@@ -403,7 +402,7 @@ std::string TmgChartParser::IncludeName(const std::string& text) {
 bool TmgChartParser::HandleControl(const std::string& line) {
 	constexpr long long kMaxCount = 100'000;          // 1 つの #LOOP でくり返せる回数
 	constexpr long long kMaxLoopLines = 50'000'000;   // くり返して読める行の数 (全部で)
-	const std::string_view name = ControlName(line);
+	const std::string_view name = ChartSyntax::CommandName(line);
 	const std::string argument = InnerArguments(line);
 	const bool outer = ControlActive();
 	if (name == "#IF") {
@@ -1574,7 +1573,7 @@ void TmgChartParser::NoteSpawn(const std::string& line) {
 		item.Sec = Evaluate(args.at(1));
 	}
 	// 初めに出ているかは、同じ音符に書いた中の、最初の Spawn・Vanish で決まる。
-	// その前の Init は、前の音符からの Spawn・Vanish をここで止めるもの (NoteTimeline::ApplyNoteSpawn) なので、消さずに並べておく
+	// その前の Init は、前の音符からの Spawn・Vanish をここで止めるもの (NoteTimeline::UpdateNoteSpawns) なので、消さずに並べておく
 	auto& spawns = pending_.spawns;
 	if (std::all_of(spawns.begin(), spawns.end(), [](const NoteSpawnData& spawn) { return spawn.Type == NoteSpawnType::Init; })) {
 		if (item.Type == NoteSpawnType::Spawn) { current_.DisplayFlag = false; }
@@ -1868,7 +1867,8 @@ void TmgChartParser::PlaceWaitingEvents() {
 }
 
 void TmgChartParser::PlaceFlowHead() {
-	const PendingEvents waiting = std::exchange(pending_, PendingEvents()); // (残っているのは #GRADATION(Set, …) だけ)
+	const PendingEvents waiting = std::exchange(pending_, PendingEvents()); // (残っているのは #GRADATION(Set, …) と、分岐の前の #JPOSSCROLL だけ)
+	pending_.jposScroll = waiting.jposScroll; // (current_ に付いている #JPOSSCROLL は、今から置く音符に付く)
 	if (gradation_.active) {
 		if (openGradation_ != gradation_.latest) { pending_.gradation = ContinuedGradation(); }
 	}
@@ -1904,76 +1904,62 @@ void TmgChartParser::PlaceFlowHead() {
 // ノーツ行
 // ------------------------------------------------------------
 
-// line は定数を置き換えた後の lineIndex 行目
-void TmgChartParser::ReadNoteLine(const std::string& line) {
-	// 音符の数字も ',' も無い行 (空の行・コメントだけの行・空白だけの行) は、音符にも小節にもならないので、小節を始めない
-	// (始めると、次の行からの先読みで #IF・#LOOP に当たり、小節の途中と見なしてしまう。GitHub Issue #1)
-	if (line.find_first_of("0123456789,") == std::string::npos) { return; }
-	noteSource_ = position_;
-	// 小節の頭なら、小節末の ',' までにノーツ文字がいくつあるか先読みする
-	// (BaseTaikoProject の「',' までためてから時刻を割り振る」のと同じ結果になる)
-	// ',' が見つからない (コースの最後の小節に ',' が無い) ときも、先読みはこの 1 回だけにする
-	// (次の行で先読みし直すと、同じノーツを数え直して間隔が行ごとに変わってしまう)
-	// 先読みは、読む場所の写しで、今の行から取り込むファイルの中まで読む (小節の途中の #INCLUDE も)
-	if (!readbarflag_) {
-		readbarflag_ = true;
-		includesAhead_.clear();
-		bool barEnd = false;
-		bool valuesChange = false; // 小節の途中で、式の値を変える命令があった
-		std::vector<Frame>& ahead = ahead_;
-		ahead.assign(frames_.begin(), frames_.end());
-		ahead.back().line = position_.line;
-		while (!barEnd) {
-			while (!ahead.empty() && ahead.back().line >= ahead.back().end) { ahead.pop_back(); }
-			if (ahead.empty()) { break; }
-			const int file = ahead.back().file, j = ahead.back().line;
-			const int end = ahead.back().end;
-			ahead.back().line = j + 1;
-			const std::string_view text = source_->FileLine(file, j);
-			if (text.empty()) { continue; }
-			if (text.find("#") != std::string_view::npos) {
-				const std::string_view command = Text::TrimView(text);
-				if (IsControlCommand(command)) {
-					throw FormulaError(lang_.Tr("小節の途中に #IF・#ELSE・#LOOP などは書けません (小節の終わりの , の後ろに書いてください)"));
-				}
-				if (IsBranchCommand(command)) {
-					throw FormulaError(lang_.Tr("小節の途中に #BRANCHSTART・#N・#E・#M・#BRANCHEND は書けません (小節の終わりの , の後ろに書いてください)"));
-				}
-				if (ChartSyntax::IsCommand(command, "#VARIABLE") || ChartSyntax::IsCommand(command, "#FUNCTION")) { valuesChange = true; }
-				if (ChartSource::IsIncludeLine(command)) {
-					// (取り込むファイルの中も先読みする。読めないものはここでは飛ばし、その行に来たときに知らせる)
-					std::string included;
-					const std::vector<std::string> args = ChartSyntax::Arguments(std::string(command));
-					if (valuesChange && !args.empty() && args[0].find('{') != std::string::npos) {
-						throw FormulaError(lang_.Tr("小節の途中で #VARIABLE・#FUNCTION を書いた後の #INCLUDE には、{式} を使えません (#VARIABLE・#FUNCTION を、小節の始まりの前に書いてください)"));
-					}
-					try {
-						if (!args.empty() && ahead.size() <= kMaxIncludeDepth) {
-							includesAhead_.push_back(IncludeName(Text::Trim(args[0])));
-							if (const std::optional<int> opened = source_->OpenInclude(file, includesAhead_.back(), included)) {
-								ahead.push_back(Frame{ *opened, 0, source_->FileLineCount(*opened) });
-							}
-						}
-					}
-					catch (const std::exception&) {}
-					continue;
-				}
-				// (命令の行。括弧の中で改行した続きの行も命令の一部なので、その数字や , を小節のものに数えない)
-				std::string joined(text);
-				ahead.back().line = JoinCommandLines(*source_, file, j, end, joined) + 1;
-				continue;
-			}
-			for (char c : text) {
-				if (c >= '0' && c <= '9') {
-					barlinenote_++;
-				}
-				if (c == ',') {
-					barlinecount_[0]++;
-					barEnd = true;
-					break;
-				}
+void TmgChartParser::ReadMeasure(std::string_view first) {
+	measureLines_.clear();
+	measureNext_ = 0;
+	const Position start = position_;
+	bool valuesChange = false; // 小節の途中で、式の値を変える命令があった
+	std::string_view notes = first;
+	for (;;) {
+		for (char c : notes) {
+			if (c >= '0' && c <= '9') { ++barlinenote_; }
+			if (c == ',') {
+				++barlinecount_[0];
+				return;
 			}
 		}
+		notes = {};
+		Line& next = measureLines_.emplace_back();
+		if (!ReadLine(next)) { // (コースの最後の小節に ',' が無い)
+			measureLines_.pop_back();
+			return;
+		}
+		const std::string& text = next.text;
+		if (text.find('#') == std::string::npos) {
+			notes = text;
+			continue;
+		}
+		if (IsControlCommand(text)) {
+			throw FormulaError(lang_.Tr("小節の途中に #IF・#ELSE・#LOOP などは書けません (小節の終わりの , の後ろに書いてください)"));
+		}
+		if (IsBranchCommand(text)) {
+			throw FormulaError(lang_.Tr("小節の途中に #BRANCHSTART・#N・#E・#M・#BRANCHEND は書けません (小節の終わりの , の後ろに書いてください)"));
+		}
+		if (ChartSyntax::IsCommand(text, "#VARIABLE") || ChartSyntax::IsCommand(text, "#FUNCTION")) { valuesChange = true; }
+		if (!ChartSource::IsIncludeLine(text)) { continue; }
+		// (ためた #VARIABLE・#FUNCTION は、まだ処理していない)
+		if (const std::vector<std::string> args = ChartSyntax::Arguments(text); valuesChange && !args.empty() && args[0].find('{') != std::string::npos) {
+			throw FormulaError(lang_.Tr("小節の途中で #VARIABLE・#FUNCTION を書いた後の #INCLUDE には、{式} を使えません (#VARIABLE・#FUNCTION を、小節の始まりの前に書いてください)"));
+		}
+		// 取り込むファイルの中へ進む (取り込めなければ、ここまでの行を処理して、その行の番になったら知らせる)
+		position_ = next.at;
+		next.error = Include(text);
+		position_ = start;
+		if (next.error) { return; }
+		measureLines_.pop_back();
+	}
+}
+
+void TmgChartParser::ReadNoteLine(std::string_view line) {
+	// 音符の数字も ',' も無い行 (空の行・コメントだけの行・空白だけの行) は、音符にも小節にもならないので、小節を始めない
+	// (始めると、小節の終わりまで読む間に #IF・#LOOP に当たり、小節の途中と見なしてしまう。GitHub Issue #1)
+	if (line.find_first_of("0123456789,") == std::string_view::npos) { return; }
+	noteSource_ = position_;
+	// 小節の頭なら、小節の終わりの ',' までの行を読んでおく: 1 文字の長さは、小節の文字の数で決まる
+	// (行を読むのは 1 回だけ。',' の無い、コースの最後の小節では、残りの行を全部ためる)
+	if (!readbarflag_) {
+		readbarflag_ = true;
+		ReadMeasure(line);
 	}
 
 	for (char c : line) {

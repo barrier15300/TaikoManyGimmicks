@@ -537,6 +537,73 @@ void Sharpen(std::vector<TempoEstimate::Point>& points, const std::vector<int>& 
 
 std::span<const TempoEstimate::NoteValue> TempoEstimate::NoteValues() { return kNoteValues; }
 
+std::optional<TempoEstimate::Drift> TempoEstimate::MeasureDrift(std::span<const Point> points, double from, double to) {
+	std::vector<std::pair<double, double>> offsets; // (時刻, ずれ)。時刻の順
+	for (const Point& p : points) {
+		if (p.fromNotes) { offsets.emplace_back(p.time, (double)p.noteOffset); }
+	}
+	if (offsets.empty()) { return std::nullopt; }
+	// (曲の終わった後に 1 つだけある音符などは、数えない)
+	from = (std::max)(from, offsets.front().first - WindowSec / 2);
+	to = (std::min)(to, offsets.back().first + WindowSec / 2);
+	const double length = to - from;
+	if (!(length >= MinDriftSec) || offsets.size() * StepSec < DriftCover * length) { return std::nullopt; }
+	const double middle = (from + to) / 2;
+
+	// いちばん多くの点が乗る線: 傾きを、端で DriftNear の半分だけ動く刻みで変え、切片は DriftNear ごとの箱 (隣どうし 2 つで前後 DriftNear) で数える
+	const double step = DriftNear / length;
+	const int steps = (int)std::ceil(MaxDrift / step);
+	const auto [least, most] = std::minmax_element(offsets.begin(), offsets.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+	const double low = least->second - MaxDrift * length, high = most->second + MaxDrift * length; // (線から見たずれの範囲)
+	std::vector<int> boxes((size_t)std::ceil((high - low) / DriftNear) + 3);
+	int bestCount = 0;
+	double slope = 0, center = 0; // (center: middle でのずれ)
+	for (int i = -steps; i <= steps; ++i) {
+		const double k = i * step;
+		std::fill(boxes.begin(), boxes.end(), 0);
+		for (const auto& [time, offset] : offsets) { ++boxes[(size_t)std::clamp((offset - k * (time - middle) - low) / DriftNear, 0.0, (double)boxes.size() - 1)]; }
+		for (size_t b = 0; b + 1 < boxes.size(); ++b) {
+			if (boxes[b] + boxes[b + 1] > bestCount) {
+				bestCount = boxes[b] + boxes[b + 1];
+				slope = k;
+				center = low + (double)(b + 1) * DriftNear;
+			}
+		}
+	}
+	// 乗った点だけの最小二乗で当てはめ直す (乗る点が変わるので、何度か)
+	std::vector<double> times; // (乗った点の時刻)
+	for (int round = 0;; ++round) {
+		times.clear();
+		double sx = 0, sy = 0, sxx = 0, sxy = 0;
+		for (const auto& [time, offset] : offsets) {
+			const double x = time - middle;
+			if (std::abs(offset - center - slope * x) > DriftNear) { continue; }
+			times.push_back(time);
+			sx += x;
+			sy += offset;
+			sxx += x * x;
+			sxy += x * offset;
+		}
+		const double n = (double)times.size(), denominator = n * sxx - sx * sx;
+		if (times.size() < 2 || !(denominator > 1e-9)) { return std::nullopt; }
+		if (round == 5) { break; }
+		slope = (n * sxy - sx * sy) / denominator;
+		center = (sy - slope * sx) / n;
+	}
+	Drift drift;
+	drift.fit = (double)times.size() / (double)offsets.size();
+	// (広がり: 端の 2% ずつを除いた、乗った点の時刻の幅)
+	const size_t trim = times.size() / 50;
+	const double spread = times[times.size() - 1 - trim] - times[trim];
+	if (drift.fit < DriftFit || spread < DriftSpread * length) { return std::nullopt; }
+	drift.slope = slope;
+	drift.from = from;
+	drift.to = to;
+	drift.offsetFrom = center + slope * (from - middle);
+	drift.offsetTo = center + slope * (to - middle);
+	return drift;
+}
+
 TempoEstimate TempoEstimate::Build(const Spectrogram& spectrum, const std::function<double(double)>& guide, std::span<const NoteAnchor> notes, const CandidateSink& sink) {
 	TempoEstimate result;
 	const int columns = (int)spectrum.strength.size();
@@ -719,6 +786,8 @@ TempoEstimate TempoEstimate::Build(const Spectrogram& spectrum, const std::funct
 		for (int k = (std::max)(0, from); k < (std::min)(columns, from + step); ++k) { sum += (double)cue[(size_t)k] * cue[(size_t)k]; }
 		return sum;
 	});
+
+	if (!notes.empty()) { result.drift = MeasureDrift(result.points, notes.front().time, notes.back().time); }
 
 	// 曲全体: 確からしさで重みを付けた中央値
 	if (!result.points.empty()) {

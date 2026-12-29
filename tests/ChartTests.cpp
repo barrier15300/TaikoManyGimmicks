@@ -1,5 +1,7 @@
 ﻿#include "ChartReader.h"
 #include "Suites.h"
+#include "Chart/ChartCommand.h"
+#include "Chart/ChartParseCommon.h"
 
 namespace tmg::tests {
 namespace {
@@ -257,6 +259,47 @@ void Jpos(TestRun& run) {
 	if (run.Equal(notices.Items().size(), 1u, "知らせる")) { run.Equal(notices.Items().begin()->second.line, 9, "その行"); }
 }
 
+// 小節の途中の改行・命令 (1 文字の長さは、小節の終わりまで読んで決まる)
+void Measures(TestRun& run) {
+	run.Begin("何行にも分けた小節");
+	const ChartReader tmg(Format::Tmg);
+	const std::vector<ChartReader::Note> notes = ChartReader::Notes(tmg.Read(run,
+		"10\n#VARIABLE(Define, v in int, 3)\n#SCROLL(v)\n1\n// メモ\n#BPMCHANGE(240)\n1,\n\n#SCROLL(1)\n1\n1\n")); // (最後の小節には ',' が無い)
+	if (run.Equal(notes.size(), 5u, "音符の数")) {
+		const double times[] = { 0, 1, 1.5, 1.75, 2.25 }, scrolls[] = { 1, 3, 3, 1, 1 };
+		for (size_t i = 0; i < 5; ++i) {
+			run.Near(notes[i].time, times[i], std::format("{} 番目の時刻", i));
+			run.Near(notes[i].x, scrolls[i], std::format("{} 番目のスクロール", i));
+		}
+	}
+	const std::pair<const char*, int> wrong[] = {
+		{ "1\n#SCROLL(1 / 0)\n1,\n", 8 },
+		{ "1\n#IF(1)\n1,\n#IFEND()\n", 7 }, // (小節の始まりの行)
+		{ "1\n#BRANCHSTART(p, 50, 80)\n1,\n", 7 },
+		{ "1\n#INCLUDE({x}.tmgi)\n1\n#INCLUDE(nosuch.tmgi)\n1,\n", 8 }, // (読めない名前の行を知らせて、次の #INCLUDE のファイルを取り込まない)
+		{ "1\n#SCROLL(1 / 0)\n#INCLUDE(nosuch.tmgi)\n1,\n", 8 }, // (先に書いた方を知らせる)
+		{ "1\n#SCROLL(2)\n#INCLUDE(nosuch.tmgi)\n1,\n", 9 },
+	};
+	for (const auto& [body, line] : wrong) { run.Equal(tmg.ErrorLine(body), line, body); }
+}
+
+// 分岐の前の #JPOSSCROLL は、どの段の頭にも付く (段の頭に、#NOTESPAWN の続きの空の音符を置くときも)
+void JposBeforeBranch(TestRun& run) {
+	run.Begin("分岐の前の #JPOSSCROLL");
+	const ChartData chart = ChartReader(Format::Tmg).Read(run,
+		"#NOTESPAWN(Vanish, 0.5)\n1\n#JPOSSCROLL(1, 50)\n,\n#BRANCHSTART(p, 50, 80)\n#N()\n#NOTESPAWN(Init)\n1,\n#E()\n1,\n#M()\n1,\n#BRANCHEND()\n1,\n");
+	if (!run.Equal(chart.JposScrolls.size(), 3u, "段の数だけ付く")) { return; }
+	const BranchType lanes[] = { BranchType::Normal, BranchType::Expert, BranchType::Master };
+	for (size_t i = 0; i < 3; ++i) {
+		const JposScrollSource& scroll = chart.JposScrolls[i];
+		run.Equal(scroll.Line, 8, "書いた行"); // (0 から)
+		if (!run.Check(scroll.Note >= 0 && (size_t)scroll.Note < chart.TMGNoteDatas.size(), "音符に付いている")) { continue; }
+		const TMGNoteData& note = chart.TMGNoteDatas[(size_t)scroll.Note];
+		run.Check(note.IsBranch == lanes[i] && note.JPOSFlag == 2, "段の頭の音符");
+		run.Near(note.JPOSMotionPx_x, 50, "動く量");
+	}
+}
+
 void Errors(TestRun& run) {
 	run.Begin("書き方の確かめ");
 	const ChartReader tmg(Format::Tmg), tja(Format::Tja);
@@ -266,6 +309,23 @@ void Errors(TestRun& run) {
 	ChartNotices notices;
 	run.Equal(tja.ErrorLine("1,\n#SCROL 2\n1,\n", &notices), 0, "知らない命令は、エラーにはしない");
 	if (run.Equal(notices.Items().size(), 1u, "知らない命令を知らせる")) { run.Equal(notices.Items().begin()->second.line, 8, "その行"); }
+}
+
+// 命令の表 (ChartCommand) の「どの読み込みが受け付けるか」が、読み込みの登録と合っているか
+void Commands(TestRun& run) {
+	run.Begin("命令の表");
+	const auto known = [](Format format, std::string_view line) {
+		ChartNotices notices;
+		(void)ChartReader(format).ErrorLine(std::format("1,\n{}\n1,\n", line), &notices); // (引数が無くて読めないことは、ここでは見ない)
+		return std::ranges::none_of(notices.Items(), [](const auto& item) { return std::string_view(item.second.message) == ChartParseCommon::UnknownCommandText; });
+	};
+	run.Check(!known(Format::Tmg, "#NOSUCH()") && !known(Format::Tja, "#NOSUCH"), "知らない命令");
+	for (const ChartCommand& command : ChartCommand::All()) {
+		if (command.block == ChartCommand::Block::Chart) { continue; } // (#START・#END は、コースの範囲を決めるところで読む)
+		const std::string name(command.name);
+		run.Equal(known(Format::Tmg, name + "()"), command.ReadBy(ChartCommand::Tmg), name + " (.tmg)");
+		run.Equal(known(Format::Tja, name), command.ReadBy(ChartCommand::Tja) || command.ReadBy(ChartCommand::OldTja), name + " (.tja)");
+	}
 }
 
 } // namespace
@@ -280,7 +340,10 @@ void ChartTests::Run(TestRun& run) {
 	Curves(run);
 	Tempo(run);
 	Jpos(run);
+	Measures(run);
+	JposBeforeBranch(run);
 	Errors(run);
+	Commands(run);
 }
 
 } // namespace tmg::tests

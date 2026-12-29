@@ -47,7 +47,7 @@ constexpr std::int64_t kNapNs = 2'000'000;   // 続けて眠る長さ (オート
 
 SceneDirector::SceneDirector(GameContext& ctx)
 	: ctx_(ctx),
-	console_(ctx),
+	console_(ctx, [this] { return songSelect_.SelectedFolder(); }),
 	title_(ctx),
 	songSelect_(ctx),
 	chartLoad_(ctx),

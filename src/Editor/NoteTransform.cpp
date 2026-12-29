@@ -161,7 +161,7 @@ NoteTransform NoteTransform::Of(const std::vector<TMGNoteData>& notes, size_t in
 	v.bpm = note.BPM;
 	v.hiSpeed = note.HiSpeed;
 	v.beat = note.Beat;
-	// NOTESPAWN は命令のあった音符だけが持つ: その時刻から数えて、そこから次の同じ種類 (か Init) の手前までの音符を出す・消す (NoteTimeline::ApplyNoteSpawn)。
+	// NOTESPAWN は命令のあった音符だけが持つ: その時刻から数えて、そこから次の同じ種類 (か Init) の手前までの音符を出す・消す (NoteTimeline::UpdateNoteSpawns)。
 	// 前へたどって、効いている出る・消えるを、この音符の判定からの秒数で読む
 	bool shown = true, shownKnown = false, spawnOpen = true, vanishOpen = true;
 	for (size_t i = index + 1; i-- > 0 && (spawnOpen || vanishOpen);) {

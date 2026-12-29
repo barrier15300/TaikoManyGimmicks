@@ -1,5 +1,6 @@
 ﻿#include "Util/NumberParse.h"
 #include "Chart/TjaToTmgConverter.h"
+#include "Chart/ChartCommand.h"
 #include "Chart/ChartInfo.h"
 #include "Chart/PlainTjaConverter.h"
 #include "Chart/ChartSyntax.h"
@@ -9,11 +10,8 @@
 namespace tmg {
 
 bool TjaToTmgConverter::IsOldTmgCommand(std::string_view line) {
-	constexpr std::string_view commands[] = {
-		"#DUMMYSTART", "#DUMMYEND", "#NOTESPAWN", "#JUDGEDELAY", "#GRADATION", "#ANGLE",
-		"#COLOR", "#SIZE", "#BARLINESIZE", "#RESETCOMMAND", "#HISPEED", "#ROTATE",
-	};
-	return std::any_of(std::begin(commands), std::end(commands), [line](std::string_view command) { return line.starts_with(command); });
+	if (line.starts_with("#ROTATE")) { return true; } // (今は無い命令。#ANGLE に直す)
+	return std::ranges::any_of(ChartCommand::All(), [line](const ChartCommand& command) { return command.ReadBy(ChartCommand::OldTja) && line.starts_with(command.name); });
 }
 
 std::optional<std::string> TjaToTmgConverter::Convert(const std::vector<std::string_view>& rawLines) {

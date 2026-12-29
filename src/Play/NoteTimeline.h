@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "Platform.h"
 #include "Chart/ChartTypes.h"
+#include "Play/EffectList.h"
 #include "Play/NoteIndex.h"
 #include "Play/NoteMotion.h"
 
@@ -13,6 +14,7 @@ class PlaySession;
 // 旧実装と同じく描画スレッドから毎フレーム呼ばれる。
 //
 // 描く時刻で決まる音符の様子 (NoteMotion・JposState・GRADATION の値など) は、ここが持つ。音符は書き換えない。
+// どの命令が効いているかは、進めるたびに、時刻から求め直す (EffectList)。前に進めたときの続きを足していくのは、TJAPlayer3 の再現の JPOSSCROLL だけ
 // 譜面が変わったら (NoteIndex::BuildRevision)、次の UpdateTja/UpdateTmg で初めからにする。その前に読んでもよい (譜面に書いてあるままの様子を返す)
 class NoteTimeline {
 public:
@@ -31,10 +33,9 @@ public:
 	//   LEVELHOLD・ゴーゴー (成績・分岐に効く)、JPOSSCROLL、GRADATION (JUDGEDELAY を動かしうる) は旧実装どおり
 	//   ゲーム処理の時刻で決める。録画の書き出しでは、2 つの時刻の差は設定 JudgeOffset の分だけ
 	//
-	// 譜面制作モードの停止中は、一度きりで進む状態 (SUDDEN・JPOSSCROLL・NOTESPAWN・ゴーゴー・LEVELHOLD、今の BPM・HiSpeed・歌詞) を
-	// 毎回始めからにして、表示している時刻まで進め直す (カーソルを戻せば元に戻る。Restart)。
-	// BMSCROLL/HBSCROLL の見え方は、停止中は、表示している時刻ちょうどのノーツも通過済みにする
-	// (小節の頭の BPM 変化が、その小節を表示した時点で効くように)
+	// 譜面制作モードの停止中は、始めから今の段だったときの、表示している時刻の様子になる (カーソルを戻せば元に戻る)。
+	// 停止中は、表示している時刻ちょうどのものも過ぎたことにする: BMSCROLL/HBSCROLL の見え方・今の BPM・HiSpeed・歌詞・ゴーゴー・LEVELHOLD
+	// (小節の頭の BPM 変化が、その小節を表示した時点で効くように)。SUDDEN・JPOSSCROLL・NOTESPAWN・GRADATION は、停止中も、過ぎてから効く
 	void UpdateTja(double drawTime);
 	void UpdateTmg(double drawTime);
 	// 次郎の停止中は譜面の描画時刻だけを止める。
@@ -69,40 +70,31 @@ public:
 private:
 	// 持っている様子が、今の譜面のものか (差し替えた後、まだ進めていなければ違う)
 	bool Current() const;
-	// UpdateTja・UpdateTmg の始め (一覧の作り直し・譜面が変わっていれば初めから・停止中はやり直し・SUDDEN・BMSCROLL)。譜面制作モードの停止中なら true
-	template<class Note> bool BeginUpdate(double drawTime);
-	// UpdateTja・UpdateTmg の終わり (過ぎたノーツの演出。停止中はゴーゴーの炎を保つ)
-	template<class Note> void EndUpdate(const std::vector<Note>& notes, bool editing);
-	// 音符の様子を、譜面に書いてあるままにする
-	template<class Note> void ResetStates(const std::vector<Note>& notes);
-	// 譜面制作モードの停止中: 今の BPM・ゴーゴーなども含めて、始めからにする (この後の処理で、表示している時刻まで進め直す)
-	template<class Note> void Restart(const std::vector<Note>& notes);
-	// BPM などを切り替える時刻を過ぎたか。譜面制作モードの停止中は、表示時刻ちょうどのノーツも過ぎたことにする
-	// (小節の頭で BPM が変わるとき、その小節を表示した時点で新しい BPM の見え方にする。NoteProgress と同じ境界)
-	template<class Note> bool Passed(const Note& item) const;
+	// UpdateTja・UpdateTmg の始め (一覧の作り直し・時刻と段を進める・SUDDEN・BMSCROLL)
+	template<class Note> void BeginUpdate(double drawTime);
+	// 譜面が変わった: 命令の一覧を作り直す
+	template<class Note> void Rebuild(const std::vector<Note>& notes);
+	// 段が変わった: どの命令が効くかを決め直す
+	void ChangeLanes();
 
-	template<class Note> void UpdateSudden(const std::vector<Note>& notes, int index);
-	// どこまで判定枠を過ぎたか (bmPassedTime_・bmStoppedTime_) と、戻ってくるノーツの範囲 (.tja)
+	template<class Note> void UpdateSudden(const std::vector<Note>& notes);
+	// どこまで判定枠を過ぎたか (bmClock_) と、戻ってくるノーツの範囲 (.tja)
 	template<class Note> void UpdateBmScroll();
 	// 判定枠を過ぎた (BMSCROLL/HBSCROLL: 自分の速さで流れる)
-	template<class Note> bool BmPassed(const Note& note) const { return note.AbsTime < bmPassedTime_ || note.AbsTime <= bmStoppedTime_; }
+	template<class Note> bool BmPassed(const Note& note) const { return bmClock_.Passed(note.AbsTime); }
 	void RebuildTjaPositions();
 	void RebuildTmgPositions();
 	// 通過した変化点の次の変化点が逆走 (BPM × 拍子 < 0) なら、その変化点より前の時刻に戻ってくるノーツを先に出す。その範囲 (returning_) を、今の時刻まで進める
 	void UpdateReturning();
 	void BuildReturning();
-	void CollectStoppedSudden();
-	void ApplyNoteSpawn(int index, int which, double now);
+	void UpdateNoteSpawns(const std::vector<TMGNoteData>& notes);
+	// 判定枠の移動の、始まる前の様子
+	template<class Note> static JposState JposStart(const Note& note);
 	// time (秒) までに、which 番目 (jposSteps_ の順) より前の判定枠の動き (TMG) が動かす量の合計を打ち消す移動量 (x, y)
 	std::pair<double, double> JposTakenBack(size_t which, double time) const;
 	// 区間 region (ChartData::JposRegions の番号) が、time (秒) までに動かした量 (x, y)。始まっていない・流れない段のものなら 0
 	std::pair<double, double> JposRegionOffset(size_t region, double time) const;
 	void BuildJposSteps();
-	// 譜面制作モードの停止中で、時刻・譜面・段が、前に進めたときのままか (そのままなら、進め直しても同じになる)
-	bool SameStop(double drawTime);
-	void EnsureGradationState();
-	// 時刻と段を進める。範囲の値は、その範囲の音符を読むとき (ParamsOf) に計算する
-	void UpdateGradations(const std::vector<TMGNoteData>& notes);
 	void ComputeGradation(int slot);
 	// BPM・歌詞・LEVELHOLD・ゴーゴー (TJA/TMG 共通部分)
 	template<class Note> void ApplyPassedEvents(const std::vector<Note>& notes);
@@ -114,11 +106,51 @@ private:
 
 	PlaySession& session_;
 
-	// ---- 音符の様子 (ResetStates で始めからにする) ----
-	int chartRevision_ = -1;             // どの譜面のものか (NoteIndex::BuildRevision)
-	std::vector<std::uint8_t> sudden_;   // NoteMotion::sudden (全ノーツ)
-	std::vector<std::uint8_t> displayed_; // #NOTESPAWN で出ているか (全ノーツ。.tmg に #NOTESPAWN があるときだけ。無ければ空)
-	std::vector<JposState> jpos_;        // NoteIndex::JposNotes の順
+	int chartRevision_ = -1; // どの譜面のものか (NoteIndex::BuildRevision)
+	int frame_ = 0;          // 進めた回数
+
+	// ---- どこまで過ぎたか ----
+	EffectList::Clock drawClock_; // 描画の時刻で効くもの (SUDDEN・NOTESPAWN)
+	EffectList::Clock gameClock_; // ゲーム処理の時刻で効くもののうち、止めた時刻ちょうどのもの (upTo) も過ぎたことにするもの (ゴーゴー・LEVELHOLD)
+	double gameTime_ = EffectList::Clock::kNever; // ほかの、ゲーム処理の時刻で効くもの (JPOSSCROLL・GRADATION)
+	// 前に進めたときの段
+	class Lane {
+	public:
+		int revision = -1; // ChartData::BranchRevision
+		BranchType branch = BranchType::Null;
+		bool stopped = false; // 譜面制作モードの停止中
+		bool operator==(const Lane&) const = default;
+	};
+	Lane lane_;
+
+	// ---- 命令の一覧 (EffectList) と、進めるたびに求め直す、音符の様子 ----
+	EffectList suddens_;               // NoteIndex::SuddenNotes の k 番目: 2k 出る・2k + 1 動き出す
+	std::vector<int> suddenHeads_;     // 連打の終点なら、始点 (SuddenNotes の添字。ほかは -1)
+	std::vector<std::uint8_t> sudden_; // NoteMotion::sudden (全ノーツ)
+	std::vector<int> stoppedSudden_;   // SUDDEN で止まっているノーツ
+	EffectList gogos_;                 // #GOGOSTART・#GOGOEND
+	int gogoSwitch_ = -1;              // 前に進めたときに効いていたもの (gogos_ の番号)
+	EffectList holds_;                 // #LEVELHOLD
+	// #NOTESPAWN の付いたノーツから、次のものの手前まで (NoteIndex::SpawnNotes の順) に、どの命令が効くか
+	class SpawnSource {
+	public:
+		int first = 0; // そのノーツの命令の始まり (spawns_ の番号)
+		int count = 0; // 〃 数 (無ければ 0)
+	};
+	class SpawnSlot {
+	public:
+		SpawnSource spawn, vanish; // 出す・消す命令の付いているノーツ
+		std::optional<bool> shown; // 出ているか (まだ何も効いていなければ、譜面に書いてあるまま)
+		SpawnSource& Of(NoteSpawnType type) { return type == NoteSpawnType::Spawn ? spawn : vanish; }
+	};
+	EffectList spawns_; // SpawnNotes の順に、付いている #NOTESPAWN を全部
+	std::vector<NoteSpawnType> spawnTypes_; // 〃
+	size_t spawnPassed_ = 0;                // 時刻を過ぎた数 (段もこれも変わらなければ、どのノーツが出ているかも変わらない)
+	std::vector<std::uint8_t> displayed_;   // 出ているか (全ノーツ。#NOTESPAWN があるときだけ。無ければ空)
+	std::vector<SpawnSlot> spawnSlots_;
+	EffectList jposScrolls_;       // NoteIndex::JposNotes の順
+	std::vector<double> jposEnds_; // 〃 途中で叩けない段になって止まった時刻 (流れていれば無限大)
+	std::vector<JposState> jpos_;  // 〃
 	// 判定枠の動き (.tmg) を、効く順に並べたもの: #JPOSSCROLL (NoteIndex::JposNotes の添字) か、#JPOSSTART の区間 (ChartData::JposRegions の添字)
 	class JposStep {
 	public:
@@ -127,9 +159,6 @@ private:
 	};
 	std::vector<JposStep> jposSteps_;
 	std::vector<std::pair<double, double>> jposFrom_; // 区間ごとの、始まったときの移動量 (それまでの動きの合計)
-	std::vector<char> gogoDone_;         // ゴーゴーを切り替え終えたか (NoteIndex::EventNotes の順)
-	std::vector<char> spawnDone_;        // #NOTESPAWN が効き終えたか (ChartData::NoteSpawns の順)
-	std::vector<int> stoppedSudden_;     // SUDDEN で止まっているノーツ
 
 	// ---- BMSCROLL/HBSCROLL のノーツの位置の元 (RebuildBmPositions。使う譜面だけ、全ノーツ分) ----
 	bool bmPlaced_ = false;            // 前に進めてから、もう作った
@@ -147,28 +176,8 @@ private:
 	};
 	std::vector<BmPlace> bmPlaces_; // .tmg: NoteMotion::anchorTime・distance
 
-	std::vector<NoteIndex::Step> spawnSteps_; // NOTESPAWN (TMG) を、効く順に
-	double spawnTime_ = -std::numeric_limits<double>::infinity(); // 前に進めたときの描画の時刻
-	int spawnBranchRevision_ = -1;
-	// 前に進めたときの様子 (SameStop)
-	class StopPoint {
-	public:
-		bool stopped = false;
-		double drawTime = 0, nowTime = 0;
-		int build = -1, branchRevision = -1;
-		BranchType branch = BranchType::Null;
-		bool operator==(const StopPoint&) const = default;
-	};
-	StopPoint stop_;
-	// Restart の前のゴーゴーの炎と、その始まった時刻 (進め直した後もゴーゴー中なら引き継ぐ)
-	bool gogoWasOn_ = false;
-	double gogoStart_ = 0;
 	double drawTime_ = 0; // UpdateTja/UpdateTmg に渡された描画の時刻
-	double stoppedAt_ = std::numeric_limits<double>::quiet_NaN(); // 譜面制作モードで停止している時刻。動き出したら忘れる (大次郎の炎)
-
-	// UpdateBmScroll: 判定枠を過ぎたノーツは、時刻がこれより前 (演奏中) か、これ以前 (譜面制作モードで止めていた時刻) のもの
-	double bmPassedTime_ = -std::numeric_limits<double>::infinity();
-	double bmStoppedTime_ = -std::numeric_limits<double>::infinity();
+	EffectList::Clock bmClock_; // UpdateBmScroll: どこまで判定枠を過ぎたか
 	bool bmEditing_ = true; // 前に進めたとき、譜面制作モードで止まっていた (か、まだ進めていない)
 	double lastBmDrawTime_ = 0;
 	// TJAPlayer3 の JPOSSCROLL (前のフレームの演奏の時刻からの差分で動かす) の、前のフレームの時刻
@@ -230,27 +239,16 @@ private:
 	static inline constexpr size_t kMaxJiroPrefix = 64;
 
 	// GRADATION の範囲 1 つ (NoteIndex::GradationNotes の順)。
-	// 今の値は、その範囲のノーツをそのフレームで初めて読むときに計算する (描かない範囲は計算しない)。
-	// 計算したかどうかは描き方で変わるので、変化が始まったかどうか (reached) は、それとは別に覚える
 	class GradationSlot {
 	public:
-		double start = 0;       // 変化の始まり (演奏の時刻。秒)
-		int firstValue = 0;     // 今の値: 開始ノーツの GradationData::Tracks の k 番目は gradationValues_[firstValue + k]
-		int frame = 0;          // 計算したフレーム (gradationFrame_)
-		bool playable = false;  // 開始ノーツが、今の段で叩ける
-		bool reached = false;   // 叩ける間に変化が始まった (その後で叩けない段になっても、終わりまで進める:
-		                        // 範囲の後ろの、ほかの段・分岐の外のノーツにも効いている)
-		bool waiting = true;    // まだ始まっていない (ノーツは譜面に書いてあるまま)
-		bool done = false;      // 終わりの値を計算した (時刻が戻るまで変わらない)
+		int firstValue = 0;   // 今の値: 開始ノーツの GradationData::Tracks の k 番目は gradationValues_[firstValue + k]
+		int frame = -1;       // 計算したとき (frame_)
+		bool started = false; // 変化が始まった (始まる前のノーツは、譜面に書いてあるまま)
+		bool ended = false;   // gradationValues_ にあるのは、終わりの値
 	};
-	int gradationRevision_ = -1; // NoteIndex::BuildRevision (譜面が変わったら作り直す)
+	EffectList gradations_; // 変化の始まり
 	std::vector<GradationSlot> gradationSlots_;
 	std::vector<double> gradationValues_;
-	int gradationFrame_ = 0;
-	double gradationTime_ = 0; // 今の時刻 (UpdateGradations)
-	bool gradationEditing_ = false;
-	int gradationBranchRevision_ = -1;
-	BranchType gradationBranch_ = BranchType::Null;
 };
 
 } // namespace tmg

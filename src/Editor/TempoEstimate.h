@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -66,6 +67,14 @@ class Spectrogram;
 //   平らな間隔でつながった区間は、区間の中の窓の中が平らな点 (無ければ区間の全部の点) の見当の、重み付きの中央値にする (窓の中の見当の範囲に収める)。
 //   なだらかな変化は見当のまま: 坂の中と、同じ向きの段が RampGapSec より近くに続くところ (なだらかな変化 (リタルダンドなど) を段々に分けたもの。
 //   窓より細かい段々は分けられない) の最初の段から最後の段まで
+// ノーツとのずれの線 (drift): ノーツに合わせて測った点の、ノーツと音の頭のずれ (noteOffset) を、曲の頭から終わりまでの 1 本の線として見る。
+//   譜面の BPM が音とわずかに違うと、ずれは時間とともに同じ割合で増えていくので、線の傾きが、譜面の BPM の誤差そのものになる
+//   (窓ごとの BPM では見分けられない、0.01% ほどの誤差まで分かる)。
+//   - 点の一部は、16 分音符 1 つ分ずれた所へ合ってしまう。最小二乗では引っぱられるので、前後 DriftNear (6ms) にいちばん多くの点が乗る線を探し、
+//     乗った点だけで当てはめ直す
+//   - 点の DriftFit (7 割) 以上が乗り、乗った点が曲の DriftSpread (7 割) 以上に広がり、曲の DriftCover (35%) 以上を点が覆うときだけ出す
+//     (確かめ: 手元の 133 曲で、譜面の BPM をわざと 0.02〜0.1% ずらすと、約半分の曲で出て、傾きの変わり方の誤差は 95% が 0.003% 以内)
+//   - 頭のずれには、音の頭の鋭さによる曲ごとの偏り (およそ −20〜+25ms) があるので、OFFSET の正しさは言えない
 // 窓ごとに、2 番目の候補 (倍・半分など、選んだものと RunnerUpGap (3%) 以上違うもので点の一番高いもの) の BPM も覚える
 // 音の頭から拍を推し量る目安で、譜面の BPM を決めるものではない
 class TempoEstimate {
@@ -98,6 +107,13 @@ public:
 	static inline constexpr double MinAnchorHit = 0.7;       // (音の頭が見つかったノーツがこの割合より少なければ、音だけの見当にする)
 	static inline constexpr double MinAnchorBeats = 2;       // (音の頭が見つかったノーツが、この拍数にわたらなければ、音だけの見当にする)
 	static inline constexpr double MinAnchorSpanSec = WindowSec / 3; // (… この秒数にわたらなくても)
+
+	static inline constexpr double DriftNear = 0.006;        // (ノーツとのずれの線: 線から前後これ (秒) の点を、乗ったとみなす)
+	static inline constexpr double MaxDrift = 0.01;          // (… 傾きをここまで探す (譜面の BPM の誤差 1%))
+	static inline constexpr double DriftFit = 0.7;           // (… 点のこの割合が乗らなければ出さない)
+	static inline constexpr double DriftSpread = 0.7;        // (… 乗った点が、曲のこの割合に広がっていなければ出さない)
+	static inline constexpr double DriftCover = 0.35;        // (… 点が曲のこの割合を覆わなければ出さない)
+	static inline constexpr double MinDriftSec = 30;         // (… 曲 (最初のノーツから最後のノーツまで) がこれより短ければ出さない)
 
 	// 聞き分ける音符の長さ
 	class NoteValue {
@@ -145,7 +161,20 @@ public:
 		double beat = 0;
 		int segment = 0;  // (BPM が変わる・#DELAY・時刻が戻るところで変わる。同じ区間のノーツだけで測る)
 	};
+	// ノーツと音の頭のずれを、1 本の線として見たもの
+	class Drift {
+	public:
+		double slope = 0;                      // 1 秒ごとに増えるずれ (秒) = 音の 1 拍の長さ ÷ 譜面の 1 拍の長さ − 1
+		double from = 0, to = 0;               // 線の端の曲の時刻 (およそ最初・最後のノーツ)
+		double offsetFrom = 0, offsetTo = 0;   // 端でのずれ (秒。正なら音が遅い)
+		double fit = 0;                        // 線に乗った点の割合
+		double BpmFactor() const { return 1 / (1 + slope); } // 譜面の BPM にこれを掛けると、音と同じ速さになる
+	};
+	// 点 (ノーツに合わせて測ったものだけを使う) に線を当てはめる。from・to: 最初・最後のノーツの時刻。1 本の線に乗らなければ nullopt
+	static std::optional<Drift> MeasureDrift(std::span<const Point> points, double from, double to);
+
 	std::vector<Point> points; // 時刻の順
+	std::optional<Drift> drift; // ノーツとのずれの線 (ノーツを渡していない・線に乗らないときは無い)
 	double overall = 0;        // 曲全体の見当 (無ければ 0)
 
 	bool Empty() const { return points.empty(); }

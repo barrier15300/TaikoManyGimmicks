@@ -4,6 +4,7 @@
 #include "App/GameContext.h"
 #include "EditorUi/ChartEditorUi.h"
 #include "Util/Text.h"
+#include "Chart/ChartCommand.h"
 #include "Chart/ChartSource.h"
 #include "Chart/ChartTemplate.h"
 #include "Chart/TjaToTmgConverter.h"
@@ -127,8 +128,8 @@ std::vector<ArgumentSpec> ArgumentsOf(std::string_view name, size_t count, std::
 
 // 引数を取らない命令 (値の欄を出さない)
 bool TakesNoArgument(std::string_view name) {
-	const CommandHelp* help = CommandHelp::Find(name);
-	return help != nullptr && help->noArgument;
+	const ChartCommand* command = ChartCommand::Find(name);
+	return command != nullptr && command->noArgument;
 }
 
 // 引数の文を分ける (.tmg・TJA の #BRANCHSTART: 括弧の外の ','。TJA の #SUDDEN・#JPOSSCROLL: 空白)。separator に区切りを返す
@@ -1010,13 +1011,13 @@ void ChartEditor::FocusText(Document& doc) {
 
 void ChartEditor::JumpTextToBarline(int barline) {
 	Document* doc = ChartDocument();
-	const ChartSourceMap::Measure* measure = map_.MeasureOfBarline(barline);
+	const ChartSourceMap::Measure* measure = loaded_->map.MeasureOfBarline(barline);
 	if (doc == nullptr || measure == nullptr || !MapUsable(*doc)) {
 		SetStatus(ctx_.lang.Tr("その小節の行が分かりません (譜面のテキストを保存して読み直すと分かります)"), true);
 		return;
 	}
-	JumpToChartLine(mapSource_, measure->firstLine);
-	SetStatus(ctx_.lang.Format("小節 {0} の行 ({1} 行目) へ移りました", barline, ChartLineLabel(mapSource_, measure->firstLine)));
+	JumpToChartLine(loaded_->source, measure->firstLine);
+	SetStatus(ctx_.lang.Format("小節 {0} の行 ({1} 行目) へ移りました", barline, ChartLineLabel(loaded_->source, measure->firstLine)));
 }
 
 int ChartEditor::LoadedCourse() {
@@ -1098,7 +1099,7 @@ void ChartEditor::DrawCourseMenu() {
 double ChartEditor::SlotTime(int barline, int slot) const {
 	const ChartData& cd = ctx_.session.chart;
 	const TransformPreview& preview = transform_.preview;
-	const ChartSourceMap::Measure* measure = (preview.active ? preview.map : map_).MeasureOfBarline(barline);
+	const ChartSourceMap::Measure* measure = (preview.Active() ? *preview.shown : *loaded_).map.MeasureOfBarline(barline);
 	if (measure == nullptr) { return cd.NowTime; }
 	double time = measure->start;
 	cd.ForEachNoteList([&](const auto& notes) {
@@ -1132,7 +1133,7 @@ void ChartEditor::SeekToTextCursor() {
 		SetStatus(lang.Tr("時刻を送れるのは、譜面制作モードで止めているときだけです"), true);
 		return;
 	}
-	if (doc == nullptr || !map_.Valid() || mapStale_ || reloadRequested_ || !IsChartFile(doc->path)) {
+	if (doc == nullptr || !loaded_->map.Valid() || mapStale_ || reloadRequested_ || !IsChartFile(doc->path)) {
 		SetStatus(lang.Tr("カーソルの位置の時刻が分かりません (譜面のテキストを保存して読み直すと分かります)"), true);
 		return;
 	}
@@ -1159,7 +1160,7 @@ void ChartEditor::SeekToTextCursor() {
 		}
 	}
 	int barline = 0, slot = 0;
-	if (!map_.SlotAt(mapSource_.lines, mapSource_.IndexOf(doc->path, line), column, barline, slot)) {
+	if (!loaded_->map.SlotAt(loaded_->source.lines, loaded_->source.IndexOf(doc->path, line), column, barline, slot)) {
 		SetStatus(lang.Tr("カーソルの位置の時刻が分かりません (譜面のテキストを保存して読み直すと分かります)"), true);
 		return;
 	}

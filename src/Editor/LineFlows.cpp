@@ -1,4 +1,5 @@
 #include "Editor/LineFlows.h"
+#include "Chart/ChartCommand.h"
 #include "Editor/NoteEditing.h"
 #include <algorithm>
 
@@ -13,16 +14,20 @@ LineFlows::LineFlows(const std::vector<std::string>& lines) {
 		blocks_.push_back(Block{ branch, 0 });
 	};
 	for (const std::string& line : lines) {
-		const std::string_view name = NoteEditing::CommandNameOf(line);
+		using Part = ChartCommand::Part;
+		const ChartCommand* command = ChartCommand::Find(NoteEditing::CommandNameOf(line));
+		const bool branch = command != nullptr && command->block == ChartCommand::Block::Branch;
 		// (段の印の行は新しい段に、ほかの印の行は前の範囲に入れる)
-		if ((name == "#N" || name == "#E" || name == "#M") && inside(true)) { blocks_[(size_t)now.back().block].exit = ++now.back().section; }
-		else if (name == "#BRANCHSTART" && inside(true)) { now.pop_back(); } // (#BRANCHEND の無い分岐は、次の #BRANCHSTART で閉じる)
+		if (branch && inside(true)) {
+			if (command->part == Part::Next) { blocks_[(size_t)now.back().block].exit = ++now.back().section; }
+			else if (command->part == Part::Start) { now.pop_back(); } // (#BRANCHEND の無い分岐は、次の #BRANCHSTART で閉じる)
+		}
 		places_.push_back(now);
-		if (name == "#LAYERSTART") { open(false); }
-		else if (name == "#LAYERAND" && inside(false)) { ++now.back().section; }
-		else if (name == "#LAYEREND" && inside(false)) { now.pop_back(); }
-		else if (name == "#BRANCHSTART") { open(true); }
-		else if (name == "#BRANCHEND" && inside(true)) { now.pop_back(); }
+		if (!branch && (command == nullptr || command->block != ChartCommand::Block::Layer)) { continue; }
+		if (command->part == Part::Start) { open(branch); }
+		else if (!inside(branch)) { continue; }
+		else if (command->part == Part::End) { now.pop_back(); }
+		else if (!branch) { ++now.back().section; }
 	}
 }
 

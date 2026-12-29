@@ -23,6 +23,12 @@ public:
 	static void Run(TestRun& run);
 };
 
+// 時刻を過ぎると効く命令 (src/Play の EffectList)
+class PlayTests {
+public:
+	static void Run(TestRun& run);
+};
+
 // 譜面エディターの、文の書き換え (src/Editor)
 class EditorTests {
 public:
