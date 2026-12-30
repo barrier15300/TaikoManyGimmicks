@@ -1619,6 +1619,7 @@ void ChartEditor::DrawUi() {
 	DrawConfirmPopup();
 	DrawConvertPopup();
 	DrawJposConvertPopup();
+	DrawCommandCleanPopup();
 	RunTests();
 	Timed(13, "saveLayout", [&] { SaveLayout(false); });
 }
@@ -2114,6 +2115,7 @@ void ChartEditor::DrawTextPanel() {
 						doc.text->SelectAll();
 						FocusText(doc);
 					}
+					if (ui_->MenuItem(EditorUi::Label(lang.Tr("選んだ範囲の命令を消して整える..."), "cleanCommands"), "", false, doc.text->HasSelection() && ChartFormatOf(Encoding::ToPath(doc.path)))) { BeginCommandClean(doc); }
 					ui_->Separator();
 					if (ui_->MenuItem(EditorUi::Label(lang.Tr("検索"), "find"), keys_->Name(EditorKey::Find))) { OpenFind(false); }
 					if (ui_->MenuItem(EditorUi::Label(lang.Tr("置換"), "replace"), keys_->Name(EditorKey::Replace))) { OpenFind(true); }
@@ -2276,6 +2278,7 @@ void ChartEditor::DrawEditMenu() {
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("前を検索"), "findPrevious"), keys_->Name(EditorKey::FindPrevious), false, any && !findText_.empty())) { FindNext(*doc, true); }
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("定義へ移る"), "definition"), keys_->Name(EditorKey::GoToDefinition), false, any)) { GoToDefinition(*doc); }
 	ui_->Separator();
+	if (ui_->MenuItem(EditorUi::Label(lang.Tr("選んだ範囲の命令を消して整える..."), "cleanCommands"), "", false, any && doc->text->HasSelection() && ChartFormatOf(Encoding::ToPath(doc->path)))) { BeginCommandClean(*doc); }
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("変化の曲線を描く (#CURVE)..."), "drawCurve"), "", false, any && ChartFormatOf(Encoding::ToPath(doc->path)) == ChartFormat::Tmg)) { OpenCurveWindow(CurveAtCursor(*doc)); }
 	if (ui_->MenuItem(EditorUi::Label(lang.Tr("#JPOSSCROLL を #JPOSSTART に書き直す..."), "convertJpos"), "", false, any && ChartFormatOf(Encoding::ToPath(doc->path)) == ChartFormat::Tmg)) { BeginJposConvert(*doc); }
 	ui_->Separator();
@@ -2844,6 +2847,18 @@ void ChartEditor::RunTests() {
 			BeginJposConvert(*ActiveDocument());
 			jposConvert_.snap = std::string_view(mode) == "snap";
 			if (std::string_view(mode) != "open") { StartJposConvert(); }
+		}
+		if (const char* spec = std::getenv("TMG_EDITOR_TEST_CLEAN"); spec != nullptr && ActiveDocument() != nullptr) {
+			// "始めの行,終わりの行[,open][,shorten]": 行 (1 から) を選んで、命令を消して整える (open: 窓を開くだけ)
+			const std::vector<std::string> parts = Text::Split(spec, ',');
+			const auto has = [&](std::string_view word) { return std::ranges::find(parts, word) != parts.end(); };
+			int first = 0, last = 0;
+			if (parts.size() >= 2 && NumberParse::TryInt(parts[0], first) && NumberParse::TryInt(parts[1], last)) {
+				ActiveDocument()->text->SetSelection(gui::TextPos(first - 1, 0), gui::TextPos(last, 0));
+				clean_.options.shorten = has("shorten");
+				BeginCommandClean(*ActiveDocument());
+				if (!has("open")) { ApplyCommandClean(); }
+			}
 		}
 		if (const char* text = std::getenv("TMG_EDITOR_TEST_FIND"); text != nullptr && ActiveDocument() != nullptr) {
 			findOpen_ = true;

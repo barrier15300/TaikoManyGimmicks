@@ -6,6 +6,7 @@
 #include "Util/Text.h"
 #include "Chart/ChartCommand.h"
 #include "Chart/ChartSource.h"
+#include "Chart/ChartSyntax.h"
 #include "Chart/ChartTemplate.h"
 #include "Chart/TjaToTmgConverter.h"
 #include "Editor/CommandHelp.h"
@@ -939,6 +940,132 @@ void ChartEditor::DrawJposConvertPopup() {
 	ui_->EndDisabled();
 	ui_->SameLine();
 	if (ui_->Button(EditorUi::Label(lang.Tr("やめる"), "cancelJpos")) || ui_->IsKeyPressed(gui::Key::Escape)) { close(); }
+	ui_->EndPopup();
+}
+
+// ------------------------------------------------------------
+// 選んだ範囲の命令を消して整える
+// ------------------------------------------------------------
+
+void ChartEditor::BeginCommandClean(const Document& doc) {
+	const std::optional<ChartFormat> format = ChartFormatOf(Encoding::ToPath(doc.path));
+	if (!format || !doc.text->HasSelection()) { return; }
+	CommandClean& c = clean_;
+	c.path = doc.path;
+	c.version = doc.editVersion;
+	c.lines = CurrentLines(doc);
+	c.expanded = ChartLines::Expand(doc.path, CurrentText(doc), ChartTexts(false));
+	const gui::TextPos start = doc.text->GetSelectionStart(), end = doc.text->GetSelectionEnd();
+	c.first = start.line;
+	c.last = end.line > start.line && end.column == 0 ? end.line - 1 : end.line; // (次の行の頭までなら、その行は選んでいない)
+	c.kinds = CommandRemover::Find(c.lines, *format, c.first, c.last);
+	c.names = false;
+	for (int i = c.first; i <= c.last && i < (int)c.lines.size(); ++i) {
+		const std::string_view name = ChartSyntax::LineCommand(c.lines[(size_t)i]);
+		c.names = c.names || name == "#VARIABLE" || name == "#FUNCTION" || name == "#CURVE";
+	}
+	c.openRequested = true;
+	PreviewCommandClean();
+}
+
+void ChartEditor::PreviewCommandClean() {
+	CommandClean& c = clean_;
+	c.options.kinds.clear();
+	for (const CommandRemover::Kind& kind : c.kinds) {
+		const auto chosen = c.chosen.find(kind.key);
+		if (chosen != c.chosen.end() ? chosen->second : kind.look) { c.options.kinds.insert(kind.key); }
+	}
+	c.result = CommandRemover::Remove(c.lines, *ChartFormatOf(Encoding::ToPath(c.path)), c.first, c.last, c.options, &c.expanded);
+}
+
+void ChartEditor::ApplyCommandClean() {
+	const Localization& lang = ctx_.lang;
+	CommandClean& c = clean_;
+	c.openRequested = false;
+	const auto doc = std::find_if(docs_.begin(), docs_.end(), [&c](const auto& item) { return item->path == c.path; });
+	if (doc == docs_.end() || (*doc)->editVersion != c.version) {
+		SetStatus(lang.Tr("窓を開いている間に文が変わったので、やめました"), true);
+		return;
+	}
+	ReplaceDocumentLines(**doc, c.lines, c.result.lines);
+	// 整えた範囲を選んでおく (続けて直せるように)
+	if (c.result.last >= c.result.first) { (*doc)->text->SetSelection(gui::TextPos(c.result.first, 0), gui::TextPos(c.result.last, (std::numeric_limits<int>::max)())); }
+	else { (*doc)->text->SetCursorPosition(gui::TextPos(c.result.first, 0)); }
+	FocusText(**doc);
+	SetStatus(lang.Format("命令を {0} 個消して、{1} か所をつなぎました", c.result.removed, c.result.joined));
+}
+
+void ChartEditor::DrawCommandCleanPopup() {
+	const Localization& lang = ctx_.lang;
+	CommandClean& c = clean_;
+	if (c.openRequested) {
+		ui_->OpenPopup("###cleanCommands");
+		c.openRequested = false;
+	}
+	if (!ui_->BeginModal(lang.Tr("選んだ範囲の命令を消して整える") + "###cleanCommands")) { return; }
+	const auto close = [&] {
+		c.path.clear();
+		c.lines.clear();
+		c.expanded = ChartLines();
+		c.result = CommandRemover::Result();
+		ui_->ClosePopup();
+	};
+	bool changed = false;
+	ui_->Text(lang.Format("{0} の {1}〜{2} 行目", EditorUi::FileNameOf(c.path), c.first + 1, c.last + 1));
+	if (c.kinds.empty()) { ui_->TextDisabled(lang.Tr("選んだ範囲に、消せる命令はありません")); }
+	// 種類の一覧 (見出しを押すと、その下の全部)
+	const auto list = [&](bool look, const std::string& title, const char* id) {
+		const auto mine = [look](const CommandRemover::Kind& kind) { return kind.look == look; };
+		const auto chosen = [&](const CommandRemover::Kind& kind) { return mine(kind) && c.options.kinds.contains(kind.key); };
+		const auto all = std::ranges::count_if(c.kinds, mine), on = std::ranges::count_if(c.kinds, chosen);
+		if (all == 0) { return; }
+		ui_->Separator();
+		bool every = on == all;
+		if (ui_->Checkbox(EditorUi::Label(title, id), &every, on > 0 && on < all)) {
+			for (const CommandRemover::Kind& kind : c.kinds) {
+				if (mine(kind)) { c.chosen[kind.key] = every; }
+			}
+			changed = true;
+		}
+		if (!ui_->BeginTable(std::string("##") + id, 3)) { return; }
+		for (const CommandRemover::Kind& kind : c.kinds) {
+			if (!mine(kind)) { continue; }
+			ui_->TableNextColumn();
+			bool remove = chosen(kind);
+			const std::string label = kind.key.empty() ? lang.Tr("ゲームが知らない命令") : kind.label;
+			if (ui_->Checkbox(EditorUi::Label(std::format("{} ({})", label, kind.count), ("kind" + kind.key).c_str()), &remove)) {
+				c.chosen[kind.key] = remove;
+				changed = true;
+			}
+		}
+		ui_->EndTable();
+	};
+	list(true, lang.Tr("見た目・流れ方の命令"), "look");
+	list(false, lang.Tr("音符の時刻や遊び方が変わる命令"), "timing");
+	ui_->Separator();
+	changed = ui_->Checkbox(EditorUi::Label(lang.Tr("範囲の後ろの動きを変えない (消した命令の最後の値を、後ろに書く)"), "keepAfter"), &c.options.keepAfter) || changed;
+	if (c.names) { changed = ui_->Checkbox(EditorUi::Label(lang.Tr("使わなくなった #VARIABLE・#FUNCTION・#CURVE も消す"), "unusedNames"), &c.options.unusedNames) || changed; }
+	changed = ui_->Checkbox(EditorUi::Label(lang.Tr("小節の文字をいちばん少なくする (1000100010001000, → 1111,)"), "shorten"), &c.options.shorten) || changed;
+	if (changed) { PreviewCommandClean(); }
+	ui_->Separator();
+	const CommandRemover::Result& result = c.result;
+	ui_->Text(lang.Format("命令を {0} 個消して、{1} か所をつなぎます", result.removed, result.joined));
+	if (result.shortened > 0) { ui_->Text(lang.Format("{0} 小節の文字を減らします", result.shortened)); }
+	if (result.restored > 0) { ui_->Text(lang.Format("範囲の後ろに、値を {0} 行書きます", result.restored)); }
+	if (result.kept > 0) { ui_->TextColored(Rgba(255, 217, 102), lang.Format("始まりか終わりが範囲の外にあるので、{0} 個は残します", result.kept)); }
+	if (result.lost > 0) { ui_->TextColored(Rgba(255, 217, 102), lang.Format("{0} 個の値は後ろに書けないので、範囲の後ろの動きが変わります (#IF・#LOOP・取り込むファイルの中で決まるもの)", result.lost)); }
+	const bool same = result.lines == c.lines;
+	ui_->BeginDisabled(same);
+	if (ui_->Button(EditorUi::Label(lang.Tr("整える"), "doClean")) || (!same && ui_->IsKeyPressed(gui::Key::Enter))) {
+		ApplyCommandClean();
+		close();
+		ui_->EndDisabled();
+		ui_->EndPopup();
+		return;
+	}
+	ui_->EndDisabled();
+	ui_->SameLine();
+	if (ui_->Button(EditorUi::Label(lang.Tr("やめる"), "cancelClean")) || ui_->IsKeyPressed(gui::Key::Escape)) { close(); }
 	ui_->EndPopup();
 }
 

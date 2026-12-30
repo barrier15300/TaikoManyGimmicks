@@ -15,6 +15,7 @@
 #include "Sdl/EditorWindow.h"
 #include "Sdl/Graphics.h"
 #include "Chart/ChartLint.h"
+#include "Editor/CommandRemover.h"
 #include "Editor/CourseWriter.h"
 #include "Chart/ChartResult.h"
 #include "Chart/ChartData.h"
@@ -991,6 +992,27 @@ private:
 	void StartJposConvert();
 	void FinishJposConvert(); // 裏の処理が終わったら、文を書き換える
 	void JoinJposConvert();
+	// 選んだ範囲の命令を消して整える窓 (メニューの「編集」と、テキストの右クリック)
+	class CommandClean {
+	public:
+		std::string path;           // 整えるファイル (空なら整えていない)
+		int version = -1;           // 下の行を取ったときの文 (そのタブの editVersion)
+		std::vector<std::string> lines;
+		ChartLines expanded;
+		int first = 0, last = -1;   // 選んだ行
+		std::vector<CommandRemover::Kind> kinds;
+		bool names = false;         // 範囲の中に、名前を作る命令 (#VARIABLE など) がある
+		CommandRemover::Result result; // 今の選び方で整えたもの (窓に数を出す)
+		bool openRequested = false; // 次に窓を開く
+		// 選び方 (次に開いたときも同じ)
+		std::map<std::string, bool> chosen; // 既定から変えた種類 (既定: 見た目の命令は消す・ほかは残す)
+		CommandRemover::Options options;
+	};
+	CommandClean clean_;
+	void BeginCommandClean(const Document& doc);
+	void DrawCommandCleanPopup();
+	void PreviewCommandClean(); // clean_.result を作り直す
+	void ApplyCommandClean();
 	void NewEntryMenuItems(const std::string& folder); // 右クリックのメニューの「新しいフォルダ...」「新しいファイル...」
 	void DrawNewEntryPopup();
 	bool CreateNewEntry();

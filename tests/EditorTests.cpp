@@ -4,6 +4,7 @@
 #include "Editor/ChartLines.h"
 #include "Editor/ChartSourceMap.h"
 #include "Editor/CommandLerp.h"
+#include "Editor/CommandRemover.h"
 #include "Editor/CourseWriter.h"
 #include "Editor/CurveCommand.h"
 #include "Editor/JposScrollConverter.h"
@@ -267,6 +268,103 @@ void CurveLines(TestRun& run) {
 	run.Check(!loaded.chart.Gradations.empty() && loaded.chart.Gradations.front().Ease.CurveName() == "mine", "#GRADATION の曲線");
 }
 
+// 選んだ範囲の命令を消して整える
+void RemoveCommands(TestRun& run) {
+	run.Begin("命令を消して整える");
+	using Options = CommandRemover::Options;
+	// 見た目の命令を全部消す
+	const auto look = [](const std::vector<std::string>& lines, ChartFormat format, int first, int last) {
+		Options options;
+		for (const CommandRemover::Kind& kind : CommandRemover::Find(lines, format, first, last)) {
+			if (kind.look) { options.kinds.insert(kind.key); }
+		}
+		return options;
+	};
+	const auto clean = [&](const std::string& text, int first, int last, ChartFormat format = ChartFormat::Tmg, const std::function<void(Options&)>& change = {}) {
+		const std::vector<std::string> lines = ChartLines::SplitText(text);
+		Options options = look(lines, format, first, last);
+		if (change) { change(options); }
+		return CommandRemover::Remove(lines, format, first, last, options);
+	};
+	const auto cleaned = [&](const std::string& text, int first, int last, ChartFormat format = ChartFormat::Tmg, const std::function<void(Options&)>& change = {}) { return Joined(clean(text, first, last, format, change).lines); };
+
+	// 種類と数。2 つで 1 組の命令は 1 つに。知らない命令もまとめる
+	{
+		const std::vector<std::string> lines = ChartLines::SplitText("#START()\n#SCROLL(1,\n2)\n#SCROLL(2)\n#BARLINEOFF()\n#BARLINEON()\n#UNKNOWN\n#---\n#MEASURE(3/4)\n#N\n1,\n#END()");
+		std::string kinds;
+		for (const CommandRemover::Kind& kind : CommandRemover::Find(lines, ChartFormat::Tmg, 0, (int)lines.size() - 1)) { kinds += std::format("{}{}={} ", kind.look ? "" : "!", kind.label, kind.count); }
+		run.Equal(kinds, "#SCROLL=2 #BARLINEOFF・#BARLINEON=2 =1 !#MEASURE=1 ", "種類");
+	}
+	// 命令で分かれていた小節をつなぐ。後ろの音符のために、最後の値を書く
+	run.Equal(cleaned("#START\n#SCROLL 2\n10\n#SCROLL 3\n20\n#GOGOSTART\n1\n#SCROLL 4\n1,\n2,\n#END", 1, 8, ChartFormat::Tja), "#START|1020|#GOGOSTART|11,|#SCROLL 4|2,|#END|", "つなぐ");
+	run.Equal(cleaned("#START\n#SCROLL 2\n1,\n#SCROLL 1\n2,\n#END", 1, 2, ChartFormat::Tja), "#START|1,|#SCROLL 1|2,|#END|", "後ろに同じ命令があれば書かない");
+	run.Equal(cleaned("#START\n#SCROLL 2\n1,\n#SCROLL 1\n2,\n#END", 1, 3, ChartFormat::Tja), "#START|1,|2,|#END|", "元と同じ値なら書かない");
+	run.Equal(cleaned("#START\n#SCROLL 2\n1,\n2,\n#END", 1, 2, ChartFormat::Tja, [](Options& options) { options.keepAfter = false; }), "#START|1,|2,|#END|", "値を書かない");
+	// 自分で分けた行はそのまま。コメントは残し、空の行は 1 行に
+	run.Equal(cleaned("#START\n10\n10,\n\n#SCROLL 2\n\n11 // あ\n#SCROLL 3\n\n// い\n22, // う\n#END", 1, 10, ChartFormat::Tja), "#START|10|10,||// い|1122, // あ // う|#END|", "分けた行・コメント");
+	// 行をまたぐ命令。範囲の端が途中でも、命令を丸ごと
+	run.Equal(cleaned("#START()\n1\n#SCROLL(1 +\n1)\n1,\n#END()", 1, 2), "#START()|1|#SCROLL(1 +1)|1,|#END()|", "行をまたぐ命令");
+	// #NOTESPAWN は、出る・消えるの両方が効く
+	run.Equal(cleaned("#START()\n#NOTESPAWN(Spawn, 1)\n#NOTESPAWN(Vanish, 2)\n#NOTESPAWN(Spawn, 3)\n1,\n1,\n#END()", 1, 4), "#START()|1,|#NOTESPAWN(Vanish, 2)|#NOTESPAWN(Spawn, 3)|1,|#END()|", "#NOTESPAWN");
+	// #GRADATION: 中が空になれば消す。残る値があれば残す。はみ出していれば組のまま残す
+	const std::string gradation = "#START()\n#GRADATION(Set, In, Linear, 0, 1)\n#SCROLL(1~2~3)\n#GRADATION(Start)\n1,\n#GRADATION(End)\n1,\n#END()";
+	run.Equal(cleaned(gradation, 1, 5), "#START()|1,|#SCROLL(3)|1,|#END()|", "#GRADATION");
+	run.Equal(cleaned(gradation, 1, 4), Joined(ChartLines::SplitText(gradation)), "はみ出す #GRADATION");
+	run.Check(clean(gradation, 1, 4).kept == 1, "残した数");
+	run.Equal(cleaned("#START()\n#GRADATION(Set, In, Linear, 0, 1)\n#SCROLL(1~2)\n#BPMCHANGE(120~150)\n#GRADATION(Start)\n1,\n#GRADATION(End)\n#END()", 1, 6), "#START()|#GRADATION(Set, In, Linear, 0, 1)|#BPMCHANGE(120~150)|#GRADATION(Start)|1,|#GRADATION(End)|#END()|", "残る値");
+	// 範囲の終わりが Set〜Start の間なら、値は Set の前へ
+	run.Equal(cleaned("#START()\n#SCROLL(2)\n1,\n#GRADATION(Set, In, Linear, 0, 1)\n#SIZE(1~2)\n#GRADATION(Start)\n1,\n#GRADATION(End)\n#END()", 1, 3), "#START()|1,|#SCROLL(2)|#GRADATION(Set, In, Linear, 0, 1)|#SIZE(1~2)|#GRADATION(Start)|1,|#GRADATION(End)|#END()|", "Set の前へ");
+	// 使わなくなった名前。残る命令が使う名前は残す
+	const std::string names = "#START()\n#VARIABLE(Define, a, 1)\n#VARIABLE(Define, b, a * 2)\n#CURVE(Define, c, 0, 0, 1, 1)\n#SCROLL(b)\n1,\n#ANGLE(0)\n#MEASURE(a/4)\n1,\n#END()";
+	run.Equal(cleaned(names, 1, 6, ChartFormat::Tmg, [](Options& options) { options.keepAfter = false; }), "#START()|#VARIABLE(Define, a, 1)|1,|#MEASURE(a/4)|1,|#END()|", "使わない名前");
+	run.Equal(cleaned(names, 1, 6), "#START()|#VARIABLE(Define, a, 1)|#VARIABLE(Define, b, a * 2)|1,|#SCROLL(b)|#MEASURE(a/4)|1,|#END()|", "後ろに書いた値が使う名前");
+	// #RESETCOMMAND を消したら、もう一度書く
+	run.Equal(cleaned("#START()\n#SIZE(2)\n1,\n#RESETCOMMAND()\n#SCROLL(2)\n1,\n1,\n#END()", 3, 5, ChartFormat::Tmg, [](Options& options) { options.kinds = { "#RESETCOMMAND" }; }), "#START()|#SIZE(2)|1,|#SCROLL(2)|1,|#RESETCOMMAND()|#SCROLL(2)|1,|#END()|", "#RESETCOMMAND");
+	// BPM がなめらかに変わる区間は、後の BPM を書く。はみ出していれば残す
+	const auto tempo = [](Options& options) { options.kinds.insert("#TEMPOSTART"); };
+	const std::string smooth = "#START()\n#TEMPOSTART(In, Linear, 120~60)\n1,\n#TEMPOEND()\n1,\n#END()";
+	run.Equal(cleaned(smooth, 1, 3, ChartFormat::Tmg, tempo), "#START()|1,|#BPMCHANGE(60)|1,|#END()|", "#TEMPOSTART");
+	run.Equal(cleaned(smooth, 1, 2, ChartFormat::Tmg, tempo), Joined(ChartLines::SplitText(smooth)), "はみ出す #TEMPOSTART");
+	// 段の終わりまでなら、次の段には残らない。最後の段なら後ろへ残る
+	const std::string branched = "#START\n#BRANCHSTART p,1,2\n#N\n#SCROLL 2\n1,\n#E\n1,\n#M\n#SCROLL 3\n1,\n#BRANCHEND\n1,\n#END";
+	run.Equal(cleaned(branched, 3, 4, ChartFormat::Tja), "#START|#BRANCHSTART p,1,2|#N|1,|#E|1,|#M|#SCROLL 3|1,|#BRANCHEND|1,|#END|", "途中の段");
+	run.Equal(cleaned(branched, 8, 9, ChartFormat::Tja), "#START|#BRANCHSTART p,1,2|#N|#SCROLL 2|1,|#E|1,|#M|1,|#BRANCHEND|#SCROLL 3|1,|#END|", "最後の段");
+	run.Equal(cleaned(branched, 1, 10, ChartFormat::Tja), "#START|#BRANCHSTART p,1,2|#N|1,|#E|1,|#M|1,|#BRANCHEND|#SCROLL 3|1,|#END|", "分岐の全部");
+	run.Equal(cleaned("#START\n#SCROLL 2\n#BRANCHSTART p,1,2\n#N\n1,\n#E\n1,\n#M\n#SCROLL 3\n1,\n#BRANCHEND\n#END", 1, 4, ChartFormat::Tja), "#START|#BRANCHSTART p,1,2|#N|1,|#E|#SCROLL 2|1,|#M|#SCROLL 3|1,|#BRANCHEND|#END|", "後ろの段の始まりの値");
+	// 重ねる範囲: 後ろへ残るのは 1 つ目の範囲の値
+	const std::string layered = "#START()\n#LAYERSTART()\n#SCROLL(2)\n1,\n#LAYERAND()\n#SCROLL(3)\n1,\n#LAYEREND()\n1,\n#END()";
+	run.Equal(cleaned(layered, 5, 6), "#START()|#LAYERSTART()|#SCROLL(2)|1,|#LAYERAND()|1,|#LAYEREND()|1,|#END()|", "2 つ目の範囲");
+	run.Equal(cleaned(layered, 2, 3), "#START()|#LAYERSTART()|1,|#LAYERAND()|#SCROLL(3)|1,|#LAYEREND()|#SCROLL(2)|1,|#END()|", "1 つ目の範囲");
+	run.Equal(cleaned(layered, 1, 6), "#START()|#LAYERSTART()|1,|#LAYERAND()|1,|#LAYEREND()|#SCROLL(2)|1,|#END()|", "2 つ目の範囲まで");
+	// #IF で決まる値は、範囲の後ろに書けない。同じ枝の中なら書ける
+	const std::string chosen = "#START()\n#IF(1)\n#SCROLL(2)\n1,\n1,\n#ELSE()\n#SCROLL(3)\n1,\n#IFEND()\n1,\n#END()";
+	run.Check(clean(chosen, 1, 8).lost == 1 && clean(chosen, 1, 8).restored == 0, "#IF の後ろ");
+	run.Equal(cleaned(chosen, 2, 3), "#START()|#IF(1)|1,|#SCROLL(2)|1,|#ELSE()|#SCROLL(3)|1,|#IFEND()|1,|#END()|", "#IF の枝の中");
+	// ヘッダーの数字は音符ではない。文の全部を選んでもよい (次の難易度は、また始めの値から)
+	run.Equal(cleaned("BPM:120\n#HBSCROLL\nBALLOON:10,20\n#START\n#SCROLL 2\n1000,\n#END\nLEVEL:3\n#HBSCROLL\nBALLOON:10\n#START\n1000,\n#END", 0, 12, ChartFormat::Tja, [](Options& options) { options.kinds.insert("#BMSCROLL"); options.shorten = true; }),
+		"BPM:120|BALLOON:10,20|#START|1,|#END|LEVEL:3|BALLOON:10|#START|1,|#END|", "文の全部");
+	run.Equal(cleaned("#SCROLL(2)\n10\n#SCROLL(3)\n10,", 0, 3), "1010,|", "#START の無い文");
+	// 取り込むファイルの中の命令も、値を変え、名前を使う
+	{
+		const std::string text = "#START()\n#VARIABLE(Define, a, 1)\n#VARIABLE(Define, b, 1)\n#SCROLL(2)\n#SIZE(2)\n1,\n#INCLUDE(part.txt)\n1,\n#END()";
+		const std::string path = "clean_test/a.tmg";
+		const ChartLines expanded = ChartLines::Expand(path, text, { { ChartSource::PathKey("clean_test/part.txt"), "#SCROLL(a)\n1," } });
+		const std::vector<std::string> lines = ChartLines::SplitText(text);
+		if (run.Check(expanded.Included(), "取り込んだ")) {
+			run.Equal(Joined(CommandRemover::Remove(lines, ChartFormat::Tmg, 1, 6, look(lines, ChartFormat::Tmg, 1, 6), &expanded).lines),
+				"#START()|#VARIABLE(Define, a, 1)|1,|#INCLUDE(part.txt)|#SIZE(2)|1,|#END()|", "#INCLUDE");
+		}
+	}
+	// 終わった #LOOP の回数の名前は、後ろでは使えない
+	const auto looped = clean("#START()\n#LOOP(3, i)\n#SCROLL(i + 1)\n1,\n#LOOPEND()\n1,\n#END()", 1, 4);
+	run.Equal(Joined(looped.lines), "#START()|#LOOP(3, i)|1,|#LOOPEND()|1,|#END()|", "#LOOP");
+	run.Check(looped.lost == 1, "書けなかった値");
+	// 文字を減らす: 音符の間の最大公約数。休みだけの小節は ,
+	const auto shorten = [](Options& options) { options.shorten = true; };
+	run.Equal(cleaned("#START\n1000\n#SCROLL 1\n10001000,\n0000,\n100100,\n10\n10,\n1000, // あ\n1020,\n#END", 1, 9, ChartFormat::Tja, shorten), "#START|111,|,|11,|10|10,|1, // あ|12,|#END|", "文字を減らす");
+	run.Equal(cleaned("#START\n10\n1000,\n#END", 2, 2, ChartFormat::Tja, shorten), "#START|10|1000,|#END|", "小節の途中からは減らさない");
+}
+
 // 書いていない難易度を足す
 void AddCourses(TestRun& run) {
 	run.Begin("難易度を足す");
@@ -384,6 +482,7 @@ void EditorTests::Run(TestRun& run) {
 	JposConvert(run);
 	CurveLines(run);
 	AddCourses(run);
+	RemoveCommands(run);
 	PerNote(run);
 	Drift(run);
 }

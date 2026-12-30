@@ -155,7 +155,7 @@ OS で処理が違うところだけを `#ifdef _WIN32` で切り替えていま
    ├─ Record/     Replay（演奏データ .tmgreplay）, RecordState（演奏データの記録・録画の予約）, RecordSession（書き出し 1 回分）, Ffmpeg, AudioMix, SeLog
    ├─ EditorUi/   ChartEditor（譜面エディターの画面。試作。ChartEditorTime：時間軸のパネル、ChartEditorNotes：ノーツエディターと譜面の書き換え、ChartEditorAssist：テキストの入力の候補と命令の説明、ChartEditorTransform：トランスフォームの画面、ChartEditorTransformEdit：値を変える・書く・ゲームに映す、ChartEditorTransformTime：目盛りと帯、ChartEditorProperties：プロパティ・近くのもの・差分、ChartEditorTools：エクスプローラー・インスペクター、CurveWindow：曲線を描く窓、ChartEditorDraw：共有する描き方、ChartEditorUi：画面の小物）
    ├─ Editor/     譜面エディターの、ゲームに頼らない処理: ChartLines（文の行）, ChartSourceMap（文の行と小節・時刻の対応）, ParsedChart（エディターが読んだ譜面と、裏で読む ChartReadJob）,
-   │              CourseWriter（無い難易度を足す文）,
+   │              CourseWriter（無い難易度を足す文）, CommandRemover（範囲の命令を消して整える）,
    │              NoteEditing（タイムラインで音符を置くときの文の書き換え）, TransformState（トランスフォームの状態）, NoteTransform（値と命令の書き方）,
    │              NoteLocator（音符と文の対応）, LineFlows（命令の行がどの流れ（分岐の段・重ねる範囲）のものか）, LineDiff（行の差分）, CommandHelp（命令の表）, CommandLerp, CurveCommand（#CURVE の行の読み書き）, JposScrollConverter（#JPOSSCROLL を #JPOSSTART に書き直す）, ChartHighlight（テキストの色分け）,
    │              EditorKeys（キー）, TimeWarp, Waveform（波形・RMS・立ち上がり）, Spectrogram（スペクトログラム・スペクトル流束）, TempoEstimate（BPM 推定）
@@ -281,6 +281,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
   - **差分**（`Editor/LineDiff.h`）：書く前と後の文を比べます（少しの行を足した・消した・書き換えた文のための、近くの同じ行を探すだけの比べ方）
 - **難易度を選び直す**（`ChartEditor::RequestCourse`）：難易度の一覧は、書き方の確かめ（`ChartLint::Check`）がヘッダーから調べたものです（`ChartLint::Course`）。選ぶと、`PlayingScene`（読めなかった譜面を直しているときは `ChartLoader`）が `TakeCourseRequest` で受け取り、`SongSelection::course` と `ChartData::SourceCourse` を変えて読み直します
 - **無い難易度を足す**（`ChartEditor::AddCourse`・`Editor/CourseWriter`。184 回目）：足す行と入れる場所は `CourseWriter::Add` が決めます。`Content::Timing`（空の譜面）は、小節と、曲に合わせる命令（`CourseWriter::FollowsSong`：BPM・拍子・ディレイ・ゴーゴー・歌詞、`#IF`・`#LOOP`・変数の定義など）だけを残します。分岐の後の時刻は最後に書いた段で決まるので、分岐は最後の段の小節にし、重ねる命令は始めの範囲だけにします。小節の途中に命令があれば、同じ時刻になるように、いちばん少ない数の `0` で分けます。`Content::Copy` は全部を写します。文に入れたら（元に戻せる）、上の `RequestCourse` で保存して読み込みます。読み込むたびに、選曲画面の一覧の題名・難易度・★も今のヘッダーのものにします（`SongLibrary::Refresh`）
+- **選んだ範囲の命令を消して整える**（`ChartEditor::DrawCommandCleanPopup`・`Editor/CommandRemover`。186 回目）：消せる命令の種類は `CommandRemover.cpp` の `kGroups` の表です（`ChartCommand` に命令を足して、どこにも分類しなければコンパイルが止まります）。範囲の後ろの音符のための値は、元の文と消した文の両方で「今効いている値」を前から追い（`StateWalk`）、違ったものを書きます。書く所は、範囲のすぐ後ろと、値が前の値へ戻る所（分岐の次の段・重ねる次の範囲・それぞれの終わり）です。取り込むファイルの中の命令も、`ChartLines` で展開したもので追います。値を持ち続ける命令を足したら、`StateKey` と `IsDefault` にも足してください
 - **変化の曲線**（`.tmg` の `#CURVE`。書き方は TMG_FORMAT.md の 7 章）
   - **読む**：作った曲線（`BezierCurve`。作った後は変わらない）は `ChartData::Curves` に並べ、使う命令は同じ 1 つを指します（`GradationEase::custom`）。値の並びのたどり方（進み方・曲線・キーの時刻）は `KeyMotion` にまとめ、`#GRADATION`・`#TEMPOSTART`・`#JPOSSTART` が同じものを使います（読むのは `TmgChartParser::ReadKeyMotion`）。
   - **描く窓**（`EditorUi/CurveWindow`）：点を動かすのは窓の中だけで、譜面の文に書くのは `ChartEditor` です。文の行との行き来は `CurveCommand`。
