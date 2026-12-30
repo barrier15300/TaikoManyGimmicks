@@ -1,7 +1,7 @@
 #pragma once
 // プリコンパイルヘッダー (CMakeLists.txt の target_precompile_headers)。
-// どのソースも Platform.h を通して標準ライブラリを多く読むので、標準ライブラリのヘッダーだけを 1 回コンパイルして使い回す。
-// ゲームのヘッダー・windows.h・SDL はここに入れない (書き換えるたびに全部を作り直すことになる。windows.h はマクロが多い)。
+// どのソースも Platform.h を通して標準ライブラリと windows.h を読むので、それを 1 回コンパイルして使い回す。
+// ゲームのヘッダー・SDL はここに入れない (書き換えるたびに全部を作り直すことになる)。
 // ここに書いたヘッダーは、各ソースの #include より前に読まれる。各ソースは今までどおり、使うヘッダーを自分で #include しておく。
 
 #include <algorithm>
@@ -39,3 +39,8 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+// windows.h は、前に決めておくマクロ (NOMINMAX) を、ほかのソースと同じにするために、PlatformBase.h から読む
+#ifdef _WIN32
+#include "PlatformBase.h"
+#endif

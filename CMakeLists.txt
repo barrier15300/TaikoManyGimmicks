@@ -11,11 +11,14 @@
 #     コマンドラインからは build_tmg.bat [release|debug] (64 ビットの環境と、Visual Studio の CMake を選んでから、同じ構成でビルドする)。
 #     SDL3 と FreeType は初めてのビルドのときにソースを取ってきて一緒にビルドする (インターネット接続が要る)。
 #   Linux:
-#     sudo apt install build-essential cmake pkg-config libfreetype-dev fonts-noto-cjk
+#     sudo apt install build-essential cmake ninja-build pkg-config libfreetype-dev fonts-noto-cjk
 #                      libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev
 #                      libwayland-dev libdecor-0-dev libasound2-dev libpulse-dev libvulkan-dev
-#     cmake --preset linux-release && cmake --build --preset linux-release
-#     (SDL3 は取ってきてビルドする。-DTMG_SYSTEM_SDL3=ON ならシステムの SDL3 を使う。FreeType はシステムのものを使う)
+#     bash build_tmg.sh [release|debug]
+#     (WSL でソースが Windows 側のディスク (/mnt/c) にあるときは、ビルドのフォルダーを WSL の中 (~/.cache/TaikoManyGimmicks) に置く。
+#      Windows 側のディスクは WSL から読み書きするのが遅く、構成とリンクに何倍も時間がかかるため)
+#     (cmake --preset linux-release && cmake --build --preset linux-release -j$(nproc) でもビルドできる。
+#      SDL3 は取ってきてビルドする。-DTMG_SYSTEM_SDL3=ON ならシステムの SDL3 を使う。FreeType はシステムのものを使う)
 #
 #   出力: <プロジェクトの直下>/x64/<構成>/TaikoManyGimmicks(.exe) (Skins と Songs を同じフォルダに置いて起動する)
 #         (古い版は Legacy/<構成>/TaikoManyGimmicks_Legacy.exe)
@@ -24,6 +27,17 @@
 #   その 1 つ上 (古い版を Legacy/ に移す前 (tools/MigrateLegacy.ps1) の、refactored/ に置いていた並び) から探す
 
 cmake_minimum_required(VERSION 3.24)
+
+# WSL では、PATH に Windows 側のフォルダー (/mnt/c/…) もたくさん並ぶ。CMake は、構成のときに小さなプログラムを何百回もコンパイルして
+# (SDL3 が、使える関数を確かめる)、そのたびに PATH を探すが、Windows 側のフォルダーを探すのは遅い (構成が 17 秒で済むところ、60 秒かかる)。
+# 使う道具は Linux 側のものだけなので、構成の間は外す
+if(DEFINED ENV{WSL_DISTRO_NAME})
+	string(REPLACE ":" ";" TMG_PATH "$ENV{PATH}")
+	list(FILTER TMG_PATH EXCLUDE REGEX "^/mnt/[a-z](/|$)")
+	list(JOIN TMG_PATH ":" TMG_PATH)
+	set(ENV{PATH} "${TMG_PATH}")
+endif()
+
 project(TaikoManyGimmicks LANGUAGES C CXX)
 
 # 64 ビットだけに対応する (Vulkan の型の比べ方・WebAssembly の実行部などが 64 ビット用)。
@@ -57,6 +71,15 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
 	set(CMAKE_CL_SHOWINCLUDES_PREFIX "Note: including file: ")
 	set(CMAKE_C_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env VSLANG=1033)
 	set(CMAKE_CXX_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env VSLANG=1033)
+endif()
+
+# cl (MSVC) のデバッグ情報は、別の .pdb ではなく、それぞれのオブジェクトに入れる (/Z7)。
+# .pdb に書く形 (/Zi) だと、並べて動いているコンパイルが 1 つの .pdb へ順番に書くので、待ち時間ができる。
+# exe の .pdb は、どちらでもリンクのときに同じように作られる。ここでは Debug の既定のオプションを替える (Release は tmg_common)
+if(MSVC)
+	foreach(flags CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
+		string(REPLACE "/Zi" "/Z7" ${flags} "${${flags}}")
+	endforeach()
 endif()
 
 # 構成を 1 つだけ作るジェネレーター (Ninja・Makefile) で指定が無ければ Release
@@ -267,15 +290,15 @@ if(WIN32)
 endif()
 if(MSVC)
 	# ソースは UTF-8 (BOM の無いファイルもある)。実行時の文字列も UTF-8。
-	# Release でも PDB を作る (/Zi。リンクの設定は exe のところ)。/FS: Ninja で並べてコンパイルしても、同じ PDB に書ける
-	target_compile_options(tmg_common INTERFACE /utf-8 /MP $<$<CONFIG:Release>:/Zi /FS>)
+	# Release でも PDB を作る (/Z7。リンクの設定は exe のところ)
+	target_compile_options(tmg_common INTERFACE /utf-8 /MP $<$<CONFIG:Release>:/Z7>)
 else()
 	target_compile_options(tmg_common INTERFACE -finput-charset=UTF-8 -fexec-charset=UTF-8)
 endif()
 
-# プリコンパイルヘッダー: 標準ライブラリのヘッダー (src/Pch.h) を、ライブラリ・exe ごとに 1 回だけコンパイルして、そのソース全部で使い回す。
+# プリコンパイルヘッダー: 標準ライブラリと windows.h (src/Pch.h) を、ライブラリ・exe ごとに 1 回だけコンパイルして、そのソース全部で使い回す。
 # -DTMG_PCH=OFF で使わない (ヘッダーの #include 漏れを確かめるとき)
-option(TMG_PCH "標準ライブラリのヘッダーをプリコンパイルする" ON)
+option(TMG_PCH "標準ライブラリと windows.h をプリコンパイルする" ON)
 
 # コンパイラーが新しくなったら、プリコンパイルヘッダーも作り直す (Visual Studio を更新すると、前の版で作ったものは読めずに、エラー C1853 で止まるため)
 function(tmg_refresh_pch target)
@@ -343,10 +366,22 @@ add_custom_command(OUTPUT "${TMG_UI_SOURCE}"
 	DEPENDS ${TMG_UI_FILES} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedUiFiles.cmake"
 	COMMENT "UI の文書を C++ のソースにする"
 	VERBATIM)
+# (exe のソースに直接入れない。CMake は、add_custom_command の手順を、そのターゲットがリンクするライブラリを全部作ってから動かす。
+#  exe に入れると、exe のソースのコンパイルも、ライブラリが全部できるまで始まらない)
+add_library(tmg_ui_files OBJECT "${TMG_UI_SOURCE}")
+target_link_libraries(tmg_ui_files PRIVATE tmg_common)
 
-add_executable(TaikoManyGimmicks WIN32 ${GAME_SOURCES} "${TMG_UI_SOURCE}")
+# コンパイルに時間のかかるソースを、並びの先頭に置く (Ninja は並びの順に始めるので、最後に 1 つだけ残って待つことがなくなる)
+set(TMG_SLOW_SOURCES
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/Script/ScriptApi.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/Script/WasmElement.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/Record/VulkanVideoEncoder.cpp")
+list(REMOVE_ITEM GAME_SOURCES ${TMG_SLOW_SOURCES})
+list(PREPEND GAME_SOURCES ${TMG_SLOW_SOURCES})
+
+add_executable(TaikoManyGimmicks WIN32 ${GAME_SOURCES})
 tmg_use_common(TaikoManyGimmicks)
-target_link_libraries(TaikoManyGimmicks PRIVATE tmg_editor tmg_chart tmg_core tmg_sol2 tmg_wasmtime rmlui_core)
+target_link_libraries(TaikoManyGimmicks PRIVATE tmg_ui_files tmg_editor tmg_chart tmg_core tmg_sol2 tmg_wasmtime rmlui_core)
 if(TMG_VULKAN_VIDEO)
 	target_link_libraries(TaikoManyGimmicks PRIVATE Vulkan::Headers)
 	target_compile_definitions(TaikoManyGimmicks PRIVATE TMG_VULKAN_VIDEO=1 VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1)
@@ -404,7 +439,7 @@ if(WIN32)
 endif()
 
 if(MSVC)
-	# Release でも PDB (x64/Release/TaikoManyGimmicks.pdb) を作る (落ちたときに、関数の名前と行で調べられるように。コンパイルの /Zi は tmg_common)。
+	# Release でも PDB (x64/Release/TaikoManyGimmicks.pdb) を作る (落ちたときに、関数の名前と行で調べられるように。コンパイルの /Z7 は tmg_common)。
 	# 最適化はそのまま。/DEBUG を付けると外れる /OPT:REF・/OPT:ICF (使わない関数を除く・同じ中身の関数をまとめる) を付け直す。
 	target_link_options(TaikoManyGimmicks PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO>)
 else()
@@ -414,8 +449,20 @@ endif()
 
 # x64/<構成>/ に出す
 set(TMG_OUTPUT_DIR "${TMG_ROOT_DIR}/x64/$<CONFIG>")
+set(TMG_LINK_DIR "${TMG_OUTPUT_DIR}")
+if(DEFINED ENV{WSL_DISTRO_NAME} AND TMG_ROOT_DIR MATCHES "^/mnt/[a-z]/" AND NOT CMAKE_CURRENT_BINARY_DIR MATCHES "^/mnt/[a-z]/")
+	# WSL で、ソースが Windows 側のディスクにあって、ビルドのフォルダーが WSL の中にあるとき (build_tmg.sh)。
+	# リンカーが Windows 側のディスクへ少しずつ書くと、とても遅い (1 秒が 13 秒になる) ので、WSL の中でリンクしてから写す
+	set(TMG_LINK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bin")
+	add_custom_target(tmg_copy_exe ALL
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${TMG_OUTPUT_DIR}"
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:TaikoManyGimmicks>" "${TMG_OUTPUT_DIR}"
+		COMMENT "exe を x64 に写す"
+		VERBATIM)
+	add_dependencies(tmg_copy_exe TaikoManyGimmicks)
+endif()
 set_target_properties(TaikoManyGimmicks PROPERTIES
-	RUNTIME_OUTPUT_DIRECTORY "${TMG_OUTPUT_DIR}"
+	RUNTIME_OUTPUT_DIRECTORY "${TMG_LINK_DIR}"
 	VS_DEBUGGER_WORKING_DIRECTORY "${TMG_OUTPUT_DIR}")
 
 # exe の名前は TaikoManyGimmicks(.exe)。refactored/ に置いていた並び (同じフォルダに古い版の TaikoManyGimmicks.exe が出る) のときだけ、_Refactored を付ける

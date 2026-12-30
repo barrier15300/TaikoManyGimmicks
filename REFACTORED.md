@@ -18,7 +18,7 @@
   - `tmg_util`（`src/Util/`）: 文字列・数・文字コード・ファイル・zip・SHA-256・外部のプログラム・数式など。SDL を使わない（`Platform.h` ではなく、標準ライブラリと OS のヘッダだけの `PlatformBase.h` を読む）
   - `tmg_thirdparty`（`src/ThirdParty/ThirdParty.cpp`）: 1 ファイルで完結するライブラリ（stb_image・stb_vorbis・dr_libs・cgltf）の本体
   - 部品の試験（`tests/`。179 回目）：上のライブラリだけをつないだ exe `tmg_tests`。画面・音・ファイルの譜面を使わず、文字列から読んだ譜面で、数・文字コード・数式、時刻と段の決まり、.tja から .tmg への変換、演奏中の命令の効く順（`EffectList`）、譜面エディターの文の書き換えを確かめる。`-DTMG_TESTS=ON` で構成したときだけ作る（README.md の「Run the Tests」）。組を足したら `tests/Main.cpp` の一覧にも足す（可変の静的変数を使わないので、自動では登録しない）
-  - どれも同じ設定（インクルードの場所・マクロ・コンパイラーのオプション）でコンパイルします（INTERFACE のターゲット `tmg_common`）。プリコンパイルヘッダー（`src/Pch.h`）は、ライブラリ・exe ごとに作ります
+  - どれも同じ設定（インクルードの場所・マクロ・コンパイラーのオプション）でコンパイルします（INTERFACE のターゲット `tmg_common`）。プリコンパイルヘッダー（`src/Pch.h`。標準ライブラリと `windows.h`）は、ライブラリ・exe ごとに作ります
   - 取ってくるライブラリのうち、自分のプリコンパイルヘッダーを使うもの（SDL3・RmlUi）は、MSVC では `/utf-8` を付けてコンパイルします。プリコンパイルヘッダーには、ライブラリを置いた場所の絶対パスが UTF-8 で書かれるので、付いていないと、日本語の入ったフォルダ（「デスクトップ」など）の中ではコンパイルできません（C1083）。SDL3 は自分で付けていて、RmlUi には CMakeLists.txt で付けています
 
 ## ビルドと SDL3 のラッパー（src/Sdl）
@@ -29,14 +29,19 @@
 - **Windows（コマンドライン）:** `build_tmg.bat [release|debug] [cmake --preset に渡すもの]`。`vswhere` で Visual Studio を見つけ、64 ビットの環境（`VsDevCmd.bat -arch=amd64`）と、Visual Studio に入っている CMake・Ninja を選んでから、同じ構成（同じビルドフォルダー）でビルドします。「Developer Command Prompt」は初めの設定が 32 ビットなので、そこで直に `cmake --preset` を動かすと 32 ビットで構成されます。32 ビットでは Vulkan のヘッダーの型が変わってコンパイルできない（`binary '==': no operator found`）ので、CMakeLists.txt の始めで止めて、直し方を出します（一度 32 ビットで構成したフォルダーは、コンパイラーを覚えているので `--fresh` が要る。`build_tmg.bat` は自分で付ける）
 - **Linux:**
   ```sh
-  sudo apt install build-essential cmake pkg-config libfreetype-dev fonts-noto-cjk \
+  sudo apt install build-essential cmake ninja-build pkg-config libfreetype-dev fonts-noto-cjk \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev \
     libwayland-dev libdecor-0-dev libasound2-dev libpulse-dev libvulkan-dev
-  cmake --preset linux-release
-  cmake --build --preset linux-release -j
+  bash build_tmg.sh          # Debug は bash build_tmg.sh debug
   ```
+  `build_tmg.sh` は、Ninja があれば Ninja で、無ければ make でビルドします。WSL でソースが Windows 側のディスク（`/mnt/c`）にあるときは、ビルドのフォルダーを WSL の中（`~/.cache/TaikoManyGimmicks/<ソースの場所ごとの番号>/`。いつ消してもよい）に置きます。Windows 側のディスクは WSL からの読み書きが遅いからです（ダウンロードも含めた最初のビルドが 6 分 → 2 分。リンクは 36 秒 → 1 秒）。exe も WSL の中でリンクしてから、`x64/` に写します（ターゲット `tmg_copy_exe`）。`cmake --preset linux-release` → `cmake --build --preset linux-release -j$(nproc)` でもビルドできますが、フォルダーは `out/build/` のままです。
   SDL3・RmlUi などは Windows と同じく取ってきてビルドします（`-DTMG_SYSTEM_SDL3=ON` ならシステムの SDL3）。FreeType はシステムのものを使います（`-DTMG_FETCH_FREETYPE=ON` なら取ってくる）。描画に Vulkan のドライバが要ります（GPU が無い環境では Mesa の lavapipe でも動く）
 - どちらも、実行ファイルのフォルダに `Skins` と `Songs` を置いて起動します。起動すると、作業フォルダを実行ファイルのフォルダに移します（`sys::MoveToExecutableFolder`。exe のアイコンに譜面を落としたとき・ショートカットから起動したときも、exe の横の `Skins`・`Songs`・`config.json` などを使う）。譜面のパスを引数に渡すとその譜面を開きます（`--record` も同じ。引数の相対パスは、移す前の作業フォルダから読む）
+- ビルドの時間を縮めるために、次のことをしています（`CMakeLists.txt`）。
+  - cl のデバッグ情報は、オブジェクトに入れます（`/Z7`）。`.pdb` に書く `/Zi` だと、並べて動いているコンパイルが 1 つの `.pdb` の順番を待ちます。exe の `.pdb` は、リンクのときに同じように作られます。
+  - UI の文書を埋め込むソース（`UiFiles.cpp`）は、exe に直接入れずに、小さなターゲット `tmg_ui_files` に分けます。CMake は、作るソース（`add_custom_command`）のあるターゲットのコンパイルを、リンクするライブラリが全部できるまで始めないためです。exe に作るソースを足すときも、同じように分けてください。
+  - 時間のかかるソース（`TMG_SLOW_SOURCES`）は、先に始めます。
+  - WSL では、構成の間だけ、`PATH` から Windows 側のフォルダー（`/mnt/c/…`）を外します。SDL3 の確かめ（小さなプログラムを 200 回あまりコンパイルする）のたびに、遅いフォルダーを探すためです（構成が 60 秒 → 17 秒）。
 - Visual Studio（日本語）でビルドしても、ヘッダーを書き換えたらそれを読むソースをコンパイルし直すように、cl はいつも英語（`VSLANG=1033`。`cmake -E env` を挟む）で動かし、Ninja がヘッダーの依存関係を読む接頭辞も英語に決めています（`CMakeLists.txt`。日本語の環境では、構成のときの接頭辞（Shift-JIS）とビルドのときの cl の出力（UTF-8）が合わず、依存関係が記録されなかった）
 - 遊ぶ人向けの説明書（`dist/README.txt`・`TMG_FORMAT.md`・`EDITOR.md`・`SKIN_SCRIPT.md`）と変更履歴（要約の `CHANGELOG.md`・くわしい `CHANGELOG_DETAIL.md`）は、ビルドのたびに実行ファイルの隣の `Docs` へ写します（CMake のターゲット `tmg_bundled_docs`。変わったものだけ）。どれも、この README を見なくても読めるように書いています
 - スキン（`Skins`）も、ビルドのたびに実行ファイルの隣へ写します（CMake のターゲット `tmg_skins`。`cmake/CopyNewer.cmake`）。無いものと、元のほうが新しいものだけなので、実行ファイルの隣のスキンを書き換えて試しているものは、元を書き換えるまで残ります

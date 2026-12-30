@@ -49,15 +49,24 @@ The first build downloads the sources of SDL3, FreeType, RmlUi and other librari
 ### Build the Current Version (Linux)
 Install the requirements (Ubuntu / Debian):
 ```sh
-sudo apt install build-essential cmake pkg-config libfreetype-dev fonts-noto-cjk \
+sudo apt install build-essential cmake ninja-build pkg-config libfreetype-dev fonts-noto-cjk \
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev \
   libwayland-dev libdecor-0-dev libasound2-dev libpulse-dev libvulkan-dev
 ```
 
 Build (in the repository folder):
 ```sh
+bash build_tmg.sh
+bash build_tmg.sh debug
+```
+It builds with Ninja if it is installed, or with make. Options after `release` or `debug` go to `cmake`. The build folder is `out/build/linux-release` (or `linux-debug`).
+
+On WSL, when the repository is on a Windows disk (`/mnt/c/...`), the script puts the build folder in `~/.cache/TaikoManyGimmicks` instead. WSL reads and writes Windows disks slowly, which makes configuring and linking take several times longer. You can delete that folder at any time.
+
+You can also run CMake yourself:
+```sh
 cmake --preset linux-release
-cmake --build --preset linux-release -j
+cmake --build --preset linux-release -j$(nproc)
 ```
 
 The first build downloads the sources of SDL3, RmlUi and other libraries and builds them into the executable. The executable is written to `x64/Release/TaikoManyGimmicks`. To draw Japanese text, the game needs a Japanese font: it uses one that fontconfig finds (such as `fonts-noto-cjk`), or the font file named by the `TMG_FONT` environment variable.
