@@ -1495,7 +1495,7 @@
 		"設定の読み直し": "Reload settings",
 		"設定を保存できなかったので、再起動しません: {0}": "Not restarting because the settings could not be saved: {0}",
 		"設定画面の大きさ": "Settings screen size",
-		"設定画面の文字や枠の大きさ (倍)。0 なら自動 (画面の高さ 720 px で 1 倍。1920 × 1080 のスキンなら 1.5 倍)。画面に収まらないほど大きくはしません (0.5 倍から、配置が 960 × 540 に収まるところまで)": "Scale of the text and boxes on the settings screen. 0 means automatic (1x for a 720 px tall screen, 1.5x for a 1920 × 1080 skin). It never grows beyond the screen (from 0.5x up to where the 960 × 540 layout still fits)",
+		"設定画面の文字や枠の大きさ (倍)。0 なら自動 (ウィンドウの高さ 720 px で 1 倍、1080 px で 1.5 倍)。設定画面は、スキンの解像度ではなく、ウィンドウの大きさの解像度で出ます。ウィンドウに収まらないほど大きくはしません (0.5 倍から、配置が 960 × 540 に収まるところまで)": "Scale of the text and boxes on the settings screen. 0 means automatic (1x for a 720 px tall window, 1.5x for 1080 px). The settings screen is drawn at the resolution of the window, not of the skin. It never grows beyond the window (from 0.5x up to where the 960 × 540 layout still fits)",
 		"設定画面を閉じてから読み直してください": "Close the settings screen before reloading",
 		"設定画面を閉じるときに、曲の一覧を読み直します": "The song list will be reloaded when you leave the settings",
 		"設定画面を開く": "Open the settings screen",

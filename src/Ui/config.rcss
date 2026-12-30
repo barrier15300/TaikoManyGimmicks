@@ -1,6 +1,31 @@
-/* 設定画面 (config.rml)。後ろの模様 (視差効果) は ConfigScene が描くので、面は少し透かす */
+/* 設定画面 (config.rml)。後ろの模様 (視差効果) は ConfigScene が描くので、面は少し透かす。
+   動くものは、すべてイージングする (transition に書かないと、同じ速さで動いて急に止まる)。場所の動くもの (送り・印・ページ・プルダウン) は ConfigView が動かす */
 
 body { display: flex; }
+
+/* 選んでいるものに重ねる印。.stack の中に、選ぶものの並びと一緒に置く */
+.stack { position: relative; }
+.marker {
+	display: none;
+	position: absolute;
+	box-sizing: border-box;
+	border-radius: 6dp;
+	background-color: var(--row-selected);
+	pointer-events: none;
+}
+.marker.shown { display: block; }
+.marker > .bar {
+	position: absolute;
+	left: 0;
+	top: 9dp;
+	bottom: 9dp;
+	width: 4dp;
+	border-radius: 2dp;
+	background-color: var(--accent);
+}
+#row-marker > .bar { top: 11dp; bottom: 11dp; }
+#cell-marker { background-color: transparent; border: 2dp var(--accent); }
+#item-marker { border-radius: 5dp; }
 
 /* ---- 左: ページ ---- */
 #side {
@@ -29,24 +54,11 @@ body { display: flex; }
 	border-radius: 6dp;
 	font-size: 16dp;
 	color: var(--sub);
-	transition: background-color color 0.1s;
+	transition: background-color color 0.15s cubic-out;
 }
 .tab:hover { background-color: var(--row-hover); color: var(--text); }
-.tab.selected { background-color: var(--row-selected); color: var(--text); }
+.tab.selected { background-color: transparent; color: var(--text); }
 .tab.divided { margin-top: 13dp; }
-
-/* 選んでいる行の、左の印 */
-.bar {
-	display: none;
-	position: absolute;
-	left: 0;
-	top: 9dp;
-	bottom: 9dp;
-	width: 4dp;
-	border-radius: 2dp;
-	background-color: var(--accent);
-}
-.selected > .bar { display: block; }
 
 #paging {
 	display: flex;
@@ -74,7 +86,7 @@ body { display: flex; }
 	gap: 28dp;
 	padding-right: 160dp; /* (デバッグ表示が出る所) */
 }
-#title { font-size: 20dp; white-space: nowrap; }
+#title { position: relative; left: 0; font-size: 20dp; white-space: nowrap; }
 #status {
 	display: flex;
 	align-items: center;
@@ -83,7 +95,7 @@ body { display: flex; }
 	font-size: 14dp;
 	color: var(--good);
 	opacity: 0;
-	transition: opacity 0.15s;
+	transition: opacity 0.25s cubic-out;
 }
 #status.shown { opacity: 1; }
 #status.error { color: var(--bad); }
@@ -101,6 +113,7 @@ body { display: flex; }
 	overflow-y: scroll;
 	overflow-x: hidden;
 }
+#sheet { position: relative; left: 0; }
 /* まだ上・下に続きがあるとき、その端をぼかす (濃さは ConfigView が決める) */
 .fade {
 	position: absolute;
@@ -112,21 +125,24 @@ body { display: flex; }
 #fade-top { top: 0; decorator: vertical-gradient(#16181eff #16181e00); }
 #fade-bottom { bottom: 0; decorator: vertical-gradient(#16181e00 #16181eff); }
 
+#plates { position: absolute; left: 0; top: 0; right: 0; }
+.plate, .row {
+	box-sizing: border-box;
+	height: 48dp;
+	margin-bottom: 4dp;
+	border-radius: 6dp;
+}
+.plate { background-color: #262a35d0; }
 .row {
 	position: relative;
 	display: flex;
 	align-items: center;
 	gap: 12dp;
-	box-sizing: border-box;
-	height: 48dp;
-	margin-bottom: 4dp;
 	padding: 0 12dp 0 18dp;
-	border-radius: 6dp;
-	background-color: #262a35d0;
-	transition: background-color 0.1s;
+	transition: background-color 0.15s cubic-out;
 }
 .row:hover { background-color: var(--row-hover); }
-.row.selected { background-color: var(--row-selected); }
+.row.selected { background-color: transparent; }
 .names { flex: 1 1 0; }
 .label { font-size: 16dp; line-height: 22dp; }
 .name { font-family: mono; font-size: 11dp; line-height: 14dp; color: var(--sub); }
@@ -162,7 +178,7 @@ body { display: flex; }
 	height: 24dp;
 	border-radius: 12dp;
 	background-color: var(--off);
-	transition: background-color 0.15s;
+	transition: background-color 0.22s cubic-out;
 }
 .toggle.on .track { background-color: var(--good); }
 .knob {
@@ -173,7 +189,7 @@ body { display: flex; }
 	height: 18dp;
 	border-radius: 9dp;
 	background-color: var(--text);
-	transition: left 0.15s cubic-in-out;
+	transition: left 0.22s quartic-out;
 }
 .toggle.on .knob { left: 25dp; }
 
@@ -237,14 +253,12 @@ body { display: flex; }
 	border: 2dp var(--button);
 	border-radius: 6dp;
 	background-color: var(--button);
-	transition: background-color border-color 0.1s;
+	transition: background-color border-color 0.15s cubic-out;
 }
 .cell:hover { background-color: var(--button-hover); border-color: var(--button-hover); }
-.cell.selected { border-color: var(--accent); }
 .cell.conflict { color: var(--bad); }
 .cell.adder { background-color: transparent; border-color: var(--line); color: var(--sub); }
 .cell.adder:hover { background-color: var(--row-hover); border-color: var(--off); }
-.cell.adder.selected { border-color: var(--accent); }
 .cell.waiting, .cell.waiting:hover { background-color: var(--field); border-color: var(--accent); }
 
 /* ---- 選んでいる項目の説明 ---- */
@@ -289,8 +303,9 @@ body { display: flex; }
 	border-radius: 8dp;
 	background-color: var(--panel);
 }
-#items { max-height: 288dp; overflow-y: auto; overflow-x: hidden; }
+#items { position: relative; max-height: 288dp; overflow-y: auto; overflow-x: hidden; }
 .item {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: 8dp;
@@ -300,9 +315,11 @@ body { display: flex; }
 	border-radius: 5dp;
 	white-space: nowrap;
 }
-.item.selected { background-color: var(--row-selected); }
 .item.chosen { color: var(--accent); }
 .item.disabled { color: var(--sub); }
 .item.caption { height: 28dp; padding-left: 10dp; font-size: 13dp; }
 .mark { flex: 0 0 18dp; }
 .item-note { flex: 1 1 0; font-size: 13dp; color: var(--sub); text-align: right; }
+
+/* ページを変えて、同じ部品に別の設定が入ったとき: つまみなどを動かさずに、すぐその形にする */
+.still * { transition: none; }

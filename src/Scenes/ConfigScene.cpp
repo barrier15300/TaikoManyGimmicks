@@ -1207,14 +1207,13 @@ void ConfigScene::DescribeShortcut(ConfigView::Model& model, const ShortcutInfo&
 // ------------------------------------------------------------
 
 double ConfigScene::Scale() const {
-	const int w = ctx_.skin.ScreenX, h = ctx_.skin.ScreenY;
-	const double wanted = ctx_.config.ConfigGuiScale > 0 ? ctx_.config.ConfigGuiScale : h / 720.0;
-	const double largest = (std::min)((double)w / MinLayoutWidth, (double)h / MinLayoutHeight);
-	return std::clamp(wanted, 0.5, (std::max)(0.5, largest));
+	const double w = gfx::ScreenWidth(), h = gfx::ScreenHeight();
+	const double wanted = ctx_.config.ConfigGuiScale > 0 ? (std::max)(ctx_.config.ConfigGuiScale, 0.5) : h / 720;
+	return (std::min)({ wanted, w / MinLayoutWidth, h / MinLayoutHeight });
 }
 
 void ConfigScene::Draw() {
-	gfx::DrawBox(0, 0, ctx_.skin.ScreenX, ctx_.skin.ScreenY, kBack);
+	gfx::DrawBox(0, 0, gfx::ScreenWidth(), gfx::ScreenHeight(), kBack);
 	if (!view_) { return; }
 	DrawBackdrop();
 	view_->SetScale(Scale());
@@ -1225,19 +1224,20 @@ void ConfigScene::Draw() {
 void ConfigScene::DrawBackdrop() {
 	constexpr double kPageStep = 160; // ページ 1 つで動かす量
 	const float scale = (float)Scale();
-	const double w = ctx_.skin.ScreenX / scale, h = ctx_.skin.ScreenY / scale;
+	const double w = gfx::ScreenWidth() / scale, h = gfx::ScreenHeight() / scale;
 	// 目標のずれ: ページ (横)・一覧の送り (縦)・マウスの位置 (少し)。なめらかに寄せる
 	const double targetX = pageIndex_ * kPageStep + (ctx_.mouse.X() / scale - w / 2) * 0.05;
 	const double targetY = view_->ListOffset() + (ctx_.mouse.Y() / scale - h / 2) * 0.05;
 	const double now = Clock::NowSec();
-	if (backdropTime_ < 0) {
-		backdropX_ = targetX;
-		backdropY_ = targetY;
+	const double before = std::exchange(backdropTime_, now);
+	if (before < 0) {
+		backdropX_.Jump(targetX);
+		backdropY_.Jump(targetY);
 	}
-	const double k = 1 - std::exp(-std::clamp(now - backdropTime_, 0.0, 0.1) * 6);
-	backdropTime_ = now;
-	backdropX_ += (targetX - backdropX_) * k;
-	backdropY_ += (targetY - backdropY_) * k;
+	for (auto [offset, target] : { std::pair(&backdropX_, targetX), std::pair(&backdropY_, targetY) }) {
+		offset->Follow(target);
+		offset->Step(std::clamp(now - before, 0.0, 0.1));
+	}
 	// 3 つの層 (奥ほどゆっくり動き、薄く小さい)。太鼓の面のような輪を、決まった並びで敷き詰める
 	class Layer {
 	public:
@@ -1255,8 +1255,8 @@ void ConfigScene::DrawBackdrop() {
 			// (決まった並び: 黄金比で散らす)
 			const double baseX = std::fmod((i + 1) * 0.618033988749 + l * 0.37, 1.0) * spanX;
 			const double baseY = std::fmod((i + 1) * 0.381966011250 * 2.3 + l * 0.21, 1.0) * spanY;
-			const float x = (float)(std::fmod(std::fmod(baseX - backdropX_ * layer.depth, spanX) + spanX, spanX) - layer.radius * 2.0) * scale;
-			const float y = (float)(std::fmod(std::fmod(baseY - backdropY_ * layer.depth, spanY) + spanY, spanY) - layer.radius * 2.0) * scale;
+			const float x = (float)(std::fmod(std::fmod(baseX - backdropX_.Value() * layer.depth, spanX) + spanX, spanX) - layer.radius * 2.0) * scale;
+			const float y = (float)(std::fmod(std::fmod(baseY - backdropY_.Value() * layer.depth, spanY) + spanY, spanY) - layer.radius * 2.0) * scale;
 			gfx::SetBlend(gfx::Blend::Alpha, layer.alpha);
 			gfx::DrawCircle(x, y, layer.radius * scale, kCircle, true);
 			gfx::SetBlend(gfx::Blend::Alpha, layer.alpha * 2);

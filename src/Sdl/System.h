@@ -36,7 +36,7 @@ struct WindowSettings {
 
 // SDL・ウィンドウ・GPU・音・文字を初期化する。失敗したら false (理由は LastError)
 bool Initialize(const WindowSettings& settings);
-// 描画の座標系 (ゲームの画面) の大きさを変える (スキンを読み直して rx・ry が変わったとき)。ウィンドウの大きさは変えない (縦横比を保って映す)。
+// 描画の座標系 (ゲームの画面) の大きさを変える (スキンを読み直して rx・ry が変わったとき・設定画面の出入り)。ウィンドウの大きさは変えない (縦横比を保って映す)。
 // 失敗したら false (前の大きさのまま。理由は LastError)
 bool SetScreenSize(int width, int height);
 void Shutdown();
@@ -97,6 +97,8 @@ void OpenWithDefaultApp(const std::string& path);
 
 void SetWindowTitle(const std::string& title);
 void SetWindowSize(int width, int height);
+// ウィンドウの中の画素の数 (フルスクリーンなら画面の画素の数)。最小化しているなど、分からなければ false (width・height はそのまま)
+bool WindowPixels(int& width, int& height);
 // フルスクリーンにする・やめる (やめると、前のウィンドウの大きさに戻る)。できなければ false (理由は LastError)
 bool SetFullscreen(bool fullscreen);
 bool IsFullscreen();

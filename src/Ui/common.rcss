@@ -35,10 +35,12 @@ body {
 /* 空白で区切る言葉は、空白で折り返す */
 body.latin { word-break: break-word; }
 
-/* 1 行に収めて、入らない分は … にする */
+/* 1 行に収めて、入らない分は … にする
+   (右の 1px は、枠の幅を小数で計算したときの誤差のため。画面の大きさによって倍率が端数になると、ちょうど入る文字まで … になっていた) */
 .fit {
 	white-space: nowrap;
 	overflow: hidden;
+	padding-right: 1px;
 	text-overflow: ellipsis;
 }
 
@@ -77,7 +79,7 @@ body.latin { word-break: break-word; }
 	border: 1dp var(--line);
 	border-radius: 6dp;
 	background-color: var(--field);
-	transition: border-color 0.1s;
+	transition: border-color 0.15s cubic-out;
 }
 .control:hover, .control.opened { border-color: var(--off); }
 .control.editing { border-color: var(--accent); }
@@ -97,7 +99,7 @@ body.latin { word-break: break-word; }
 	height: 28dp;
 	border-radius: 4dp;
 	color: var(--sub);
-	transition: background-color color 0.1s;
+	transition: background-color color 0.15s cubic-out;
 }
 .control .press:hover { background-color: var(--button); color: var(--text); }
 
@@ -125,7 +127,7 @@ input selection { background-color: #6b4630; color: var(--text); }
 	background-color: var(--button);
 	font-size: 14dp;
 	white-space: nowrap;
-	transition: background-color 0.1s;
+	transition: background-color 0.15s cubic-out;
 }
 .chip:hover { background-color: var(--button-hover); }
 
@@ -138,7 +140,7 @@ scrollbarvertical sliderbar {
 	min-height: 28dp;
 	border-radius: 3dp;
 	background-color: var(--off);
-	transition: background-color 0.1s;
+	transition: background-color 0.15s cubic-out;
 }
 scrollbarvertical sliderbar:hover, scrollbarvertical sliderbar:active { background-color: var(--sub); }
 scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; height: 0; }

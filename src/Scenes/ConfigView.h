@@ -9,7 +9,8 @@
 namespace tmg {
 
 // 設定画面の見た目。形と色は文書 (src/Ui/config.rml・config.rcss) にあり、ここはその文書に出すもの (Model) を渡し、
-// 押された部品・一覧の送り・プルダウンの場所・文字の入力欄を受け持つ。何をするか (設定を変える・保存する) は ConfigScene が決める
+// 押された部品・一覧の送り・プルダウンの場所・文字の入力欄を受け持つ。何をするか (設定を変える・保存する) は ConfigScene が決める。
+// 動くもの (一覧の送り・選んでいる印・ページの切り替え・プルダウン) は、すべてイージングする: 場所が変わるものはここで (Spring・Entrance)、色とつまみは config.rcss の transition で
 class ConfigView {
 public:
 	// ---- 文書に出すもの (文書での名前は ConfigView.cpp の Bind) ----
@@ -130,7 +131,7 @@ public:
 	Part PartAt(int x, int y) const;
 
 	// ---- 送り (dp) ----
-	double ListOffset() const;
+	double ListOffset() const;                 // 一覧の送る先
 	void SetListOffset(double offset);         // すぐにその位置にする (次に描くとき)
 	void Wheel(int notches);                   // ホイール (プルダウンを開いていればそちら、無ければ一覧を送る)
 	void KeepRowVisible();                     // 選んでいる行が見える所まで一覧を送る (次に描くとき)

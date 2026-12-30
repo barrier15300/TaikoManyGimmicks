@@ -5,6 +5,7 @@
 #include "Util/Localization.h"
 #include "Util/NumberParse.h"
 #include "Util/Sha256.h"
+#include "Util/Spring.h"
 #include "Util/Text.h"
 #include "Util/TextFileReader.h"
 #include "Util/TextLines.h"
@@ -108,6 +109,36 @@ void Formulas(TestRun& run) {
 	run.Near(scope.Evaluate("f(3)"), 30, "関数の中の変数は、呼んだときの値");
 }
 
+void Springs(TestRun& run) {
+	run.Begin("目標へ寄せる値");
+	Spring once(0.25), often(0.25);
+	for (Spring* spring : { &once, &often }) {
+		spring->Jump(100);
+		spring->Follow(200);
+	}
+	run.Near(once.Value(), 100, "すぐには動かない");
+	double previous = 100, fastest = 0;
+	bool forward = true;
+	for (int i = 0; i < 25; ++i) {
+		often.Step(0.01);
+		forward = forward && often.Value() > previous && often.Value() < 200;
+		if (i == 0) { fastest = often.Value() - previous; }
+		else { fastest = (std::max)(fastest, often.Value() - previous); }
+		previous = often.Value();
+	}
+	once.Step(0.25);
+	run.Check(forward, "戻らず、行き過ぎない");
+	run.Check(std::abs(once.Value() - often.Value()) < 1e-6, "分けて進めても、同じ所にいる");
+	run.Check(std::abs(once.Value() - 199) < 0.01, "決めた時間で、残りが 1% になる");
+	Spring first(0.25);
+	first.Follow(100);
+	first.Step(0.01);
+	run.Check(first.Value() < fastest / 2, "ゆっくり動き出す");
+	often.Jump(5);
+	often.Step(1);
+	run.Near(often.Value(), 5, "Jump した所に止まる");
+}
+
 void Files(TestRun& run) {
 	run.Begin("ファイルの名前と中身");
 	for (const char* good : { "a.txt", "Skins/Default/a.png" }) { run.Check(FileIo::IsSafeRelative(Encoding::ToPath(good)), good); }
@@ -125,6 +156,7 @@ void UtilTests::Run(TestRun& run) {
 	Encodings(run);
 	Lines(run);
 	Formulas(run);
+	Springs(run);
 	Files(run);
 }
 

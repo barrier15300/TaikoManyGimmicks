@@ -796,7 +796,7 @@ void CommandConsole::Draw() const {
 	const unsigned int dim = Rgb(150, 200, 255);
 	const unsigned int back = Rgb(128, 128, 128);
 	const int rowHeight = gfx::ConsoleLineHeight();
-	const int maxRows = (std::max)(4, ctx_.skin.ScreenY / rowHeight - 2);
+	const int maxRows = (std::max)(4, gfx::ScreenHeight() / rowHeight - 2);
 
 	if (input_.IsValid()) {
 		const std::string typed = TypedText();
@@ -839,7 +839,7 @@ void CommandConsole::Draw() const {
 	}
 
 	if (messageTimer_.IsRunning()) {
-		const std::vector<std::string> lines = MessageLines(ctx_.skin.ScreenX - 8);
+		const std::vector<std::string> lines = MessageLines(gfx::ScreenWidth() - 8);
 		const int rows = (std::min)({ (int)lines.size(), MessageRows, maxRows });
 		const int extra = (int)lines.size() - rows; // (送って見せる行の数)
 		const double elapsed = messageTimer_.Elapsed();
@@ -850,7 +850,7 @@ void CommandConsole::Draw() const {
 			const int first = (int)std::floor(offset);
 			const float shift = (float)((offset - first) * rowHeight);
 			const gfx::StateScope scope;
-			gfx::SetClip(0, 0, ctx_.skin.ScreenX, rowHeight * rows);
+			gfx::SetClip(0, 0, gfx::ScreenWidth(), rowHeight * rows);
 			for (int row = 0; row <= rows && first + row < (int)lines.size(); ++row) {
 				LabelText::Console(0, (float)(rowHeight * row) - shift, white, back, 160, lines[(size_t)(first + row)]);
 			}

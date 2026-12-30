@@ -222,6 +222,7 @@ void SceneDirector::EnterCurrentScene() {
 	if (current == enteredScene_ || current == SceneId::End) { return; }
 	if (enteredScene_ != SceneId::End) { SceneOf(enteredScene_).OnExit(); }
 	enteredScene_ = current;
+	FitScreen();
 	sys::Log("scene: " + std::string(SceneName(current)));
 	// 演奏データの書き出しのために変えた設定は、書き出しが終わったら (読み込み画面・演奏画面以外へ入ったら) 元に戻す。
 	// (画面は OnEnter の中でも変わる (録画を始められなかったときなど) ので、どの入り方でも通るここで戻す)
@@ -404,10 +405,19 @@ bool SceneDirector::IsExporting() const {
 // 今のスキン (譜面が決めたものがあればそれ、無ければ設定 SkinFolderName) を読み直す (SkinLoading::Load)。
 // 動画を書き出している間は、書き出す動画の大きさが変わらないように、画面の大きさは前のままにする
 void SceneDirector::ReloadSkin(bool rereadAll) {
+	// (設定画面から: 読み込んでいる間はスキンの大きさにしておく。スキンのキャンバスの大きさが、画面の大きさで決まることがある。次に描くときに FitScreen が戻す)
+	if (!IsExporting()) { sys::SetScreenSize(ctx_.skin.ScreenX, ctx_.skin.ScreenY); }
 	SkinLoading::Load(ctx_, SkinLoading::Wanted(ctx_), IsExporting(), rereadAll);
 	// (効果音は、設定の音量で読み込まれる: 演奏・結果の画面では、譜面が決めた音量に戻す。演奏中は、次の処理で #CHANGESEVOL も)
 	if (ctx_.scene.Is(SceneId::Playing) || ctx_.scene.Is(SceneId::Result)) { ChartSetup::ApplySeVolume(ctx_.config, ctx_.skin, ctx_.session.chart.HeaderSeVolume); }
 	playing_.OnSkinReloaded();
+}
+
+void SceneDirector::FitScreen() {
+	int width = ctx_.skin.ScreenX, height = ctx_.skin.ScreenY;
+	if (enteredScene_ != SceneId::End && SceneOf(enteredScene_).FillsWindow() && !sys::WindowPixels(width, height)) { return; } // (最小化している: 今のまま)
+	if (std::pair(width, height) == refusedScreen_) { return; }
+	if (!sys::SetScreenSize(width, height)) { refusedScreen_ = { width, height }; }
 }
 
 // 曲リストを読み直す。読み込み中は画面が止まるので、先にメッセージだけ表示しておく
@@ -522,6 +532,7 @@ void SceneDirector::DrawFrame() {
 	const SceneId id = ctx_.scene.Current();
 	if (id == SceneId::End) { return; }
 	ctx_.loopMeter.AddFrame();
+	FitScreen(); // (ウィンドウの大きさが変わった・スキンを読み直した)
 	if (id == SceneId::SongSelect) {
 		chartLoad_.RollTip();
 	}
@@ -556,7 +567,7 @@ void SceneDirector::DrawFadeOverlay() {
 	const double alpha = ctx_.fade.Alpha();
 	if (alpha > 0) {
 		gfx::SetBlend(gfx::Blend::Alpha, (int)alpha);
-		gfx::DrawBox(0, 0, ctx_.skin.ScreenX, ctx_.skin.ScreenY, Rgb(0, 0, 0));
+		gfx::DrawBox(0, 0, gfx::ScreenWidth(), gfx::ScreenHeight(), Rgb(0, 0, 0));
 		gfx::SetBlend(gfx::Blend::Normal);
 	}
 }
@@ -573,7 +584,7 @@ void SceneDirector::DrawDebugOverlay() {
 	std::format_to_n(lines[1].data(), kMax, "Proc:{}/frame max:{}/s longest:{:.3f}ms",
 		std::lround(ctx_.loopMeter.StepsPerFrame()), std::lround(ctx_.loopMeter.StepsPerSecond()), ctx_.loopMeter.LongestStep() * 1000);
 	std::format_to_n(lines[2].data(), kMax, "Skin:{}", ctx_.skin.Name);
-	std::format_to_n(lines[3].data(), kMax, "Screen:{}x{}", ctx_.skin.ScreenX, ctx_.skin.ScreenY);
+	std::format_to_n(lines[3].data(), kMax, "Screen:{}x{}", gfx::ScreenWidth(), gfx::ScreenHeight());
 	// 画面の出し方: VSync を待つ / 高速入力 (描く間隔をこちらで決める) / 待たない
 	const char* present = sys::VSync() ? "vsync" : (sys::CallerPaces() ? "fastinput" : "free");
 	const gfx::FrameCounts counts = gfx::LastFrameCounts();
@@ -583,7 +594,7 @@ void SceneDirector::DrawDebugOverlay() {
 	for (const auto& line : lines) {
 		const auto padded = debugPadder_.Pad(row, line.data()); // 数字の桁をそろえる (右寄せなので、文字の幅も変わらない)
 		const int width = gfx::ConsoleStringWidth(padded.c_str());
-		LabelText::Console((float)(ctx_.skin.ScreenX - width), (float)(row * gfx::ConsoleLineHeight()), Rgb(255, 255, 255), Rgb(128, 128, 128), 128, padded.c_str());
+		LabelText::Console((float)(gfx::ScreenWidth() - width), (float)(row * gfx::ConsoleLineHeight()), Rgb(255, 255, 255), Rgb(128, 128, 128), 128, padded.c_str());
 		++row;
 	}
 }

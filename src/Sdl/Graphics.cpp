@@ -1668,6 +1668,7 @@ bool GraphicsResizeScreen() {
 	constexpr int kRetireFrames = 4;
 	if (g.screen) { g.retiredScreens.emplace_back(std::move(g.screen), kRetireFrames); }
 	g.screen = std::move(screen);
+	AppendFill(g.screen, 0, 0, 0, 0); // (作ったばかりの画像の中身は決まっていない。次のフレームのための gfx::Clear は、前の画像に済ませてある)
 	return true;
 }
 

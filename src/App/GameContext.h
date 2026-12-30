@@ -123,6 +123,8 @@ public:
 	// キー割り当て待ち・文字入力中など、すべてのキーをこの画面で受け取りたいときは true
 	// (その間は「/」コマンドもショートカットキーも反応しない)
 	virtual bool CapturesAllKeys() const { return false; }
+	// スキンの画面の大きさ (rx・ry) を使わずに、ウィンドウの画素の数の大きさで描く画面なら true (gfx::ScreenWidth・ScreenHeight がその大きさになる)
+	virtual bool FillsWindow() const { return false; }
 };
 
 } // namespace tmg

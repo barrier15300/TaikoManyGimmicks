@@ -703,6 +703,15 @@ void SetWindowSize(int width, int height) {
 	if (Sys().window != nullptr && width > 0 && height > 0) { SDL_SetWindowSize(Sys().window, width, height); }
 }
 
+bool WindowPixels(int& width, int& height) {
+	SDL_Window* window = Sys().window;
+	int w = 0, h = 0;
+	if (window == nullptr || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0 || !SDL_GetWindowSizeInPixels(window, &w, &h) || w <= 0 || h <= 0) { return false; }
+	width = w;
+	height = h;
+	return true;
+}
+
 bool SetFullscreen(bool fullscreen) {
 	SDL_Window* window = Sys().window;
 	if (window == nullptr) { return false; }

@@ -102,7 +102,7 @@ public:
 	std::string RenderDriver = "Auto"; // 描画エンジン (SDL_GPU のドライバ。Auto なら SDL が選ぶ。再起動後に反映)
 	bool Fullscreen = false;                                            // フルスクリーン (画面の解像度のまま、画面いっぱいに映す。ショートカット ToggleFullscreen (F11) でも切り替える)
 	bool UseChartSkin = true;                                           // 譜面が決めたスキン (SKIN:) を、その譜面の演奏の間だけ使う
-	double ConfigGuiScale = 0;                                          // 設定画面の大きさ (倍。0 なら自動: 画面の高さ 720 px で 1 倍)
+	double ConfigGuiScale = 0;                                          // 設定画面の大きさ (倍。0 なら自動: ウィンドウの高さ 720 px で 1 倍)
 	// デバッグ表示・コマンドコンソールのフォント (空なら自動で等幅のフォント。フォントの名前か、ファイルのパス。gfx::SetConsoleFont)
 	std::string ConsoleFont = "";
 	// 譜面エディターの文字のフォント (空なら既定のフォント。フォントの名前か、ファイルのパス。ui::SetEditorFont) と大きさ (px)

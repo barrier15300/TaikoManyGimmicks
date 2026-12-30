@@ -5,14 +5,19 @@
 	<link type="text/rcss" href="config.rcss"/>
 </head>
 <!-- 設定画面。{{ }} と data-… の名前は src/Scenes/ConfigView.h の Model。
-     part は押せる部品の名前で、押したときの動きは ConfigScene::Press (index は行、sub はその中の番号) -->
+     part は押せる部品の名前で、押したときの動きは ConfigScene::Press (index は行、sub はその中の番号)。
+     marker は、選んでいるものに重ねる印 (場所は ConfigView が決めて、なめらかに動かす) -->
 <body data-model="config" data-class-latin="latin" data-class-listing="list_open">
 
 	<div id="side">
 		<div id="heading">{{heading}}</div>
-		<div class="tab" data-for="tab, t : tabs" part="tab" data-attr-index="t" data-class-selected="t == page" data-class-divided="tab.divided">
-			<div class="bar"/>
-			<div class="fit">{{tab.title}}</div>
+		<div class="stack">
+			<div class="marker" id="tab-marker"><div class="bar"/></div>
+			<div id="tabs">
+				<div class="tab" data-for="tab, t : tabs" part="tab" data-attr-index="t" data-class-selected="t == page" data-class-divided="tab.divided">
+					<div class="fit">{{tab.title}}</div>
+				</div>
+			</div>
 		</div>
 		<div id="paging"><div class="key">Tab</div><div>{{paging}}</div></div>
 	</div>
@@ -28,13 +33,16 @@
 		</div>
 
 		<div id="area">
-			<div id="list">
+			<div id="list"><div id="sheet">
 				<div id="guide" data-if="guide != ''">{{guide}}</div>
 
+				<!-- 下から、行の面・選んでいる印・行の中身 -->
+				<div class="stack">
+				<div id="plates"><div class="plate" data-for="row : rows"><div/></div></div>
+				<div class="marker" id="row-marker"><div class="bar"/></div>
 				<div id="rows">
 					<div class="row" data-for="row, r : rows" part="row" data-attr-index="r"
 						data-class-selected="r == cursor" data-class-blocked="row.blocked">
-						<div class="bar"/>
 						<div class="names">
 							<div class="label fit">{{row.label}}</div>
 							<div class="name fit">{{row.name}}</div>
@@ -75,6 +83,8 @@
 					</div>
 				</div>
 
+				</div>
+
 				<div id="note" data-if="note != ''">{{note}}</div>
 
 				<!-- 太鼓の打面ごとの、割り当てたキー -->
@@ -93,7 +103,8 @@
 						</div>
 					</div>
 				</div>
-			</div>
+				<div class="marker" id="cell-marker"/>
+			</div></div>
 			<div class="fade" id="fade-top"/>
 			<div class="fade" id="fade-bottom"/>
 		</div>
@@ -118,11 +129,14 @@
 	<!-- プルダウン (場所は ConfigView が決める) -->
 	<div id="popup" part="popup" data-if="list_open">
 		<div id="items">
+			<div class="marker" id="item-marker"/>
+			<div id="entries">
 			<div class="item" data-for="item, i : items" part="item" data-attr-index="i" data-class-selected="i == item_cursor && item.enabled"
 				data-class-chosen="item.chosen" data-class-disabled="!item.enabled" data-class-caption="item.caption">
 				<div data-attr-class="'mark icon ' + item.mark" data-if="!item.caption"/>
 				<div class="item-label fit">{{item.label}}</div>
 				<div class="item-note fit">{{item.note}}</div>
+			</div>
 			</div>
 		</div>
 	</div>

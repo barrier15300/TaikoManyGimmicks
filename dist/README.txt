@@ -360,7 +360,7 @@ Shift・Ctrl との組み合わせも割り当てられます。
 - フルスクリーン（Fullscreen, false）  画面いっぱいに映します（画面の解像度は変えません）。F11 でも切り替えられます
 - 描画エンジン（RenderDriver, Auto）  絵を描く仕組み。Windows は direct3d12・vulkan、Linux は vulkan から選べます。
                                      Auto なら自動（Windows では direct3d12）。起動し直すと効きます（作れなければ Auto と同じ）
-- 設定画面の大きさ（ConfigGuiScale, 0）  設定画面の文字や枠の大きさ（倍）。0 なら画面の高さに合わせます（720 px で 1 倍）
+- 設定画面の大きさ（ConfigGuiScale, 0）  設定画面の文字や枠の大きさ（倍）。0 ならウィンドウの高さに合わせます（720 px で 1 倍）
 - コンソールのフォント（ConsoleFont, 空）  デバッグ表示・コマンドの欄の文字。空なら等幅のフォントを自動で選びます
 - 言語（Language, ja）  日本語（ja）・英語（en）。すぐに切り替わります
 - レーンの外にも描く（ScrollFieldExtension, true）

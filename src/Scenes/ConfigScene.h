@@ -2,6 +2,7 @@
 #include "App/GameContext.h"
 #include "Core/KeyRepeat.h"
 #include "Scenes/ConfigView.h"
+#include "Util/Spring.h"
 
 namespace tmg {
 
@@ -23,7 +24,8 @@ namespace tmg {
 //               Delete 既定値に戻す / BackSpace 割り当てを外す (キー) / Tab・Shift+Tab・PageUp・PageDown ページ / Esc 戻る
 //   マウス:     クリックで選ぶ・押す / ホイールで一覧を動かす / 右クリックで戻る (入力中・割り当て待ちは取り消し)
 //
-// 大きさ: 文書の長さ (dp) は 1280 × 720 の画面で読みやすい大きさで決めてあり、倍率 (設定 ConfigGuiScale。0 なら画面の高さ / 720) を掛けて描く
+// 大きさ: スキンの画面の大きさではなく、ウィンドウの画素の数で描く (FillsWindow。ウィンドウいっぱいに、拡大も縮小もせずに出る)。
+//         文書の長さ (dp) は 1280 × 720 の画面で読みやすい大きさで決めてあり、倍率 (設定 ConfigGuiScale。0 ならウィンドウの高さ / 720) を掛けて描く
 class ConfigScene : public Scene {
 public:
 	explicit ConfigScene(GameContext& ctx);
@@ -32,6 +34,7 @@ public:
 	void Update() override;
 	void Draw() override;
 	bool CapturesAllKeys() const override { return editing_ || capture_.has_value() || dropdown_.has_value(); }
+	bool FillsWindow() const override { return true; }
 
 private:
 	enum class PageKind { Settings, Keys, Shortcuts };
@@ -133,7 +136,7 @@ private:
 	// 倍率を大きくしても、画面がこれ (dp) より狭くならないようにする (項目の値の欄・キーの枠が収まる大きさ)
 	static inline constexpr int MinLayoutWidth = 960;
 	static inline constexpr int MinLayoutHeight = 540;
-	double Scale() const; // 今の設定と画面の大きさでの倍率
+	double Scale() const; // 今の設定とウィンドウの大きさでの倍率
 	// 背景の模様 (ページ・一覧の送り・マウスに合わせて、奥のものほどゆっくり動かす視差効果)
 	void DrawBackdrop();
 
@@ -171,9 +174,10 @@ private:
 
 	KeyRepeat repeat_;          // 押し続けている矢印キー
 
-	// 今出している背景のずれ (目標へなめらかに寄せる)
-	double backdropX_ = 0, backdropY_ = 0;
-	double backdropTime_ = -1;
+	// 今出している背景のずれ (一覧やページより、ゆっくり付いてくる)
+	static inline constexpr double BackdropSeconds = 0.9;
+	Spring backdropX_{ BackdropSeconds }, backdropY_{ BackdropSeconds };
+	double backdropTime_ = -1; // 前に描いた時刻 (この画面に入ったばかりなら負)
 };
 
 } // namespace tmg
