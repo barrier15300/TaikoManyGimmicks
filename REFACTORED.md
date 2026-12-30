@@ -38,7 +38,7 @@
   SDL3・RmlUi などは Windows と同じく取ってきてビルドします（`-DTMG_SYSTEM_SDL3=ON` ならシステムの SDL3）。FreeType はシステムのものを使います（`-DTMG_FETCH_FREETYPE=ON` なら取ってくる）。描画に Vulkan のドライバが要ります（GPU が無い環境では Mesa の lavapipe でも動く）
 - どちらも、実行ファイルのフォルダに `Skins` と `Songs` を置いて起動します。起動すると、作業フォルダを実行ファイルのフォルダに移します（`sys::MoveToExecutableFolder`。exe のアイコンに譜面を落としたとき・ショートカットから起動したときも、exe の横の `Skins`・`Songs`・`config.json` などを使う）。譜面のパスを引数に渡すとその譜面を開きます（`--record` も同じ。引数の相対パスは、移す前の作業フォルダから読む）
 - Visual Studio（日本語）でビルドしても、ヘッダーを書き換えたらそれを読むソースをコンパイルし直すように、cl はいつも英語（`VSLANG=1033`。`cmake -E env` を挟む）で動かし、Ninja がヘッダーの依存関係を読む接頭辞も英語に決めています（`CMakeLists.txt`。日本語の環境では、構成のときの接頭辞（Shift-JIS）とビルドのときの cl の出力（UTF-8）が合わず、依存関係が記録されなかった）
-- 遊ぶ人向けの説明書（`dist/README.txt`・`TMG_FORMAT.md`・`EDITOR.md`・`SKIN_SCRIPT.md`）と変更履歴（`CHANGELOG.md`）は、ビルドのたびに実行ファイルの隣の `Docs` へ写します（CMake のターゲット `tmg_bundled_docs`。変わったものだけ）。どれも、この README を見なくても読めるように書いています
+- 遊ぶ人向けの説明書（`dist/README.txt`・`TMG_FORMAT.md`・`EDITOR.md`・`SKIN_SCRIPT.md`）と変更履歴（要約の `CHANGELOG.md`・くわしい `CHANGELOG_DETAIL.md`）は、ビルドのたびに実行ファイルの隣の `Docs` へ写します（CMake のターゲット `tmg_bundled_docs`。変わったものだけ）。どれも、この README を見なくても読めるように書いています
 - スキン（`Skins`）も、ビルドのたびに実行ファイルの隣へ写します（CMake のターゲット `tmg_skins`。`cmake/CopyNewer.cmake`）。無いものと、元のほうが新しいものだけなので、実行ファイルの隣のスキンを書き換えて試しているものは、元を書き換えるまで残ります
 - 使うライブラリ: SDL3・FreeType（上のとおり）、設定画面（文書を並べて描く）と譜面エディター（部品の見た目と文字の入力）の RmlUi 6.3（MIT。初めてのビルドで取ってくる。描画・文字・入力は `src/Sdl/` につなぐので、付属のバックエンド・フォントのエンジン・プラグインは使わない。下の「UI の文書」）、`third_party/`（nlohmann::json 3.11.3、stb_image、stb_vorbis、dr_wav、dr_mp3、dr_flac、cgltf 1.15（3D のモデル。MIT）。1 ファイルで完結するもの。本体は `src/ThirdParty/ThirdParty.cpp` で 1 回だけ作る。.fbx を読む ufbx 0.24.0（MIT かパブリックドメイン。C のソース 1 つで、静的ライブラリ `tmg_ufbx` にする）も）、`../math_expr_jit_cpp`（譜面の数式）、スキンのカスタムシェーダーを変換する DXC（DirectX Shader Compiler v1.10.2611。ビルド済みのものを初めてのビルドのときに取ってきて、exe の隣の `tools/dxc` に写す（ゲームが使う外部のプログラムは `tools` に置く。`Util/ExternalTools`。137 回目までは exe の隣の `dxc`）。LLVM（NCSA）と、`dxil.dll` は Microsoft のライセンス（アプリと一緒に配ってよい）。ライセンスの文も一緒に写す）。譜面エディターは、166 回目に Dear ImGui と ImGuiColorTextEdit をやめて、RmlUi を使う自前の部品（`src/Gui/`）にしました（テキスト欄は ImGuiColorTextEdit を元に書き直したので、そのライセンスの文を `third_party/ImGuiColorTextEdit/LICENSE` に残しています）
 
@@ -80,17 +80,17 @@ OS で処理が違うところだけを `#ifdef _WIN32` で切り替えていま
 
 ## 版を上げるとき（リリースの手順）
 
-版の番号を手で書くのは、次の 2 か所だけです。リリースのたびに、この順で進めます。
+版の番号を手で書くのは、次の 1・2 だけです。リリースのたびに、この順で進めます。
 
-1. **CHANGELOG.md**：「## 現在の版」を「## v1.2（タグ）」に書き換え、その上に新しい「## 現在の版」（「v1.2（タグ）からの変更です。まだありません。」）を足す。タグはリリースの日付（`2026_12_13` など）。
+1. **CHANGELOG.md（要約）と CHANGELOG_DETAIL.md（すべての変更）**：両方とも、「## 現在の版」を「## v1.2（タグ）」に書き換え、その上に新しい「## 現在の版」（「v1.2（タグ）からの変更です。まだありません。」）を足す。タグはリリースの日付（`2026_12_13` など）。
 2. **`src/App/Application.h` の `Version`** を `"ver1.2"` にする。ウィンドウの題、自動更新が比べる今の版、パッケージを作る `tools/MakeRelease.py`（手元だけにある）が出すリリースの名前に使う。
    - Windows の exe に入れるマニフェストの版（`1.2.0.0`）は、ビルドのときにここから作る（`manifest/ActiveCodePageUTF8.manifest.in`）ので、手では直さない。
 3. 1・2 をコミットして、プッシュする。
-4. そのコミットで Windows と Linux の Release をビルドして、パッケージ（`TaikoManyGimmicks-windows.zip`・`TaikoManyGimmicks-linux.zip`）を作る。Docs の CHANGELOG.md もビルドのときに写るので、必ず 1・2 の後に作る。
+4. そのコミットで Windows と Linux の Release をビルドして、パッケージ（`TaikoManyGimmicks-windows.zip`・`TaikoManyGimmicks-linux.zip`）を作る。Docs の変更履歴もビルドのときに写るので、必ず 1・2 の後に作る。
 5. GitHub でリリースを作る。タグは 1 の日付で、3 のコミットに付ける。名前は版（`v1.2`）にして、4 の zip を 2 つとも付ける。
    - 自動更新は、いちばん新しいリリース（pre-release・draft は除く）の名前の数を今の版と比べ、名前に windows / linux を含む .zip を取ってくる。
 
-変えないもの：`dist/README.txt` の「ver1.0 からの TaikoManyGimmicks は…」（作り直した最初の版のこと）、CHANGELOG.md の前の版の見出し、コメントの中の例（`v1.1 など`）。
+変えないもの：`dist/README.txt` の「ver1.0 からの TaikoManyGimmicks は…」（作り直した最初の版のこと）、変更履歴の前の版の見出し、コメントの中の例（`v1.1 など`）。
 
 ## 方針
 

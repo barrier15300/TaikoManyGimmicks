@@ -11,7 +11,7 @@ ver1.0 からの TaikoManyGimmicks は、前の版（ver0.6.6α）を作り直�
 - TMG_FORMAT.md : .tmg の書き方（命令の一覧・数式・変数・関数など）
 - EDITOR.md     : 譜面エディターの使い方
 - SKIN_SCRIPT.md: スキンの書き方（skinconfig.json と Lua）
-- CHANGELOG.md  : 版ごとの変更（変更履歴）
+- CHANGELOG.md  : 版ごとの主な変更（変更履歴の要約。すべての変更は CHANGELOG_DETAIL.md）
 
 0.6.6α を使っていた人は、先に「0.6.6α から来た人へ」を読んでください。
 
