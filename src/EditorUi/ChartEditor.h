@@ -15,6 +15,7 @@
 #include "Sdl/EditorWindow.h"
 #include "Sdl/Graphics.h"
 #include "Chart/ChartLint.h"
+#include "Editor/CourseWriter.h"
 #include "Chart/ChartResult.h"
 #include "Chart/ChartData.h"
 #include <array>
@@ -284,8 +285,13 @@ private:
 	void PlayFromCursor();
 	int LoadedCourse();             // 読み込んでいる (読もうとした) コース
 	static const ChartLint::Course* CourseOfLine(const Document& doc, int line); // line 行目のコース (前のコースの #END の次の行から、そのコースの #END まで。無ければ nullptr)
-	void RequestCourse(int course, bool moveText); // 難易度を選び直す (未保存の変更は保存する。moveText: テキストのカーソルを、そのコースの #START へ)
+	bool CanChangeCourse(const Document* doc);     // 難易度を選び直せるか (できなければ、訳を知らせる)
+	bool RequestCourse(int course, bool moveText); // 難易度を選び直す (未保存の変更は保存する。moveText: テキストのカーソルを、そのコースの #START へ)
+	// 書いていない難易度 course を、今の難易度から作って文に足し、読み込む (CourseWriter)
+	void AddCourse(int course, CourseWriter::Content content);
+	int CourseToCopy(const Document& doc); // そのとき元にする難易度 (doc.courses の番号。読み込んでいるもの。無ければ -1)
 	void DrawCourseMenu();          // メニューバーの「難易度」
+	void DrawAddCourseMenus(const Document& doc); // その中の、書いていない難易度
 	void SeekToTextCursor();        // タイムライン (今の時刻) を、テキストのカーソルの位置へ動かす
 	double SlotTime(int barline, int slot) const; // 小節の何文字目かの時刻 (今ゲームに出ている譜面の時刻。音符の無い文字は、前後の音符の間を等分)
 	void PlayFromBarline(int barline); // 小節 barline から再生する (再生中なら止める)

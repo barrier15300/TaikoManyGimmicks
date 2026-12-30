@@ -70,14 +70,16 @@ Scene& SceneDirector::SceneOf(SceneId id) {
 
 void SceneDirector::Run() {
 	gfx::SetFilter(gfx::Filter::Bilinear);
-	ctx_.logicTicks.Start();
+	ctx_.loopMeter.Start();
 	if (const char* path = std::getenv("TMG_FRAME_LOG")) { frameLog_.reset(std::fopen(path, "w")); }
 
 	std::int64_t nextDraw = 0;
 	// ウィンドウをタイトルバーでつかんで動かしている間も、ゲームを止めない (その間は PumpEvents から戻らないので、その中で進める)
 	sys::SetModalFrame([this] {
 		if (ctx_.scene.Is(SceneId::End)) { return; }
+		ctx_.loopMeter.BeginStep();
 		Proc();
+		ctx_.loopMeter.EndStep();
 		DrawFrame();
 	});
 	class ModalFrameScope {
@@ -86,6 +88,7 @@ void SceneDirector::Run() {
 	} modalFrameScope;
 
 	for (;;) {
+		ctx_.loopMeter.BeginStep();
 		if (!sys::PumpEvents(true)) {
 			// ウィンドウを閉じる操作: 譜面エディターに保存していない変更があれば、終わる前に確かめる。
 			// (閉じる操作は先に取り消しておく: 覚えたままだと、確かめるダイアログがすぐ閉じてしまう。やめたら、そのまま続ける)
@@ -97,6 +100,7 @@ void SceneDirector::Run() {
 		if (ctx_.scene.Is(SceneId::End)) { break; }
 
 		Proc();
+		ctx_.loopMeter.EndStep();
 
 		// FastInput のときは、画面更新の合間もこのスレッドで入力と判定を処理する (キーなどが来るまで眠って待つ。来たらすぐに起きる)。
 		const std::int64_t scheduled = nextDraw;
@@ -210,8 +214,6 @@ void SceneDirector::Proc() {
 
 	ctx_.session.chart.ClampSoul();
 	ctx_.editor.Update(); // (起動時の --editor: 譜面を読み込み終えたら開く)
-
-	ctx_.logicTicks.Tick();
 }
 
 // 今の画面に入ったばかりなら、前の画面の OnExit と今の画面の OnEnter を呼ぶ
@@ -439,16 +441,35 @@ void SceneDirector::HandleDroppedFile() {
 	if (!pendingOpen_.empty()) {
 		const std::string path = std::move(pendingOpen_);
 		pendingOpen_.clear();
-		OpenChartFile(path);
+		if (pendingCourse_) { OpenChartFile(path, *pendingCourse_); }
+		else { OpenDropped(path); }
 		return;
 	}
 	// 一度に複数落とされたときは最初の 1 つだけ開く
 	const std::vector<std::string> files = sys::TakeDroppedFiles();
 	if (files.empty()) { return; }
-	OpenChartFile(files.front());
+	OpenDropped(files.front());
 }
 
-// .tja / .tmg なら course のコース (ふつうは鬼) で読み込む (無ければ最後に書かれたコース。ChartLoader::SelectCourse)
+// 難易度が 2 つ以上ある譜面なら、曲の一覧に足して (もうあればそれを使って)、選曲画面の難易度選択を開く。1 つだけなら、すぐに読み込む
+void SceneDirector::OpenDropped(const std::string& path) {
+	std::optional<SongData> song;
+	// (譜面エディターで譜面を作っているときは、止めずに読み込む: 難易度は、エディターのメニューで選び直せる)
+	const bool editing = ctx_.config.ChartCreateMode && ctx_.editor.IsOpen();
+	if (!editing && ChartFormatOf(Encoding::ToPath(path)).has_value()) { song = ctx_.songs.ReadSong(path); }
+	if (!song || song->CourseTotal() < 2) { // (読めない譜面は、読み込みがその訳を知らせる)
+		OpenChartFile(path, CourseInfo::kDefaultCourse);
+		return;
+	}
+	ctx_.EndCreateModeAfterEditor(); // (OpenChartFile と同じ)
+	// 演奏していた譜面からは離れる (PlayingScene::LeaveToSongSelect と同じ。譜面制作モードの続きとして、前の譜面を読み直さないように)
+	ctx_.session.chart.ChartCreateMode = false;
+	ctx_.session.chart.Song.sound.Reset();
+	ctx_.selection.openPath = ctx_.songs.AddDropped(std::move(*song));
+	ctx_.scene.ChangeTo(SceneId::SongSelect);
+}
+
+// .tja / .tmg なら course のコースで読み込む (無ければ最後に書かれたコース。ChartLoader::SelectCourse)
 // .tmgreplay (演奏データ) なら録画を書き出す (/Record 名前 と同じ)
 void SceneDirector::OpenChartFile(const std::string& path, int course) {
 	const std::filesystem::path filePath = Encoding::ToPath(path);
@@ -500,6 +521,7 @@ void SceneDirector::OnSceneChanged(SceneId next) {
 void SceneDirector::DrawFrame() {
 	const SceneId id = ctx_.scene.Current();
 	if (id == SceneId::End) { return; }
+	ctx_.loopMeter.AddFrame();
 	if (id == SceneId::SongSelect) {
 		chartLoad_.RollTip();
 	}
@@ -539,7 +561,7 @@ void SceneDirector::DrawFadeOverlay() {
 	}
 }
 
-// デバッグ表示 (DebugScreen のとき、どの画面でも右上に出す): FPS・TPS・スキンの情報
+// デバッグ表示 (DebugScreen のとき、どの画面でも右上に出す): FPS・ゲーム処理の回数・スキンの情報
 void SceneDirector::DrawDebugOverlay() {
 	// 毎フレーム描くので、文字列はスタック上の固定長バッファで組み立てる (ヒープを使わない)。
 	// 数の書式はロケールに左右されない std::format (入りきらない分は切り捨てる)
@@ -547,7 +569,9 @@ void SceneDirector::DrawDebugOverlay() {
 	std::array<std::array<char, 128>, 6> lines{};
 	constexpr std::ptrdiff_t kMax = 127; // 終端の '\0' の分を残す (lines は 0 で初期化してある)
 	std::format_to_n(lines[0].data(), kMax, "FPS:{}/{}/{}", fps, sys::RefreshRate(), fps - sys::RefreshRate());
-	std::format_to_n(lines[1].data(), kMax, "TPS:{}", ctx_.logicTicks.TicksPerSecond());
+	// (1 フレームに回せた回数・眠らずに 1 秒回し続けたときの回数・いちばん時間のかかった 1 回)
+	std::format_to_n(lines[1].data(), kMax, "Proc:{}/frame max:{}/s longest:{:.3f}ms",
+		std::lround(ctx_.loopMeter.StepsPerFrame()), std::lround(ctx_.loopMeter.StepsPerSecond()), ctx_.loopMeter.LongestStep() * 1000);
 	std::format_to_n(lines[2].data(), kMax, "Skin:{}", ctx_.skin.Name);
 	std::format_to_n(lines[3].data(), kMax, "Screen:{}x{}", ctx_.skin.ScreenX, ctx_.skin.ScreenY);
 	// 画面の出し方: VSync を待つ / 高速入力 (描く間隔をこちらで決める) / 待たない

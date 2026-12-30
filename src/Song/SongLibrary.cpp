@@ -13,9 +13,53 @@ namespace tmg {
 // ------------------------------------------------------------
 
 void SongLibrary::Scan(const std::vector<std::filesystem::path>& folders, bool quiet) {
+	const std::string dropped = dropped_ ? songs_[(size_t)dropped_->songIndex].path : std::string();
 	songs_.clear();
 	roots_.clear();
+	dropped_.reset();
 	++generation_;
+	ScanFolders(folders, quiet);
+	// (落とされた譜面は、読み直しても残す。もう読めなければ外す)
+	if (dropped.empty()) { return; }
+	if (std::optional<SongData> song = ReadSong(dropped)) { AddDropped(std::move(*song)); }
+}
+
+SongData* SongLibrary::FindFile(const std::string& path) {
+	const auto same = std::find_if(songs_.begin(), songs_.end(), [&](const SongData& song) { return song.path == path; });
+	if (same != songs_.end()) { return &*same; }
+
+	// 書き方の違うパス (一覧は Songs/… 、落としたものは絶対パスなど)。ファイルを開いて比べるのは、名前が同じものだけ
+	const std::filesystem::path file = Encoding::ToPath(path);
+	const std::filesystem::path name = file.filename();
+	for (SongData& song : songs_) {
+		const std::filesystem::path other = Encoding::ToPath(song.path);
+		std::error_code error;
+		if (other.filename() == name && std::filesystem::equivalent(other, file, error)) { return &song; }
+	}
+	return nullptr;
+}
+
+std::string SongLibrary::AddDropped(SongData song) {
+	if (SongData* item = FindFile(song.path)) {
+		song.path = item->path;
+		*item = std::move(song); // (今のヘッダーのものに)
+		return item->path;
+	}
+	std::string path = song.path;
+	if (!dropped_) {
+		songs_.emplace_back();
+		dropped_.emplace().songIndex = (int)songs_.size() - 1;
+	}
+	songs_[(size_t)dropped_->songIndex] = std::move(song);
+	++generation_;
+	return path;
+}
+
+void SongLibrary::Refresh(const std::string& path, const ChartInfo& info) {
+	if (SongData* song = FindFile(path)) { *song = FromInfo(song->path, info); }
+}
+
+void SongLibrary::ScanFolders(const std::vector<std::filesystem::path>& folders, bool quiet) {
 
 	// 指定したフォルダを順に読む (どれも同じ一覧の一番上に並ぶ)。無いフォルダは知らせて飛ばす
 	ScanState state;
@@ -198,6 +242,7 @@ bool SongLibrary::AddSong(const std::filesystem::path& file, std::vector<SongBox
 // ------------------------------------------------------------
 
 bool SongLibrary::RevealSong(const std::string& path) {
+	if (dropped_ && songs_[(size_t)dropped_->songIndex].path == path) { return true; }
 	return RevealSongIn(roots_, path);
 }
 
@@ -218,6 +263,7 @@ bool SongLibrary::RevealSongIn(std::vector<SongBox>& boxes, const std::string& p
 
 std::vector<SongBox*> SongLibrary::VisibleBoxes() {
 	std::vector<SongBox*> boxes;
+	if (dropped_) { boxes.push_back(&*dropped_); }
 	AppendVisible(roots_, boxes);
 	return boxes;
 }
@@ -248,21 +294,25 @@ std::optional<SongData> SongLibrary::ReadSong(const std::string& path, std::stri
 		if (error != nullptr) { *error = info.Error().Describe(lang_); }
 		return std::nullopt;
 	}
+	return FromInfo(path, *info);
+}
 
+SongData SongLibrary::FromInfo(const std::string& path, const ChartInfo& info) {
+	const bool tmg = ChartFormatOf(Encoding::ToPath(path)) == ChartFormat::Tmg;
 	// タイトルの "--" / "++" は .tmg のみ、サブタイトルは両方取り除く (表示するかどうかは選曲画面では使わない)
 	bool unused = true;
 	SongData item;
 	item.path = path;
-	item.title = format == ChartFormat::Tmg ? ChartHeader::ReadDisplayText(info->title, unused) : info->title;
-	item.subtitle = ChartHeader::ReadDisplayText(info->subtitle, unused);
-	item.bpm = info->bpm;
-	if (!info->wave.empty()) {
-		item.wavePath = Encoding::SiblingPath(path, info->wave);
+	item.title = tmg ? ChartHeader::ReadDisplayText(info.title, unused) : info.title;
+	item.subtitle = ChartHeader::ReadDisplayText(info.subtitle, unused);
+	item.bpm = info.bpm;
+	if (!info.wave.empty()) {
+		item.wavePath = Encoding::SiblingPath(path, info.wave);
 	}
-	item.waveUrl = info->waveUrl;
-	item.songVolume = info->songVolume.value_or(100);
-	item.demoStart = info->demoStart;
-	for (const auto& course : info->courses) {
+	item.waveUrl = info.waveUrl;
+	item.songVolume = info.songVolume.value_or(100);
+	item.demoStart = info.demoStart;
+	for (const auto& course : info.courses) {
 		item.course[course.course] = true;
 		item.level[course.course] = course.DisplayLevel();
 	}

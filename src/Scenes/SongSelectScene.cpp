@@ -14,6 +14,7 @@ namespace tmg {
 
 void SongSelectScene::OnEnter() {
 	RefreshBoxes();
+	OpenRequested();
 }
 
 void SongSelectScene::OnExit() {
@@ -58,6 +59,22 @@ void SongSelectScene::RefreshBoxes() {
 	RememberCursor();
 }
 
+void SongSelectScene::OpenRequested() {
+	const std::string path = std::exchange(ctx_.selection.openPath, {});
+	if (path.empty() || !ctx_.songs.RevealSong(path)) { return; } // (ジャンルの中の曲なら、そのジャンルを開く)
+	boxes_ = ctx_.songs.VisibleBoxes();
+	const auto it = std::find_if(boxes_.begin(), boxes_.end(), [&](const SongBox* box) { return !box->IsGenre() && ctx_.songs.Songs()[(size_t)box->songIndex].path == path; });
+	if (it == boxes_.end()) { return; }
+	boxIndex_ = (int)(it - boxes_.begin());
+	StopMotion();
+	previewDelay_.Stop();
+	RememberCursor();
+	SongSelection& sel = ctx_.selection;
+	sel.songIndex = (*it)->songIndex;
+	sel.choosingCourse = true;
+	sel.course = PreferredCourse(ctx_.songs.Songs()[(size_t)sel.songIndex], -1);
+}
+
 void SongSelectScene::RememberCursor() {
 	cursorSongPath_.clear();
 	cursorGenreFolder_.clear();
@@ -86,6 +103,7 @@ const SongBox* SongSelectScene::CurrentBox() const {
 
 void SongSelectScene::Update() {
 	if (libraryGeneration_ != ctx_.songs.Generation()) { RefreshBoxes(); }
+	if (!ctx_.selection.openPath.empty()) { OpenRequested(); } // (選曲画面にいるときに落とされた)
 	AdvanceMotion();
 
 	bool rightClicked = false;

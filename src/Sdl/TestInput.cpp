@@ -9,6 +9,7 @@
 //   click=x,y・rclick=x,y  マウスを動かして、左・右のボタンを押して離す
 //   press=x,y・release=x,y 左のボタンを押す・離す (間に move を書くとドラッグ)
 //   wheel=x,y,回数       マウスを動かして、ホイールを回す (奥へ回すのが正)
+//   drop=パス            ゲームのウィンドウにファイルを落とす
 //   shot=名前            次に出す画面を撮る (環境変数 TMG_CAPTURE の値に _名前.bmp を付けたファイル)
 // 譜面エディターのウィンドウで行うなら、操作の前に editor. を付ける (editor.click=100,40 など。座標はウィンドウの中の px)
 //   editor.close=1       ウィンドウの × を押したことにする
@@ -79,6 +80,7 @@ private:
 		if (kind == "text" || kind == "ime") { Then(at, [this, editor, kind = std::string(kind), value] { Text(editor, kind == "ime", value); }); }
 		else if (kind == "key") { AddKey(at, editor, value); }
 		else if (kind == "shot") { Then(at, [this, editor, value] { (editor ? state.editorShot : state.shot) = value; }); }
+		else if (kind == "drop") { Then(at, [this, value] { Drop(value); }); }
 		else if (kind == "close" && editor) { Then(at, [] { CloseEditor(); }); }
 		else {
 			Then(at, move);
@@ -107,6 +109,13 @@ private:
 	}
 	void Then(double at, std::function<void()> run) { actions_.push_back({ at, std::move(run) }); }
 
+	void Drop(const std::string& path) {
+		dropped_ = path; // (イベントが指す。すぐ後の PumpEvents が読む)
+		SDL_Event event{};
+		event.type = SDL_EVENT_DROP_FILE;
+		event.drop.data = dropped_.c_str();
+		SDL_PushEvent(&event);
+	}
 	// (ゲームのウィンドウのマウスは、イベントではなく、今の位置と押しているボタンを見る)
 	void Move(bool editor, float x, float y) {
 		if (!editor) {
@@ -199,6 +208,7 @@ private:
 	double acting_ = 0; // 今行っている操作の時刻 (秒)
 	std::array<bool, SDL_SCANCODE_COUNT> editorKeys_{}; // エディターのウィンドウで押しているキー
 	float editorX_ = 0, editorY_ = 0;
+	std::string dropped_; // 落としたことにしたファイル
 };
 
 Script& Steps() {

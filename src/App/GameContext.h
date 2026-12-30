@@ -50,7 +50,7 @@ public:
 	// ---- 進行 ----
 	SceneState scene;      // 現在の画面
 	FadeController fade;   // 画面切り替えの黒フェード
-	TickCounter logicTicks; // TPS (1 秒あたりの Update 回数) 表示用
+	LoopMeter loopMeter;   // 1 フレームにゲーム処理を何回回せたか (デバッグ表示)
 
 	// ---- 入力 ----
 	KeyboardInput input;

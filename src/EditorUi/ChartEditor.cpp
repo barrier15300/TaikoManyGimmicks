@@ -151,8 +151,7 @@ size_t Utf8Length(unsigned char c) {
 } // namespace
 
 const char* EditorUi::CourseName(int course) {
-	constexpr const char* names[] = { "Easy", "Normal", "Hard", "Oni", "Edit" };
-	return course >= 0 && course < (int)std::size(names) ? names[course] : "?";
+	return course >= 0 && course < (int)std::size(CourseInfo::kNames) ? CourseInfo::kNames[course] : "?";
 }
 
 size_t EditorUi::IndexOfColumn(std::string_view line, int column, int tabSize) {
@@ -2655,7 +2654,8 @@ bool ChartEditor::FindNext(Document& doc, bool backward) {
 //   TMG_EDITOR_TEST_NOTESBRANCH: ノーツエディターで書き換える分岐 (0: 演奏中の分岐・1: 普通・2: 玄人・3: 達人)
 //   TMG_EDITOR_TEST_CURVE: "名前,x,y,x,y,…"。曲線を描く窓を開いて、その曲線を譜面の文に書く (名前だけなら、開くだけ)
 //   TMG_EDITOR_TEST_JPOS: "open" / "keep" / "snap"。#JPOSSCROLL を書き直す窓を開く / 時刻を保って・音符にそろえて書き直す
-//   TMG_EDITOR_TEST_COURSE: コースの番号 (0〜4。"," で並べる)。120 フレームごとに、難易度を選び直す (メニューの「難易度」と同じ)
+//   TMG_EDITOR_TEST_COURSE: コースの番号 (0〜4。"," で並べる)。120 フレームごとに、難易度を選び直す (メニューの「難易度」と同じ)。
+//     後ろに "+timing"・"+copy" を付けると、その難易度を足す (「〜 を足す」の、空の譜面・写す)
 //   TMG_EDITOR_TEST_SEEK: "行,列" (0 から)。テキストのカーソルをそこに置いて、タイムラインをその位置へ動かす (Shift+F5 と同じ)
 //   TMG_EDITOR_TEST_BAR: その小節へ移る (エディターのウィンドウで小節送りのキーを押したときと同じく、PlayingScene に頼む)
 //   TMG_EDITOR_TEST_NEW: "folder:名前" / "file:名前"。読み込んでいる譜面のフォルダに、新しいフォルダ・ファイルを作る (エクスプローラーと同じ)
@@ -2718,7 +2718,10 @@ void ChartEditor::RunTests() {
 	if (testCourseFrames_ > 0 && --testCourseFrames_ % 120 == 0) {
 		const std::vector<std::string> courses = Text::Split(std::getenv("TMG_EDITOR_TEST_COURSE"), ',');
 		const size_t index = courses.size() - 1 - (size_t)(testCourseFrames_ / 120);
-		RequestCourse(NumberParse::Leading<int>(courses[index]), true);
+		const int course = NumberParse::Leading<int>(courses[index]);
+		if (courses[index].ends_with("+timing")) { AddCourse(course, CourseWriter::Content::Timing); }
+		else if (courses[index].ends_with("+copy")) { AddCourse(course, CourseWriter::Content::Copy); }
+		else { RequestCourse(course, true); }
 		std::fprintf(stderr, "[TMG] course %s: %s\n", courses[index].c_str(), status_.c_str());
 	}
 	if (testSeekFrames_ > 0 && --testSeekFrames_ == 0) {

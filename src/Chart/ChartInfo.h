@@ -21,6 +21,11 @@ public:
 	static inline constexpr int kDefaultCourse = 3; // COURSE: が無ければ Oni
 	static inline constexpr int kUnknownCourse = -1; // COURSE: が下の 5 つのどれでもない (読み終えたら残らない。ChartInfoReader::Read)
 
+	// COURSE: に書く名前 (0〜4。書くときの大文字小文字は問わない)
+	static inline constexpr const char* kNames[] = { "Easy", "Normal", "Hard", "Oni", "Edit" };
+	// COURSE: の値 (数字か名前) のコース。どれでもなければ kUnknownCourse
+	static int Parse(std::string_view value);
+
 	int course = kDefaultCourse;           // 0:Easy 1:Normal 2:Hard 3:Oni 4:Edit
 	int level = 0;                         // LEVEL: (0 以下なら 10 として表示)
 	std::vector<int> balloon;              // BALLOON: (このコースの風船・くす玉の打数)

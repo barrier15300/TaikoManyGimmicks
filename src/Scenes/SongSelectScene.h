@@ -42,6 +42,7 @@ private:
 
 	// ---- 状態 ----
 	void RefreshBoxes();      // ジャンルの開閉や曲リストの再読み込みに合わせて並びを作り直す
+	void OpenRequested();     // 頼まれた曲 (SongSelection::openPath) の箱へ移って、難易度選択を開く
 	// 曲 song で選ぶコース: current があればそれ。無ければ鬼、鬼も無ければある中で一番上 (1 つも無ければ -1)
 	static int PreferredCourse(const SongData& song, int current);
 	void RememberCursor();    // カーソルの曲 (ジャンル) を覚える (曲リストを読み直した後に同じ曲へ戻すため)

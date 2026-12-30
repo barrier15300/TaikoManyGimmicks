@@ -63,7 +63,7 @@ std::vector<std::string> SplitTopLevel(std::string_view text) {
 }
 
 // 入力の候補を出す場所の種類
-enum class Context { None, Command, Expression };
+enum class Context { None, Command, Expression, Course };
 
 // カーソルの前の語と、その場所の種類
 class WordAt {
@@ -83,6 +83,13 @@ WordAt FindWord(std::string_view line, size_t cursor, bool tmg) {
 	if (start > 0 && line[start - 1] == '#' && start - 1 == first) {
 		result.context = Context::Command;
 		result.start = start - 1;
+		result.word = std::string(line.substr(result.start, cursor - result.start));
+		return result;
+	}
+	// COURSE: の後ろ: 難易度の名前
+	if (constexpr std::string_view header = "COURSE:"; line.substr(first).starts_with(header) && cursor >= first + header.size()) {
+		result.start = (std::min)(line.find_first_not_of(" \t", first + header.size()), cursor);
+		result.context = Context::Course;
 		result.word = std::string(line.substr(result.start, cursor - result.start));
 		return result;
 	}
@@ -197,6 +204,17 @@ void ChartEditor::UpdateCompletion(Document& doc) {
 			all.push_back(std::move(item));
 		}
 	}
+	else if (at.context == Context::Course) {
+		// (まだ書いていない難易度を先に)
+		for (const bool written : { false, true }) {
+			for (int course = 0; course < SongData::kCourseCount; ++course) {
+				const auto it = std::ranges::find(doc.courses, course, &ChartLint::Course::course);
+				if ((it != doc.courses.end()) != written) { continue; }
+				const std::string name = EditorUi::CourseName(course);
+				all.push_back(CompletionItem{ name, name, !written ? lang.Tr("まだ書いていない難易度") : it->startLine >= 0 ? lang.Format("({0} 行目)", it->startLine + 1) : std::string() });
+			}
+		}
+	}
 	else {
 		for (const CompletionItem& item : DefinedNamesOf(doc)) { all.push_back(item); }
 		for (const Formula::BuiltinName& name : Formula::BuiltinNames()) {
@@ -288,12 +306,12 @@ void ChartEditor::CompletionAfterRender(Document& doc, bool focused) {
 	if (doc.text->HasManyCursors()) { c.open = false; } // (いくつものカーソルで入力しているときは出さない)
 	else if (c.requested || (doc.text->IsTextChanged() && (!erased || c.open)) || (c.open && c.doc == &doc)) {
 		if (!c.open && !c.requested) {
-			// (今入れた文字が語の文字か '#' のときだけ、新しく出す)
+			// (今入れた文字が語の文字・'#'・COURSE: の ':' のときだけ、新しく出す)
 			const gui::TextPos cursor = doc.text->GetCursorPosition();
 			const std::string line = doc.text->GetLineText(cursor.line);
 			const size_t index = EditorUi::IndexOfColumn(line, cursor.column, doc.text->GetTabSize());
 			const char last = index > 0 ? line[index - 1] : 0;
-			if (IsWordChar(last) || last == '#') { UpdateCompletion(doc); }
+			if (IsWordChar(last) || last == '#' || last == ':') { UpdateCompletion(doc); }
 		}
 		else { UpdateCompletion(doc); }
 	}

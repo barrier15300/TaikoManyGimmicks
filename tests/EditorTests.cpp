@@ -1,8 +1,10 @@
 ﻿#include "ChartReader.h"
 #include "Suites.h"
+#include "Chart/ChartSyntax.h"
 #include "Editor/ChartLines.h"
 #include "Editor/ChartSourceMap.h"
 #include "Editor/CommandLerp.h"
+#include "Editor/CourseWriter.h"
 #include "Editor/CurveCommand.h"
 #include "Editor/JposScrollConverter.h"
 #include "Editor/LineDiff.h"
@@ -32,9 +34,9 @@ public:
 	ChartSourceMap map;
 };
 
-std::string Joined(const std::vector<std::string>& lines) {
+std::string Joined(const std::vector<std::string>& lines, char separator = '|') {
 	std::string text;
-	for (const std::string& line : lines) { text += line + "|"; }
+	for (const std::string& line : lines) { text += line + separator; }
 	return text;
 }
 
@@ -265,6 +267,71 @@ void CurveLines(TestRun& run) {
 	run.Check(!loaded.chart.Gradations.empty() && loaded.chart.Gradations.front().Ease.CurveName() == "mine", "#GRADATION の曲線");
 }
 
+// 書いていない難易度を足す
+void AddCourses(TestRun& run) {
+	run.Begin("難易度を足す");
+	const Localization lang;
+	using Content = CourseWriter::Content;
+	// 文に書いてある難易度・足した後の文・読んだ譜面
+	const auto coursesOf = [&](const std::string& path, const std::vector<std::string>& lines) {
+		std::optional<std::vector<ChartLint::Course>> courses;
+		const auto error = ChartLint::Check(path, Joined(lines, '\n'), ChartReadOptions(), lang, &courses);
+		run.Check(!error, error ? error->Describe(lang) : "");
+		return courses.value_or(std::vector<ChartLint::Course>());
+	};
+	const auto add = [&](const std::string& path, const std::string& text, int source, int course, Content content) {
+		std::vector<std::string> lines = ChartLines::SplitText(text);
+		const auto added = CourseWriter::Add(lines, *ChartFormatOf(path), coursesOf(path, lines), source, course, content);
+		lines.insert(lines.begin() + added.line, added.lines.begin(), added.lines.end());
+		run.Check(ChartSyntax::LineCommand(lines[(size_t)added.course.startLine]) == "#START" && ChartSyntax::LineCommand(lines[(size_t)added.course.endLine]) == "#END", "足した行の番号");
+		const std::vector<ChartLint::Course> after = coursesOf(path, lines);
+		const auto found = std::ranges::find(after, course, &ChartLint::Course::course);
+		if (run.Check(found != after.end(), "足した難易度")) { run.Check(found->startLine == added.course.startLine && found->endLine == added.course.endLine && found->level == added.course.level, "読み直した番号と★"); }
+		return Joined(lines);
+	};
+	const std::string head = "TITLE:a\nBPM:120\n\n";
+	// 空の譜面: 音符・見た目の命令を除く。小節の途中の命令は位置を変えない
+	run.Equal(add("a.tja", head + "COURSE:Oni\nLEVEL:9\nBALLOON:5\nSCOREINIT:300\n#BMSCROLL\n\n#START\n#SCROLL 2\n#MEASURE 3/4\n11\n22,\n\n#SCROLL 1\n\n// サビ\n1122\n#GOGOSTART\n1212,\n10\n#BPMCHANGE 150\n1000,\n#END\n", 0, 2, Content::Timing),
+		"TITLE:a|BPM:120||COURSE:Oni|LEVEL:9|BALLOON:5|SCOREINIT:300|#BMSCROLL||#START|#SCROLL 2|#MEASURE 3/4|11|22,||#SCROLL 1||// サビ|1122|#GOGOSTART|1212,|10|#BPMCHANGE 150|1000,|#END|"
+		"|COURSE:Hard|LEVEL:1|#BMSCROLL|BALLOON:||#START|#MEASURE 3/4|,||// サビ|0|#GOGOSTART|0,|0|#BPMCHANGE 150|00,|#END||", "空の譜面");
+	// 写す: 難しい順の並びの間へ
+	run.Equal(add("a.tja", "COURSE:Oni\nLEVEL:9\nBALLOON:5\n#START\n7008,\n#END\n\nCOURSE:Easy\nLEVEL:2\n#START\n1,\n#END", 0, 2, Content::Copy),
+		"COURSE:Oni|LEVEL:9|BALLOON:5|#START|7008,|#END||COURSE:Hard|LEVEL:9|BALLOON:5||#START|7008,|#END||COURSE:Easy|LEVEL:2|#START|1,|#END|", "写す");
+	// 次の難易度が ★ を書いていなければ (前のものを引き継ぐ)、間に入れない。#END の無い難易度には足す
+	run.Equal(add("a.tja", "COURSE:Oni\nLEVEL:9\n#START\n1,\n#END\nCOURSE:Easy\n#START\n1,", 0, 2, Content::Copy),
+		"COURSE:Oni|LEVEL:9|#START|1,|#END|COURSE:Easy|#START|1,|#END||COURSE:Hard|LEVEL:9|BALLOON:||#START|1,|#END|", "引き継ぐ★");
+	// 難易度が 1 つも無い文
+	run.Equal(add("a.tmg", "TITLE:a", -1, 3, Content::Copy), "TITLE:a||COURSE:Oni|LEVEL:1|BALLOON:||#START()|,|#END()|", "難易度が無い");
+	// 譜面分岐は、小節のある最初の段だけ。段の中の BPM は残す
+	const std::string branched = add("a.tja", "COURSE:Oni\nLEVEL:9\n#START\n1,\n#SECTION\n#BRANCHSTART p,50,80\n#N\n#BPMCHANGE 90\n1,\n#E\n#BPMCHANGE 90\n2,\n#M\n#BPMCHANGE 90\n3,\n#BRANCHEND\n1,\n#BRANCHSTART p,50,80\n#M\n3,\n#N\n1,\n#END", 0, 1, Content::Timing);
+	run.Equal(branched.substr(branched.find("COURSE:Normal")),
+		"COURSE:Normal|LEVEL:1|BALLOON:||#START|,|#BPMCHANGE 90|,|,|,|#END|", "譜面分岐");
+	// #GRADATION は、BPM を動かすものだけを残す
+	const std::string gradation = add("a.tmg", "COURSE:Oni\n#START()\n#GRADATION(Set, In, Linear, 0, 1)\n#SCROLL(1~2)\n#GRADATION(Start)\n1,\n#GRADATION(End)\n#GRADATION(Set, In, Linear, 0, 1)\n#SCROLL(1~2)\n#BPMCHANGE(120~180)\n#GRADATION(Start)\n1,\n#GRADATION(End)\n#RESETCOMMAND()\n1,\n#END()", 0, 1, Content::Timing);
+	run.Equal(gradation.substr(gradation.find("COURSE:Normal")),
+		"COURSE:Normal|LEVEL:1|BALLOON:||#START()|,|#GRADATION(Set, In, Linear, 0, 1)|#BPMCHANGE(120~180)|#GRADATION(Start)|,|#GRADATION(End)|#RESETCOMMAND()|,|#END()|", "#GRADATION");
+	// 重ねる範囲は、元の流れだけ。くり返しで重ねたものは、囲みごと残す。行をまたぐ命令も
+	const std::string layered = "TMGVERSION:1\nCOURSE:Oni\nLEVEL:9\n#START()\n#LAYERSTART()\n1,\n#TEMPOSTART(In, Linear,\n120~60)\n1,\n#TEMPOEND()\n#LAYERAND()\n#SCROLL(2)\n2,\n2,\n2,\n#LAYEREND()\n"
+		"#LAYERSTART()\n1,\n#LOOP(2)\n#LAYERAND()\n#ANGLE(1,\n2)\n2,\n#LOOPEND()\n#LAYEREND()\n1,\n#END()";
+	const std::string layers = add("a.tmg", layered, 0, 4, Content::Timing);
+	run.Equal(layers.substr(layers.find("COURSE:Edit")),
+		"COURSE:Edit|LEVEL:1|BALLOON:||#START()|,|#TEMPOSTART(In, Linear,|120~60)|,|#TEMPOEND()|#LAYERSTART()|,|#LOOP(2)|#LAYERAND()|,|#LOOPEND()|#LAYEREND()|,|#END()|", "重ねる範囲");
+	// 小節の時刻は、元の難易度と同じ
+	for (const std::string& text : { layered, std::string("COURSE:Oni\n#START()\n#MEASURE(7/8)\n1010\n#BPMCHANGE(180)\n10,\n#DELAY(0.5)\n1,\n#LOOP(3)\n1\n#MEASURE(3/4)\n11,\n#LOOPEND()\n1,\n#END()") }) {
+		std::string whole = add("a.tmg", text, 0, 1, Content::Timing);
+		std::ranges::replace(whole, '|', '\n');
+		ChartData from, to;
+		run.Check((bool)ChartLint::ParseCourse("a.tmg", whole, ChartReadOptions(), lang, 3, from) && (bool)ChartLint::ParseCourse("a.tmg", whole, ChartReadOptions(), lang, 1, to), "読めた");
+		std::vector<double> before, after;
+		for (const BarlineData& bar : from.BarlineDatas) { before.push_back(bar.AbsTime); }
+		for (const BarlineData& bar : to.BarlineDatas) { after.push_back(bar.AbsTime); }
+		std::ranges::sort(before); // (重ねた範囲の小節は、元の流れだけになる)
+		run.Check(std::ranges::all_of(after, [&](double time) { return std::ranges::any_of(before, [&](double other) { return std::abs(time - other) < 1e-9; }); }), "小節の時刻");
+		run.Check(!after.empty() && std::abs(before.back() - *std::ranges::max_element(after)) < 1e-9, "終わりの小節");
+		run.Check(std::ranges::none_of(to.TMGNoteDatas, [](const TMGNoteData& note) { return note.Type >= '1' && note.Type <= '9'; }), "音符が無い");
+	}
+}
+
 // 音符ごとに書ける命令・書けない命令
 void PerNote(TestRun& run) {
 	run.Begin("音符ごとの命令");
@@ -316,6 +383,7 @@ void EditorTests::Run(TestRun& run) {
 	Others(run);
 	JposConvert(run);
 	CurveLines(run);
+	AddCourses(run);
 	PerNote(run);
 	Drift(run);
 }

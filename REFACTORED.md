@@ -155,6 +155,7 @@ OS で処理が違うところだけを `#ifdef _WIN32` で切り替えていま
    ├─ Record/     Replay（演奏データ .tmgreplay）, RecordState（演奏データの記録・録画の予約）, RecordSession（書き出し 1 回分）, Ffmpeg, AudioMix, SeLog
    ├─ EditorUi/   ChartEditor（譜面エディターの画面。試作。ChartEditorTime：時間軸のパネル、ChartEditorNotes：ノーツエディターと譜面の書き換え、ChartEditorAssist：テキストの入力の候補と命令の説明、ChartEditorTransform：トランスフォームの画面、ChartEditorTransformEdit：値を変える・書く・ゲームに映す、ChartEditorTransformTime：目盛りと帯、ChartEditorProperties：プロパティ・近くのもの・差分、ChartEditorTools：エクスプローラー・インスペクター、CurveWindow：曲線を描く窓、ChartEditorDraw：共有する描き方、ChartEditorUi：画面の小物）
    ├─ Editor/     譜面エディターの、ゲームに頼らない処理: ChartLines（文の行）, ChartSourceMap（文の行と小節・時刻の対応）, ParsedChart（エディターが読んだ譜面と、裏で読む ChartReadJob）,
+   │              CourseWriter（無い難易度を足す文）,
    │              NoteEditing（タイムラインで音符を置くときの文の書き換え）, TransformState（トランスフォームの状態）, NoteTransform（値と命令の書き方）,
    │              NoteLocator（音符と文の対応）, LineFlows（命令の行がどの流れ（分岐の段・重ねる範囲）のものか）, LineDiff（行の差分）, CommandHelp（命令の表）, CommandLerp, CurveCommand（#CURVE の行の読み書き）, JposScrollConverter（#JPOSSCROLL を #JPOSSTART に書き直す）, ChartHighlight（テキストの色分け）,
    │              EditorKeys（キー）, TimeWarp, Waveform（波形・RMS・立ち上がり）, Spectrogram（スペクトログラム・スペクトル流束）, TempoEstimate（BPM 推定）
@@ -279,6 +280,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
   - **`#GRADATION(Set, In~Out~In, …)`（区間ごとの進み方・曲線）**：値と値の間ごとの動き方です（`GradationData::Eases`。1 つずつなら空で、どの区間も `Ease`）。片方だけ並べたときは、もう片方はどの区間も同じ。値の並び・`#VARIABLE(Write, v, a~b)`・キーの時刻の数が、並べた数より 1 つ多くなければエラーにします（`CheckKeyCount`。`EaseList`）。トランスフォームでは `GradationSetting::each`（「区間ごとに決める」）。名前は `Easing::ModeNames`・`CurveNames` にまとめてあります
   - **差分**（`Editor/LineDiff.h`）：書く前と後の文を比べます（少しの行を足した・消した・書き換えた文のための、近くの同じ行を探すだけの比べ方）
 - **難易度を選び直す**（`ChartEditor::RequestCourse`）：難易度の一覧は、書き方の確かめ（`ChartLint::Check`）がヘッダーから調べたものです（`ChartLint::Course`）。選ぶと、`PlayingScene`（読めなかった譜面を直しているときは `ChartLoader`）が `TakeCourseRequest` で受け取り、`SongSelection::course` と `ChartData::SourceCourse` を変えて読み直します
+- **無い難易度を足す**（`ChartEditor::AddCourse`・`Editor/CourseWriter`。184 回目）：足す行と入れる場所は `CourseWriter::Add` が決めます。`Content::Timing`（空の譜面）は、小節と、曲に合わせる命令（`CourseWriter::FollowsSong`：BPM・拍子・ディレイ・ゴーゴー・歌詞、`#IF`・`#LOOP`・変数の定義など）だけを残します。分岐の後の時刻は最後に書いた段で決まるので、分岐は最後の段の小節にし、重ねる命令は始めの範囲だけにします。小節の途中に命令があれば、同じ時刻になるように、いちばん少ない数の `0` で分けます。`Content::Copy` は全部を写します。文に入れたら（元に戻せる）、上の `RequestCourse` で保存して読み込みます。読み込むたびに、選曲画面の一覧の題名・難易度・★も今のヘッダーのものにします（`SongLibrary::Refresh`）
 - **変化の曲線**（`.tmg` の `#CURVE`。書き方は TMG_FORMAT.md の 7 章）
   - **読む**：作った曲線（`BezierCurve`。作った後は変わらない）は `ChartData::Curves` に並べ、使う命令は同じ 1 つを指します（`GradationEase::custom`）。値の並びのたどり方（進み方・曲線・キーの時刻）は `KeyMotion` にまとめ、`#GRADATION`・`#TEMPOSTART`・`#JPOSSTART` が同じものを使います（読むのは `TmgChartParser::ReadKeyMotion`）。
   - **描く窓**（`EditorUi/CurveWindow`）：点を動かすのは窓の中だけで、譜面の文に書くのは `ChartEditor` です。文の行との行き来は `CurveCommand`。
@@ -520,7 +522,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
 
 **第 2 段階で直した元の挙動**
 - `SONGVOL:` が無い（または `ChartHeaderSound` が false）ときは 100 として扱う。TJA/TMG 共通で、config の `SongVolume` を掛ける。旧実装では TJA は音量 0、TMG は `SongVolume` を無視していた
-- ドラッグ&ドロップした譜面は、TJA/TMG ともドロップ時に決めた Oni を基準にコースを切り出し、演奏中のコース表示も Oni のままにする。旧実装では TMG だけ Easy 基準だった
+- ドラッグ&ドロップした譜面は、TJA/TMG ともドロップ時に決めた Oni を基準にコースを切り出し、演奏中のコース表示も Oni のままにする。旧実装では TMG だけ Easy 基準だった（184 回目から、難易度が 2 つ以上あれば選べる。下の「落とした譜面の難易度を選ぶ」）
 - TMG の定数置換は単語単位で行う（`NowValue.Scroll` が `NowValue.Scrolli` を壊さない）
 - `BranchScore` は「良」「可」で `Score` と同じだけ加算し、`#SECTION` でリセットする。これでスコア条件の分岐（`#BRANCHSTART s`）が働く
 - オートプレイは常に「良」として、手で「良」を出したときと同じく `Good` / `Score` とその分岐用の値（`BranchGood` / `BranchScore`）をすべて加算する。旧実装の `GetRand(100) < 100` による「可」扱いは削除した
@@ -640,7 +642,9 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
   - **加算スコア・判定文字の動き**：旧実装は動いている区間でしか値を更新しなかったので、描くタイミングが区間の端からずれると途中の値（半透明・途中の位置）のまま残っていた。経過時間だけで値を決めるようにした（加算スコアは右から滑り込み、少し止まって、スコア欄へ下りながら消える）
   - **カリングの自己確認**（`Render/CullCheck`、設定 `DebugCullCheck`）：毎フレーム、候補に入らなかったノーツにも描画と同じ判定をかけ、描かれる（TMG の小節線は画面に映る）のに漏れたノーツを数えて `CullCheck.log` に書く。描くかどうかの判定は描画ループと共通の関数（`PlanTjaNote` / `PlanTmgNote`）にした。画面に映るかは、描く形（ノーツの四角・小節線の太い線・連打の胴体）と画面の重なりで調べる（`NoteRenderer::Footprint`）。`x64/Debug/Songs` の全 20 譜面を、オートと「叩かない（ノーツが判定枠を過ぎて流れていく）」の両方で最後まで動かし、漏れは 0 だった
   - **曲と演奏のタイマーのずれの補正**（`Play/SongSync`、設定 `SongSyncThreshold`。既定 10ms、0 で無効）：演奏中、曲の再生位置（`BlankTime` + 再生位置 / 周波数）と演奏の時計を 100ms ごとに比べ、実時間で設定値以上ずれたら**曲の再生位置を時計に合わせる**（時計を戻すと判定済みのノーツと食い違い、進めるとノーツを飛ばすので、時計は動かさない）。合わせた直後 500ms は測らない。1 回だけのずれ（音の装置が一度にまとめて受け取ったときなど）では合わせず、2 回続けて越えたら合わせる。デバッグ表示にずれと合わせた回数を出す。再生位置は、混ぜる処理が呼ばれた時刻をならした時計（`Sdl/Audio` の `FeedClock`）で、混ぜた塊の間も埋めて答える。普段のずれは ±1.2ms 以内（WASAPI・DirectSound で測った。塊の間を埋めていなかった 178 回目より前は、WASAPI で −9.9〜+10.0ms、DirectSound で最大 −41〜+46ms で、合わせ直しが何度も起きていた）
-  - **起動時の引数で譜面を開く**：exe のアイコンに譜面をドロップする（引数に譜面のパスを渡す）と、ウィンドウへのドロップと同じく鬼のコースで読み込む
+  - **起動時の引数で譜面を開く**：exe のアイコンに譜面をドロップする（引数に譜面のパスを渡す）と、ウィンドウへのドロップと同じく鬼のコースで読み込む（184 回目から、下のように選べる）
+  - **落とした譜面の難易度を選ぶ**（`SceneDirector::OpenDropped`。184 回目）：ヘッダーだけを読み（`SongLibrary::ReadSong`）、難易度が 2 つ以上あれば、曲の一覧の一番前に足して（`SongLibrary::AddDropped`。もう一覧にあるファイルなら、それを使う）、選曲画面の難易度選択を開く（`SongSelection::openPath`。`SongSelectScene::OpenRequested` が受け取る）。スキンの難易度選択をそのまま使うので、スキンの直しは要らない。1 つだけ・ヘッダーを読めない・譜面エディターで作っている間は、今までどおりすぐ読み込む。足した曲は、一覧を読み直しても残る（1 曲だけ。次に落とすと入れ替わる）
+    - 起動時の引数も同じ。`--course=<COURSE: に書ける名前か 0〜4>` なら選ばずに読み込む（読めない値はログに書いて、無いものとする）。`--record`・`--editor` は選ばずに、`--course` か鬼で読み込む
   - **config.ini の空の値**：値が空の行を「INT32_MAX」として読んでいたため、空の文字列の設定（`FfmpegPath:` など）が `2147483647` になっていた。数値・真偽値だけ従来どおりにし、文字列は空のまま読む
   - **画面座標のコメント**：画面座標はトップダウン（左上が (0, 0)、右下が (1, 1)、y は下へ増える）なので、それに合わせてコメントを直した（上の「方針」も参照）。向きを取り違えていたもの（加算スコアは「上へ」ではなくスコア欄へ下りながら消える、難しい段への分岐は新しい段が上から下りてくる、TJA→TMG 変換の虚部は画面の y と同じ向き）を直し、「上側/下側の爆発」は重ねる順（奥/手前）だと分かる書き方にした
 - 第 5 段階の追加 (9):
@@ -680,7 +684,7 @@ FreedomBarrierStyle（`FreedomBarrierStyle_Old/Source/Main.cpp`）と同じ方�
 - **連打の尻尾の手前に 0～1px の筋（隙間のような線）が見えていた**のを直した（`NoteRenderer::DrawRoll`、読み込み画面の回転する連打ノーツも同じ）。尻尾の画像は平らな辺のすぐ外側にアンチエイリアスの半透明の画素（アルファ 1・5 の黒）があり、胴体の後に尻尾を描いていたので、それが胴体の上に乗って 1 列だけ約 2% 暗くなっていた。描く順番を尻尾 → 胴体 → 頭にした（胴体は尻尾の中心より 2px 先まで伸びているので、尻尾の平らな辺の縁は胴体の下に隠れる）
   - 確認: 連打の尻尾のつなぎ目の列が、修正前は周りより暗かった（255 → 250）が、修正後は周りと同じになった
 - **風船に重なった小節線**：風船を叩いている間（判定枠に留まっている間）も、小節線はそのノーツ本来の位置を流れていく
-- **デバッグ表示**：タイトル画面のスキン情報と、FPS・TPS の表示を、デバッグ表示（`DebugScreen`）のときだけ右上に出すようにした
+- **デバッグ表示**：タイトル画面のスキン情報と、FPS・TPS の表示を、デバッグ表示（`DebugScreen`）のときだけ右上に出すようにした。185 回目から、TPS（`Proc` の回数 ÷ 時間。高速入力では、描く直前の眠らない 1ms に回した分がほとんどだった）の代わりに、1 フレームに回せた回数・眠らずに回し続けたときの 1 秒の回数・いちばん時間のかかった 1 回を出す（`Core/SceneState.h` の `LoopMeter`。直近 1 秒の値で、イベントを読むところから `Proc` の終わりまでを測る。眠る時間と描く時間は入れない）
 - **文字入力の Esc**：入力欄を Esc で取り消せるようにした（`MakeKeyInput` の CancelValidFlag を有効にした）
 - **TJA → TMG 変換**（`TjaToTmgConverter`）を作り直した。旧 C# 版 `Main.cs` が .tja の追加命令をどう読んでいたかをそのまま再現する:
   - 引数は「命令名の後の空白 1 つを除いて ' ' で区切る（空の要素も残す）」「数値に読めなければ 0」（C# の `float.TryParse` と同じ）

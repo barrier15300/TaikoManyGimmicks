@@ -1036,20 +1036,26 @@ const ChartLint::Course* ChartEditor::CourseOfLine(const Document& doc, int line
 	return nullptr;
 }
 
-void ChartEditor::RequestCourse(int course, bool moveText) {
+bool ChartEditor::CanChangeCourse(const Document* doc) {
 	const Localization& lang = ctx_.lang;
-	Document* doc = CourseDocument();
 	const bool playing = ctx_.config.ChartCreateMode && ctx_.scene.Is(SceneId::Playing);
 	if (doc == nullptr || (!playing && !loadError_.active)) {
 		SetStatus(lang.Tr("難易度を選び直せるのは、譜面制作モードで譜面を開いているときだけです"), true);
-		return;
+		return false;
 	}
 	if (TransformHasChanges()) {
 		SetStatus(lang.Tr("トランスフォームで変えた値があります。適用するか元に戻してから、難易度を選び直してください"), true);
-		return;
+		return false;
 	}
+	return true;
+}
+
+bool ChartEditor::RequestCourse(int course, bool moveText) {
+	const Localization& lang = ctx_.lang;
+	Document* doc = CourseDocument();
+	if (!CanChangeCourse(doc)) { return false; }
 	// 保存していない変更は、保存してから読み直す (F5 と同じ)
-	if (ChartDirty() && !Save(*doc)) { return; }
+	if (ChartDirty() && !Save(*doc)) { return false; }
 	(loadError_.active ? retryRequested_ : reloadRequested_) = true;
 	courseRequest_ = course;
 	mapStale_ = true;
@@ -1062,16 +1068,79 @@ void ChartEditor::RequestCourse(int course, bool moveText) {
 	FinishTransformPicks();
 	ClearScrub();
 	SetStatus(lang.Format("難易度 {0} を読み込みます", EditorUi::CourseName(course)));
-	if (!moveText) { return; }
+	if (!moveText) { return true; }
 	// テキストのカーソルが、その難易度の外なら、#START へ (同じ難易度がいくつかあれば、読み込む一番後ろのもの)
 	const ChartLint::Course* target = nullptr;
 	for (const ChartLint::Course& item : doc->courses) {
 		if (item.course == course && item.startLine >= 0) { target = &item; }
 	}
 	if (target != nullptr && CourseOfLine(*doc, doc->text->GetCursorPosition().line) != target) { doc->text->SetCursorPosition(gui::TextPos(target->startLine, 0)); }
+	return true;
 }
 
-// 読み込んでいる難易度 (メニューバーに出す)。開くと、文に書いてある難易度から選び直せる
+int ChartEditor::CourseToCopy(const Document& doc) {
+	// (読み込んでいる難易度。取り込むファイルに書いてあって、この文に無ければ、この文の最後のもの)
+	const int loaded = LoadedCourse();
+	int found = -1;
+	for (int i = 0; i < (int)doc.courses.size(); ++i) {
+		const ChartLint::Course& item = doc.courses[(size_t)i];
+		if (item.startLine >= 0 && (found < 0 || item.course == loaded || doc.courses[(size_t)found].course != loaded)) { found = i; }
+	}
+	return found;
+}
+
+void ChartEditor::AddCourse(int course, CourseWriter::Content content) {
+	Document* doc = CourseDocument();
+	if (!CanChangeCourse(doc) || std::ranges::find(doc->courses, course, &ChartLint::Course::course) != doc->courses.end()) { return; }
+	const std::optional<ChartFormat> format = ChartFormatOf(Encoding::ToPath(doc->path));
+	if (!format) { return; }
+	const std::vector<std::string> lines = CurrentLines(*doc);
+	const ChartLines expanded = ChartLines::Expand(doc->path, CurrentText(*doc), ChartTexts(false));
+	const CourseWriter::Added added = CourseWriter::Add(lines, *format, doc->courses, CourseToCopy(*doc), course, content, &expanded);
+	std::string text;
+	for (const std::string& line : added.lines) { text += line + "\n"; }
+	if (added.line < (int)lines.size()) {
+		const gui::TextPos at(added.line, 0);
+		doc->text->ReplaceRange(at, at, std::move(text));
+	}
+	else {
+		const int last = (std::max)(0, (int)lines.size() - 1);
+		const std::string& tail = doc->text->GetLineText(last);
+		const gui::TextPos at(last, EditorUi::ColumnOfIndex(tail, tail.size(), doc->text->GetTabSize()));
+		doc->text->ReplaceRange(at, at, "\n" + text);
+	}
+	AfterProgrammaticEdit(*doc);
+	doc->text->SetCursorPosition(gui::TextPos(added.course.startLine, 0));
+	// (書き方の確かめが終わるまでの、難易度の一覧: 足した行の分をずらす)
+	for (ChartLint::Course& item : doc->courses) {
+		if (item.startLine < added.line) { continue; }
+		item.startLine += (int)added.lines.size();
+		item.endLine += (int)added.lines.size();
+	}
+	doc->courses.insert(std::ranges::find_if(doc->courses, [&](const ChartLint::Course& item) { return item.startLine > added.line; }), added.course);
+	if (RequestCourse(course, false)) { SetStatus(ctx_.lang.Format("難易度 {0} を {1} 行目に足して、読み込みます", EditorUi::CourseName(course), added.course.startLine + 1)); }
+}
+
+// 書いていない難易度 (メニューの中のメニュー): 作り方を選ぶと、文に足して読み込む
+void ChartEditor::DrawAddCourseMenus(const Document& doc) {
+	const Localization& lang = ctx_.lang;
+	const bool current = doc.lintedVersion == doc.editVersion; // (書き換えた後の難易度を、調べ終えている)
+	const int source = CourseToCopy(doc);
+	const std::string from = source >= 0 ? EditorUi::CourseName(doc.courses[(size_t)source].course) : "";
+	bool separated = false;
+	for (int course = 0; course < SongData::kCourseCount; ++course) {
+		if (std::ranges::any_of(doc.courses, [course](const ChartLint::Course& item) { return item.course == course; })) { continue; }
+		if (!separated) { ui_->Separator(); }
+		separated = true;
+		if (!ui_->BeginMenu(EditorUi::Label(lang.Format("{0} を足す", EditorUi::CourseName(course)), ("addCourse" + std::to_string(course)).c_str()), current)) { continue; }
+		const std::string empty = source >= 0 ? lang.Format("空の譜面 (小節・BPM・ゴーゴーなどは {0} と同じ)", from) : lang.Tr("空の譜面");
+		if (ui_->MenuItem(EditorUi::Label(empty, "timing"))) { AddCourse(course, CourseWriter::Content::Timing); }
+		if (source >= 0 && ui_->MenuItem(EditorUi::Label(lang.Format("{0} の譜面を写す", from), "copy"))) { AddCourse(course, CourseWriter::Content::Copy); }
+		ui_->EndMenu();
+	}
+}
+
+// 読み込んでいる難易度 (メニューバーに出す)。開くと、文に書いてある難易度から選び直すか、書いていない難易度を足せる
 void ChartEditor::DrawCourseMenu() {
 	const Localization& lang = ctx_.lang;
 	const Document* doc = CourseDocument();
@@ -1093,6 +1162,7 @@ void ChartEditor::DrawCourseMenu() {
 		const std::string name = std::string(EditorUi::CourseName(course)) + " ★" + std::to_string(found->level) + (found->startLine >= 0 ? "  " + lang.Format("({0} 行目)", found->startLine + 1) : std::string());
 		if (ui_->MenuItem(EditorUi::Label(name, ("course" + std::to_string(course)).c_str()), "", course == loaded) && course != loaded) { RequestCourse(course, true); }
 	}
+	DrawAddCourseMenus(*doc);
 	ui_->EndMenu();
 }
 

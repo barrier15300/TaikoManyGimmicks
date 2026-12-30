@@ -72,34 +72,51 @@ private:
 	std::optional<SceneId> transitionTarget_;
 };
 
-// ロジック処理 (Proc) の 1 秒あたり回数 (旧 SubProcessCount / SubProcessTime)
-class TickCounter {
+// メインループが、1 フレーム描く間にゲーム処理 (Proc) を何回回せたかを数える (デバッグ表示用)。
+// 眠って待つ時間と描く時間は入れないので、眠らずに回し続けたら 1 秒に何回回せるかも分かる
+class LoopMeter {
 public:
-	void Start() {
-		windowStartNs_ = NowNs();
-		count_ = 0;
+	void Start() { windowStartNs_ = Clock::NowNs(); }
+
+	// ループ 1 回分の始まり (イベントを読む前) と終わり (Proc の後)
+	void BeginStep() { stepStartNs_ = Clock::NowNs(); }
+	void EndStep() {
+		if (stepStartNs_ == 0) { return; } // (イベントを読んでいる間に、その中で数え終えた: ウィンドウをつかんで動かしているとき)
+		const long long took = Clock::NowNs() - stepStartNs_;
+		busyNs_ += took;
+		longestNs_ = (std::max)(longestNs_, took);
+		stepStartNs_ = 0;
+		++steps_;
 	}
-	// ロジック 1 ティックの終わりに呼ぶ
-	void Tick() {
-		if (Elapsed() >= 1) {
-			windowStartNs_ = NowNs();
-			count_ = 1;
-		}
-		else {
-			++count_;
-		}
+
+	// 1 フレーム描くごとに呼ぶ。表示する値は 1 秒ごとに、その 1 秒の平均に入れ替える (FPS と同じ)
+	void AddFrame() {
+		++frames_;
+		const long long now = Clock::NowNs();
+		if (now - windowStartNs_ < 1'000'000'000) { return; }
+		stepsPerFrame_ = (double)steps_ / frames_;
+		stepsPerSecond_ = busyNs_ > 0 ? steps_ * 1e9 / busyNs_ : 0;
+		longestStep_ = longestNs_ / 1e9;
+		windowStartNs_ = now;
+		busyNs_ = longestNs_ = 0;
+		steps_ = frames_ = 0;
 	}
-	// 描画用: 現在の TPS
-	int TicksPerSecond() const {
-		return (int)(1 / (Elapsed() / count_));
-	}
+
+	// 直近の 1 秒の値
+	double StepsPerFrame() const { return stepsPerFrame_; }   // 1 フレームの間に回せた回数
+	double StepsPerSecond() const { return stepsPerSecond_; } // 眠らず・描かずに回し続けたときの、1 秒の回数
+	double LongestStep() const { return longestStep_; }       // いちばん時間のかかった 1 回 (秒)
 
 private:
-	static long long NowNs() { return Clock::NowNs(); }
-	double Elapsed() const { return (NowNs() - windowStartNs_) / 1e9; } // (秒)
-
-	std::atomic<long long> windowStartNs_ = 0;
-	std::atomic<int> count_ = 0;
+	long long windowStartNs_ = 0;
+	long long stepStartNs_ = 0; // 0 なら、ループ 1 回分の外
+	long long busyNs_ = 0;      // 今の 1 秒のうち、ループを回していた時間
+	long long longestNs_ = 0;   // 今の 1 秒で、いちばん時間のかかった 1 回
+	int steps_ = 0;
+	int frames_ = 0;
+	double stepsPerFrame_ = 0;
+	double stepsPerSecond_ = 0;
+	double longestStep_ = 0;
 };
 
 } // namespace tmg

@@ -68,6 +68,7 @@ bool Application::Initialize() {
 		std::string arguments;
 		for (const std::string& argument : sys::CommandLine()) { arguments += (arguments.empty() ? "" : " ") + argument; }
 		sys::Log("command line: " + arguments);
+		if (!args.unknownCourse.empty()) { sys::Log("unknown course: " + args.unknownCourse); }
 	}
 
 	ctx_ = std::make_unique<GameContext>();
@@ -159,7 +160,9 @@ bool Application::Initialize() {
 			ctx_->EnterCreateModeForEditor();
 			ctx_->editor.OpenWhenLoaded();
 		}
-		director_->OpenOnStart(args.chartPath);
+		// (録画と --editor は、止めずに読み込む)
+		const bool direct = args.Records() || args.editor;
+		director_->OpenOnStart(args.chartPath, args.course || !direct ? args.course : std::optional(CourseInfo::kDefaultCourse));
 	}
 	return true;
 }
@@ -175,6 +178,11 @@ Application::CommandLine Application::ParseCommandLine() {
 		}
 		if (arg == "--record=ignore") {
 			result.record = RecordState::Reservation::Ignore;
+			continue;
+		}
+		if (constexpr std::string_view option = "--course="; arg.starts_with(option)) {
+			if (const int course = CourseInfo::Parse(std::string_view(arg).substr(option.size())); course != CourseInfo::kUnknownCourse) { result.course = course; }
+			else { result.unknownCourse = arg; }
 			continue;
 		}
 		if (arg == "--editor") {

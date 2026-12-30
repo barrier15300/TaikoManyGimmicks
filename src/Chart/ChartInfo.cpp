@@ -218,19 +218,20 @@ ChartResult<void> ChartInfoReader::SeVolume(const std::string& value, ChartInfo&
 
 // 数字 (0..4) か名前 (Easy/Normal/Hard/Oni/Edit、大文字小文字は問わない)。
 // それ以外 (Tower や Dan など) は対応していないので無視する
-ChartResult<void> ChartInfoReader::Course(const std::string& value, CourseInfo& course, const ChartDiagnosis&) const {
-	if (value.empty()) { return {}; }
-	if (value[0] >= '0' && value[0] <= '9') {
+int CourseInfo::Parse(std::string_view value) {
+	constexpr int count = (int)std::size(kNames);
+	if (!value.empty() && value[0] >= '0' && value[0] <= '9') {
 		int index = -1;
-		course.course = NumberParse::TryInt(value, index) && index >= 0 && index <= 4 ? index : CourseInfo::kUnknownCourse;
-		return {};
+		return NumberParse::TryInt(std::string(value), index) && index >= 0 && index < count ? index : kUnknownCourse;
 	}
-	const std::string name = Text::ToLower(value);
-	constexpr const char* names[] = { "easy", "normal", "hard", "oni", "edit" };
-	course.course = CourseInfo::kUnknownCourse;
-	for (int i = 0; i < 5; ++i) {
-		if (name == names[i]) { course.course = i; }
+	for (int i = 0; i < count; ++i) {
+		if (Text::EqualsIgnoreCase(std::string(value), kNames[i])) { return i; }
 	}
+	return kUnknownCourse;
+}
+
+ChartResult<void> ChartInfoReader::Course(const std::string& value, CourseInfo& course, const ChartDiagnosis&) const {
+	if (!value.empty()) { course.course = CourseInfo::Parse(value); }
 	return {};
 }
 

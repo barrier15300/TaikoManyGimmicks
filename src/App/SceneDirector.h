@@ -22,8 +22,11 @@ public:
 	void Run();
 
 	// 起動時の引数で渡された譜面 (exe のアイコンに譜面をドロップしたときなど)。
-	// 画面の切り替えが落ち着いたところで、ウィンドウへのドロップと同じく読み込む
-	void OpenOnStart(std::string path) { pendingOpen_ = std::move(path); }
+	// 画面の切り替えが落ち着いたところで、ウィンドウへのドロップと同じく開く。course: 決めてあれば、難易度を選ばずにそのコースで読み込む
+	void OpenOnStart(std::string path, std::optional<int> course) {
+		pendingOpen_ = std::move(path);
+		pendingCourse_ = course;
+	}
 
 private:
 	Scene& SceneOf(SceneId id);
@@ -35,7 +38,8 @@ private:
 	void HandleShortcutKeys();   // ショートカットキー (既定は 1～4 キーの設定切り替え、F1 の曲リスト再読み込みなど)
 	bool IsExporting() const;    // 録画の書き出し中 (読み込みから書き出しの終わりまで) か
 	void HandleDroppedFile();    // 譜面ファイルのドラッグ&ドロップ (と OpenOnStart)
-	void OpenChartFile(const std::string& path, int course = 3);
+	void OpenDropped(const std::string& path);                 // 落とされたファイルを開く (難易度が 2 つ以上ある譜面は、選曲画面で選んでから)
+	void OpenChartFile(const std::string& path, int course); // 譜面を course のコースで読み込む・演奏データを書き出す
 	void ReloadSongs();
 	// その画面にいるときに、曲の一覧を読み直してよいか (読み込み中・演奏中・設定画面では読み直さない)
 	static bool SongsReloadAllowedIn(SceneId scene);
@@ -74,6 +78,7 @@ private:
 	SceneId enteredScene_ = SceneId::End;   // OnEnter を呼んだ画面
 	double skinReloadKeyAt_ = -1000;         // スキンの読み直しのキーを前に押したとき (Clock::NowSec)
 	std::string pendingOpen_;                // 起動時の引数で渡された、まだ開いていない譜面
+	std::optional<int> pendingCourse_;       // それを読み込むコース (決めてあれば)
 	DebugTextPadder debugPadder_;            // デバッグ表示の数字の桁をそろえる
 };
 

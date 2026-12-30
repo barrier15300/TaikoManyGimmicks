@@ -222,6 +222,7 @@ void ChartLoader::OnParsed() {
 
 	case ParseJob::Outcome::Loaded:
 		AdoptParsedChart();
+		ctx_.songs.Refresh(job_.path, job_.info);
 		song_ = ChartSetup::BeginSong(ctx_.config, ctx_.session.chart, job_.info, job_.path);
 		if (!song_.fetchUrl.empty()) {
 			fetcher_.Start(song_.fetchUrl, ctx_.config.YtDlpPath, ctx_.config.FfmpegPath, ctx_.lang);

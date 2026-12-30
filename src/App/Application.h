@@ -27,6 +27,8 @@ private:
 	//   <演奏データのパス>  … その演奏データを録画する (.tmgreplay。/Record 名前 と同じ)
 	//   --record            … 読み込んだ譜面をオート演奏で録画する (/Record auto と同じ。--record=auto とも書ける)
 	//   --record=ignore     … 読み込んだ譜面を、ノーツを叩かずに録画する (/Record ignore と同じ)
+	//   --course=<難易度>   … その難易度で読み込む (COURSE: と同じ名前か 0〜4)。付けなければ、難易度が 2 つ以上ある譜面は、選曲画面で選ぶ
+	//                         (録画・--editor では選ばずに鬼。無ければ最後に書いたもの)
 	//   --editor            … 譜面制作モードで読み込み、読み終えたら譜面エディターを開く (ChartEditor)
 
 	static inline constexpr std::string_view Title = "TaikoManyGimmicks";
@@ -45,6 +47,8 @@ private:
 	class CommandLine {
 	public:
 		std::string chartPath;
+		std::optional<int> course; // --course
+		std::string unknownCourse; // --course に、難易度として読めない値を書いたとき、その引数 (ログに書く)
 		RecordState::Reservation record = RecordState::Reservation::None; // --record・--record=ignore
 		bool editor = false;
 		// コマンドラインから録画する (ダイアログを出さない・更新を確かめないなど)
